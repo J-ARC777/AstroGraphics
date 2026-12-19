@@ -15,6 +15,10 @@ pub enum Line {
     Open(PathBuf),
     SaveAs(PathBuf),
     Export(NodeId),
+    /// Runs a StarNet node.
+    Run(NodeId),
+    /// Where the StarNet program is.
+    Tool(PathBuf),
     /// Sets the selected Pixel Math node, or adds one after the selected node.
     Math(String),
 }
@@ -23,8 +27,12 @@ pub enum Line {
 const USAGE: &[&str] = &[
     "add <kind> [x y]",
     "insert <kind> <node>",
-    "delete | duplicate | view | bypass | freeze <node>",
-    "move <node> <x> <y>",
+    "duplicate | view | bypass | freeze <node>     delete <node>…",
+    "move <node> <x> <y>     shift <node>… <dx> <dy>",
+    "merge <node>…     subgraph <node>…",
+    "stretch <node> <shadows> <midtones> <highlights>",
+    "unpack | unpack_as_subgraph | rerun <node>",
+    "starnet <node>     result <node> <file>     starnet_program <file>",
     "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
     "connect <node> <node>[:input]",
     "disconnect <node>[:input]",
@@ -72,6 +80,9 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         let input: usize = input.parse().ok().filter(|i| *i > 0).ok_or_else(usage)?;
         Ok((doc.find(name)?, input - 1))
     };
+    let many = |words: &[&str]| -> Result<Vec<NodeId>, String> {
+        if words.is_empty() { Err(usage()) } else { words.iter().map(|w| doc.find(w)).collect() }
+    };
     let one = || count(1..=1).and_then(|_| doc.find(words[0]));
     Ok(Line::Edit(match verb.as_str() {
         "add" => {
@@ -87,7 +98,28 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             count(2..=2)?;
             Edit::Insert { kind: kind(words[0])?, after: doc.find(words[1])? }
         }
+        "stretch" => {
+            count(4..=4)?;
+            let mtf = [number(words[1])?, number(words[2])?, number(words[3])?];
+            Edit::Stretch { after: doc.find(words[0])?, mtf }
+        }
+        "delete" if words.len() > 1 => Edit::DeleteAll(many(&words)?),
         "delete" => Edit::Delete(one()?),
+        "shift" => {
+            count(3..=usize::MAX)?;
+            let (ids, by) = words.split_at(words.len() - 2);
+            Edit::Shift { ids: many(ids)?, by: egui::vec2(number(by[0])?, number(by[1])?) }
+        }
+        "merge" | "subgraph" => Edit::Merge { ids: many(&words)?, bake: verb == "merge" },
+        "unpack" => Edit::Unpack(one()?),
+        "unpack_as_subgraph" => Edit::Thaw(one()?),
+        "rerun" => Edit::Rerun(one()?),
+        "starnet" => return one().map(Line::Run),
+        "starnet_program" if !rest.is_empty() => return Ok(Line::Tool(unquote(rest).into())),
+        "result" => {
+            let (node, path) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
+            Edit::Result { id: doc.find(node)?, path: unquote(path.trim()).into(), key: None }
+        }
         "duplicate" => Edit::Duplicate(one()?),
         "view" => Edit::View(one()?),
         "bypass" => Edit::Bypass(one()?),
@@ -189,6 +221,15 @@ mod tests {
             Edit::Freeze(2),
             Edit::AddRow(4),
             Edit::RemoveRow { id: 4, row: 1 },
+            Edit::DeleteAll(vec![1, 2]),
+            Edit::Stretch { after: 1, mtf: [0.0123, 0.0004, 1.0] },
+            Edit::Shift { ids: vec![1, 2], by: egui::vec2(-5.0, 8.0) },
+            Edit::Merge { ids: vec![1, 2], bake: true },
+            Edit::Merge { ids: vec![3], bake: false },
+            Edit::Unpack(1),
+            Edit::Thaw(1),
+            Edit::Rerun(1),
+            Edit::Result { id: 3, path: r"C:\my files\a.tif".into(), key: None },
         ] {
             let text = e.text(&d);
             assert_eq!(line(&text), Ok(Line::Edit(e)), "{text}");

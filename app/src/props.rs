@@ -11,6 +11,10 @@ pub enum Ask {
     Open(NodeId),
     Save(NodeId),
     Export(NodeId),
+    /// Run StarNet.
+    Run(NodeId),
+    /// Choose the StarNet program.
+    Program,
 }
 
 pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Option<Ask> {
@@ -51,7 +55,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Opti
             }
             (ParamKind::Choice(options), Value::Choice(v)) => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<9}", p.name)));
+                    ui.label(quiet(format!("{:<10}", p.name)));
                     let mut pick = *v;
                     egui::ComboBox::from_id_salt((id, i)).width(150.0).selected_text(options[*v]).show_ui(ui, |ui| {
                         for (k, o) in options.iter().enumerate() {
@@ -114,10 +118,14 @@ fn mask(ui: &mut Ui, doc: &Doc, input: Option<NodeId>) {
 
 fn slider(ui: &mut Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> bool {
     ui.horizontal(|ui| {
-        ui.label(quiet(format!("{name:<9}")));
-        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(60.0);
+        ui.label(quiet(format!("{name:<10}")));
+        ui.spacing_mut().slider_width = (ui.available_width() - 92.0).max(60.0);
         let speed = (range.end() - range.start()) / 2000.0;
-        let a = ui.add(Slider::new(v, range.clone()).show_value(false));
+        // Linear data is dark: the useful values of these are close to zero.
+        let fine = matches!(name, "midtones" | "symmetry");
+        let speed = if fine { speed.min(v.abs() * 0.01 + 1e-4) } else { speed };
+        let bar = Slider::new(v, range.clone()).show_value(false).logarithmic(fine).smallest_positive(1e-4);
+        let a = ui.add(bar);
         let number = DragValue::new(v).range(range).speed(speed).fixed_decimals(decimals).update_while_editing(false);
         let b = ui.add(number);
         a.changed() || b.changed()

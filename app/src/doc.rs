@@ -8,6 +8,7 @@ use egui::{Pos2, pos2, vec2};
 
 use crate::expr::Program;
 use crate::graph::{Class, Ty};
+use crate::merge::Group;
 
 pub type NodeId = u32;
 
@@ -20,11 +21,42 @@ pub enum Kind {
     Blend,
     Write,
     Math,
+    Mtf,
+    Ghs,
+    Asinh,
+    Stars,
+    StarMask,
+    Luma,
+    MaskMerge,
+    MaskRefine,
+    StarNet,
+    /// A subgraph or merged run. Made from other nodes, never added by itself.
+    Group,
 }
 
-/// In menu order.
-pub const KINDS: [Kind; 7] =
-    [Kind::Read, Kind::Write, Kind::Exposure, Kind::Curves, Kind::Blur, Kind::Blend, Kind::Math];
+/// The kinds that can be added, in menu order.
+pub const KINDS: [Kind; 16] = [
+    Kind::Read,
+    Kind::Write,
+    Kind::Exposure,
+    Kind::Curves,
+    Kind::Math,
+    Kind::Blur,
+    Kind::StarNet,
+    Kind::Mtf,
+    Kind::Ghs,
+    Kind::Asinh,
+    Kind::Blend,
+    Kind::Luma,
+    Kind::StarMask,
+    Kind::MaskMerge,
+    Kind::MaskRefine,
+    Kind::Stars,
+];
+
+/// Categories in the menus and the search dialog.
+pub const GROUPS: [&str; 10] =
+    ["BUFFER / IO", "ADJUST", "FILTER", "NOISE", "STRETCH", "CHANNEL", "MASK", "ANALYSIS", "DATA", "SUBGRAPHS"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
@@ -129,6 +161,9 @@ pub const MODES: &[&str] =
     &["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Lighten", "Darken", "Difference"];
 pub const DEPTHS: &[&str] = &["32F", "16", "8"];
 
+const OFF_ON: ParamKind = ParamKind::Choice(&["Off", "On"]);
+const MASK_OPS: &[&str] = &["Add", "Intersect", "Subtract"];
+
 const fn float(name: &'static str, min: f32, max: f32, default: f32, decimals: usize) -> Param {
     Param { name, kind: ParamKind::Float { min, max, default, decimals } }
 }
@@ -143,6 +178,16 @@ impl Kind {
             Kind::Blend => "LAYER BLEND",
             Kind::Write => "WRITE",
             Kind::Math => "PIXEL MATH",
+            Kind::Mtf => "MTF STRETCH",
+            Kind::Ghs => "GHS STRETCH",
+            Kind::Asinh => "ASINH STRETCH",
+            Kind::Stars => "STAR DETECT",
+            Kind::StarMask => "STAR MASK",
+            Kind::Luma => "LUM RANGE",
+            Kind::MaskMerge => "MASK MERGE",
+            Kind::MaskRefine => "MASK REFINE",
+            Kind::StarNet => "STARNET",
+            Kind::Group => "SUBGRAPH",
         }
     }
 
@@ -151,17 +196,20 @@ impl Kind {
         plain(self.name())
     }
     pub fn from_id(id: &str) -> Option<Self> {
-        KINDS.into_iter().find(|k| k.id() == id.to_lowercase())
+        KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id.to_lowercase())
     }
 
-    /// Category in the search dialog. These are the groups of the node shelf.
+    /// One of [`GROUPS`].
     pub fn group(self) -> &'static str {
         match self {
-            Kind::Read | Kind::Write => "INPUT / OUTPUT",
-            Kind::Exposure | Kind::Curves => "TONE",
-            Kind::Blur => "BLUR",
-            Kind::Blend => "COMPOSITING",
-            Kind::Math => "HELPERS",
+            Kind::Read | Kind::Write => "BUFFER / IO",
+            Kind::Exposure | Kind::Curves | Kind::Math => "ADJUST",
+            Kind::Blur | Kind::StarNet => "FILTER",
+            Kind::Mtf | Kind::Ghs | Kind::Asinh => "STRETCH",
+            Kind::Blend => "CHANNEL",
+            Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => "MASK",
+            Kind::Stars => "ANALYSIS",
+            Kind::Group => "SUBGRAPHS",
         }
     }
 
@@ -183,17 +231,40 @@ impl Kind {
                 "Computes each pixel from a formula that can read up to three images.",
                 "expression formula combine channels mask",
             ),
+            Kind::Mtf => (
+                "Brightens faint data with a midtones curve between a black and a white point.",
+                "histogram transfer levels midtones linear",
+            ),
+            Kind::Ghs => (
+                "Adds contrast around one brightness and protects the shadows and highlights.",
+                "generalized hyperbolic linear contrast",
+            ),
+            Kind::Asinh => ("Brightens faint data strongly and keeps star colors.", "arcsinh linear color"),
+            Kind::Stars => ("Finds stars and measures their size and brightness.", "points fwhm find"),
+            Kind::StarMask => ("Draws a soft disc on every star that Star Detect found.", "points"),
+            Kind::Luma => ("Selects a range of brightness.", "luminance luminosity threshold highlights shadows"),
+            Kind::MaskMerge => ("Adds, intersects or subtracts two masks.", "combine screen product union"),
+            Kind::MaskRefine => {
+                ("Grows or shrinks, feathers, tightens and inverts a mask.", "blur invert dilate erode levels")
+            }
+            Kind::StarNet => (
+                "Removes stars with your own StarNet program. Runs only when you press RUN.",
+                "starless stars remove ai",
+            ),
+            Kind::Group => ("Holds other nodes.", "merge"),
         }
     }
 
     /// Can show its effect inside a region, over its own input.
     pub fn previews(self) -> bool {
-        self.class() == Class::Live
+        self.class() == Class::Live || matches!(self, Kind::MaskMerge | Kind::MaskRefine)
     }
 
     pub fn class(self) -> Class {
         match self {
             Kind::Read | Kind::Write => Class::Buffer,
+            Kind::Stars => Class::Analysis,
+            Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => Class::Mask,
             _ => Class::Live,
         }
     }
@@ -201,7 +272,8 @@ impl Kind {
     /// Pixel ops that get the host's mix and mask strip. Layer Blend has an opacity and a mask
     /// in each row, which do the same job.
     pub fn has_strip(self) -> bool {
-        matches!(self, Kind::Exposure | Kind::Curves | Kind::Blur | Kind::Math)
+        use Kind::*;
+        matches!(self, Exposure | Curves | Blur | Math | Mtf | Ghs | Asinh | StarNet)
     }
 
     /// Parameters of the node. For Layer Blend, the parameters of one row.
@@ -221,6 +293,53 @@ impl Kind {
             &[Param { name: "mode", kind: ParamKind::Choice(MODES) }, float("opacity", 0.0, 1.0, 1.0, 2)];
         const WRITE: &[Param] =
             &[Param { name: "file", kind: ParamKind::Save }, Param { name: "depth", kind: ParamKind::Choice(DEPTHS) }];
+        const MTF: &[Param] = &[
+            float("shadows", 0.0, 1.0, 0.0, 4),
+            float("midtones", 0.0001, 0.9999, 0.5, 4),
+            float("highlights", 0.0, 1.0, 1.0, 4),
+        ];
+        const GHS: &[Param] = &[
+            float("stretch", 0.0, 10.0, 0.0, 2),
+            float("focus", -5.0, 15.0, 0.0, 2),
+            float("symmetry", 0.0, 1.0, 0.0, 4),
+            float("shadows", 0.0, 1.0, 0.0, 4),
+            float("highlights", 0.0, 1.0, 1.0, 4),
+            Param { name: "color", kind: ParamKind::Choice(&["Per channel", "Keep color"]) },
+        ];
+        const ASINH: &[Param] = &[
+            float("stretch", 0.0, 10.0, 0.0, 2),
+            float("black", 0.0, 0.2, 0.0, 4),
+            Param { name: "color", kind: ParamKind::Choice(&["Keep color", "Per channel"]) },
+        ];
+        const STARS: &[Param] = &[
+            float("threshold", 2.0, 50.0, 6.0, 1),
+            float("smallest", 0.5, 10.0, 1.5, 1),
+            float("largest", 2.0, 60.0, 20.0, 1),
+        ];
+        const STAR_MASK: &[Param] = &[float("size", 0.2, 5.0, 1.5, 2), float("softness", 0.0, 1.0, 0.5, 2)];
+        const LUMA: &[Param] = &[
+            float("low", 0.0, 1.0, 0.2, 4),
+            float("high", 0.0, 1.0, 1.0, 4),
+            float("softness", 0.0, 0.5, 0.1, 4),
+            Param { name: "invert", kind: OFF_ON },
+        ];
+        const MASK_MERGE: &[Param] = &[
+            Param { name: "operation", kind: ParamKind::Choice(MASK_OPS) },
+            // Screen for Add and product for Intersect belong together.
+            Param { name: "math", kind: ParamKind::Choice(&["Screen", "Min/max"]) },
+        ];
+        const MASK_REFINE: &[Param] = &[
+            float("grow", -50.0, 50.0, 0.0, 0),
+            float("feather", 0.0, 100.0, 0.0, 1),
+            float("black", 0.0, 1.0, 0.0, 2),
+            float("white", 0.0, 1.0, 1.0, 2),
+            Param { name: "invert", kind: OFF_ON },
+        ];
+        const STARNET: &[Param] = &[
+            Param { name: "input", kind: ParamKind::Choice(&["Stretched", "Linear"]) },
+            Param { name: "output", kind: ParamKind::Choice(&["Starless", "Stars"]) },
+            Param { name: "stride", kind: ParamKind::Choice(&["256", "128", "64"]) },
+        ];
         match self {
             Kind::Read => READ,
             Kind::Exposure => EXPOSURE,
@@ -229,6 +348,16 @@ impl Kind {
             Kind::Blend => BLEND,
             Kind::Write => WRITE,
             Kind::Math => &[Param { name: "expression", kind: ParamKind::Expr }],
+            Kind::Mtf => MTF,
+            Kind::Ghs => GHS,
+            Kind::Asinh => ASINH,
+            Kind::Stars => STARS,
+            Kind::StarMask => STAR_MASK,
+            Kind::Luma => LUMA,
+            Kind::MaskMerge => MASK_MERGE,
+            Kind::MaskRefine => MASK_REFINE,
+            Kind::StarNet => STARNET,
+            Kind::Group => &[],
         }
     }
 }
@@ -236,6 +365,22 @@ impl Kind {
 /// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
 pub fn plain(name: &str) -> String {
     name.to_lowercase().replace(' ', "_")
+}
+
+/// The graph as it was when a node was frozen, always flat. The node's output is evaluated there.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Frozen {
+    pub doc: Arc<Doc>,
+    /// The node's number in that graph.
+    pub id: NodeId,
+}
+
+/// What a StarNet run left behind.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Baked {
+    pub path: PathBuf,
+    /// The [`Doc::starnet_key`] it was made from.
+    pub key: u64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -248,14 +393,28 @@ pub struct Node {
     /// The node that feeds each socket. Order: see [`Node::sockets`].
     pub inputs: Vec<Option<NodeId>>,
     pub bypass: bool,
-    /// The graph as it was when the node was frozen. The output is evaluated there.
-    pub frozen: Option<Arc<Doc>>,
+    pub frozen: Option<Frozen>,
+    /// Subgraphs only.
+    pub group: Option<Arc<Group>>,
+    /// StarNet only.
+    pub result: Option<Baked>,
 }
 
 impl Node {
     pub fn new(kind: Kind, name: String, pos: Pos2) -> Self {
         let params = kind.params().iter().map(Param::default).collect();
-        let mut n = Self { kind, name, pos, params, mix: 1.0, inputs: vec![], bypass: false, frozen: None };
+        let mut n = Self {
+            kind,
+            name,
+            pos,
+            params,
+            mix: 1.0,
+            inputs: vec![],
+            bypass: false,
+            frozen: None,
+            group: None,
+            result: None,
+        };
         n.inputs = vec![None; n.sockets().len()];
         n
     }
@@ -263,6 +422,19 @@ impl Node {
     pub fn param(&self, i: usize) -> &'static Param {
         let p = self.kind.params();
         &p[i % p.len()]
+    }
+
+    /// Holds finished pixels, which can be unpacked into operations again.
+    pub fn is_merged(&self) -> bool {
+        self.group.is_some() && self.frozen.is_some() || self.result.is_some()
+    }
+    pub fn is_live_group(&self) -> bool {
+        self.group.is_some() && self.frozen.is_none() && !self.bypass
+    }
+    /// Bypass passes the first input on, so that must be what the node puts out.
+    pub fn can_bypass(&self) -> bool {
+        let first = self.sockets().first().copied();
+        !matches!(self.kind, Kind::Read | Kind::Write) && first.is_some() && first == self.output()
     }
 
     /// Number of layer rows (Layer Blend only).
@@ -280,12 +452,23 @@ impl Node {
                 v
             }
             Kind::Math => vec![Ty::Image, Ty::Mask, Ty::Image, Ty::Image],
+            Kind::Stars | Kind::Luma => vec![Ty::Image],
+            Kind::StarMask => vec![Ty::Points],
+            Kind::MaskMerge => vec![Ty::Mask, Ty::Mask],
+            Kind::MaskRefine => vec![Ty::Mask],
+            Kind::Group => self.group.as_ref().map_or(vec![], |g| g.inputs()),
             _ => vec![Ty::Image, Ty::Mask],
         }
     }
 
     pub fn output(&self) -> Option<Ty> {
-        (self.kind != Kind::Write).then_some(Ty::Image)
+        match self.kind {
+            Kind::Write => None,
+            Kind::Stars => Some(Ty::Points),
+            Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => Some(Ty::Mask),
+            Kind::Group => self.group.as_ref().and_then(|g| g.output()),
+            _ => Some(Ty::Image),
+        }
     }
 
     pub fn float(&self, i: usize) -> f32 {
@@ -304,6 +487,11 @@ impl Node {
         self.path().file_name().map_or("no file".into(), |n| n.to_string_lossy().into_owned())
     }
 
+    fn shown_params(&self) -> String {
+        let all: Vec<_> = self.params.iter().enumerate().map(|(i, v)| self.param(i).show(v)).collect();
+        all.join(" · ")
+    }
+
     /// The canvas detail line.
     pub fn summary(&self) -> String {
         let mut s = match self.kind {
@@ -319,6 +507,19 @@ impl Node {
                 let n = self.rows();
                 format!("{n} row{} · {}", if n == 1 { "" } else { "s" }, MODES[self.choice(0)].to_lowercase())
             }
+            Kind::Mtf => format!("midtones {:.4}", self.float(1)),
+            Kind::Ghs => format!("stretch {:.2} · at {:.3}", self.float(0), self.float(2)),
+            Kind::Asinh => format!("stretch {:.2}", self.float(0)),
+            Kind::Stars => format!("above {:.1} sigma", self.float(0)),
+            Kind::StarMask => format!("size {:.2}", self.float(0)),
+            Kind::Luma => format!("{:.3} to {:.3}", self.float(0), self.float(1)),
+            Kind::MaskMerge => self.shown_params(),
+            Kind::MaskRefine => format!("grow {:.0} · feather {:.1}", self.float(0), self.float(1)),
+            Kind::StarNet => self.param(1).show(&self.params[1]),
+            Kind::Group => {
+                let n = self.group.as_ref().map_or(0, |g| g.ops());
+                format!("{n} op{}", if n == 1 { "" } else { "s" })
+            }
         };
         if self.kind.has_strip() && self.mix < 1.0 {
             s += &format!(" · mix {:.0}%", self.mix * 100.0);
@@ -327,11 +528,18 @@ impl Node {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Doc {
     pub nodes: BTreeMap<NodeId, Arc<Node>>,
     pub viewed: Option<NodeId>,
     next_id: NodeId,
+}
+
+/// The next free number does not count: it says nothing about the picture.
+impl PartialEq for Doc {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes && self.viewed == other.viewed
+    }
 }
 
 /// A graph command. Every change to the graph is one of these.
@@ -346,11 +554,22 @@ pub enum Edit {
         kind: Kind,
         after: NodeId,
     },
+    /// Adds an MTF Stretch with these shadows, midtones and highlights after a node.
+    Stretch {
+        after: NodeId,
+        mtf: [f32; 3],
+    },
     Delete(NodeId),
+    DeleteAll(Vec<NodeId>),
     Duplicate(NodeId),
     Move {
         id: NodeId,
         pos: Pos2,
+    },
+    /// Moves several nodes by the same distance.
+    Shift {
+        ids: Vec<NodeId>,
+        by: egui::Vec2,
     },
     Set {
         id: NodeId,
@@ -378,15 +597,33 @@ pub enum Edit {
         id: NodeId,
         row: usize,
     },
+    /// Puts nodes into a subgraph. With `bake` it is merged: it keeps its current pixels.
+    Merge {
+        ids: Vec<NodeId>,
+        bake: bool,
+    },
+    /// Puts the contents back into the graph.
+    Unpack(NodeId),
+    /// Makes a merged node a live subgraph.
+    Thaw(NodeId),
+    /// Merges the current state of what is inside and above.
+    Rerun(NodeId),
+    /// The file a StarNet run made. Without a key it counts as made from the current input.
+    Result {
+        id: NodeId,
+        path: PathBuf,
+        key: Option<u64>,
+    },
 }
 
 impl Edit {
     /// Edits with the same key in one mouse gesture become one undo step.
     fn gesture_key(&self) -> Option<(u8, NodeId, usize)> {
-        match *self {
-            Edit::Move { id, .. } => Some((0, id, 0)),
-            Edit::Set { id, param, .. } => Some((1, id, param)),
-            Edit::Mix { id, .. } => Some((2, id, 0)),
+        match self {
+            Edit::Move { id, .. } => Some((0, *id, 0)),
+            Edit::Set { id, param, .. } => Some((1, *id, *param)),
+            Edit::Mix { id, .. } => Some((2, *id, 0)),
+            Edit::Shift { ids, .. } => Some((3, *ids.first()?, ids.len())),
             _ => None,
         }
     }
@@ -394,10 +631,19 @@ impl Edit {
     /// The command as the console shows it.
     pub fn text(&self, doc: &Doc) -> String {
         let name = |id: &NodeId| doc.nodes.get(id).map_or("?".into(), |n| plain(&n.name));
+        let names = |ids: &[NodeId]| ids.iter().map(name).collect::<Vec<_>>().join(" ");
         match self {
             Edit::Add { kind, .. } => format!("add {}", kind.id()),
             Edit::Insert { kind, after } => format!("insert {} {}", kind.id(), name(after)),
+            Edit::Stretch { after, mtf: [a, b, c] } => format!("stretch {} {a} {b} {c}", name(after)),
             Edit::Delete(id) => format!("delete {}", name(id)),
+            Edit::DeleteAll(ids) => format!("delete {}", names(ids)),
+            Edit::Shift { ids, by } => format!("shift {} {:.0} {:.0}", names(ids), by.x, by.y),
+            Edit::Merge { ids, bake } => format!("{} {}", if *bake { "merge" } else { "subgraph" }, names(ids)),
+            Edit::Unpack(id) => format!("unpack {}", name(id)),
+            Edit::Thaw(id) => format!("unpack_as_subgraph {}", name(id)),
+            Edit::Rerun(id) => format!("rerun {}", name(id)),
+            Edit::Result { id, path, .. } => format!("result {} \"{}\"", name(id), path.display()),
             Edit::Duplicate(id) => format!("duplicate {}", name(id)),
             Edit::Move { id, pos } => format!("move {} {:.0} {:.0}", name(id), pos.x, pos.y),
             Edit::Set { id, param, value } => {
@@ -465,7 +711,7 @@ impl Doc {
         d
     }
 
-    fn add(&mut self, kind: Kind, pos: Pos2) -> NodeId {
+    pub fn add(&mut self, kind: Kind, pos: Pos2) -> NodeId {
         let taken = |s: &str| self.nodes.values().any(|n| n.name == s);
         let name = (1..).map(|i| format!("{} {i}", kind.name())).find(|s| !taken(s)).unwrap();
         let id = self.next_id;
@@ -474,7 +720,7 @@ impl Doc {
         id
     }
 
-    fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, String> {
+    pub fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, String> {
         self.nodes.get_mut(&id).map(Arc::make_mut).ok_or_else(|| "that node no longer exists".into())
     }
 
@@ -488,9 +734,16 @@ impl Doc {
         }
         for (id, n) in &d.nodes {
             let wrong = |what: &str| format!("{}: {what}", n.name);
+            if (n.kind == Kind::Group) != n.group.is_some() || n.kind != Kind::StarNet && n.result.is_some() {
+                return Err(wrong("its contents are missing or do not belong there"));
+            }
+            n.group.as_ref().map_or(Ok(()), |g| g.check()).map_err(|e| wrong(&e))?;
+            if n.frozen.as_ref().is_some_and(|f| !f.doc.nodes.contains_key(&f.id)) {
+                return Err(wrong("its snapshot does not contain it"));
+            }
             let per = n.kind.params().len();
             let most = if n.kind == Kind::Blend { MAX_ROWS } else { 1 };
-            let rows = n.params.len().is_multiple_of(per) && (1..=most).contains(&(n.params.len() / per));
+            let rows = (1..=most).any(|r| n.params.len() == r * per);
             if !rows || n.inputs.len() != n.sockets().len() {
                 return Err(wrong("wrong number of rows or inputs"));
             }
@@ -538,7 +791,7 @@ impl Doc {
     }
 
     /// Whether `id` is `of` or feeds it, through any path.
-    fn is_upstream(&self, id: NodeId, of: NodeId) -> bool {
+    pub fn is_upstream(&self, id: NodeId, of: NodeId) -> bool {
         let (mut seen, mut todo) = (std::collections::HashSet::new(), vec![of]);
         while let Some(n) = todo.pop() {
             if n == id {
@@ -560,6 +813,9 @@ impl Doc {
 
     fn apply(&mut self, edit: &Edit) -> Result<(), String> {
         match edit {
+            Edit::Add { kind: Kind::Group, .. } | Edit::Insert { kind: Kind::Group, .. } => {
+                return Err("select nodes and merge them to make a subgraph".into());
+            }
             Edit::Add { kind, pos } => {
                 self.add(*kind, *pos);
             }
@@ -570,22 +826,29 @@ impl Doc {
                 if !fits(from.output(), fresh.sockets().first()) {
                     return Err(format!("{} cannot follow {}", kind.name(), from.name));
                 }
-                let pos = from.pos + vec2(360.0, 0.0);
+                let mut pos = from.pos + vec2(360.0, 0.0);
+                // A mask or a list of stars cannot stand in for the image, so then the old wires stay.
+                let takes_over =
+                    matches!((from.output(), fresh.output()), (_, Some(Ty::Image)) | (Some(Ty::Mask), Some(Ty::Mask)));
                 let fed: Vec<(NodeId, usize)> = (self.nodes.iter())
                     .flat_map(|(i, n)| (0..n.inputs.len()).filter(|k| n.inputs[*k] == Some(*after)).map(|k| (*i, k)))
                     .collect();
                 // Make room if the place is taken.
-                let near = |n: &Node| (n.pos.x - pos.x).abs() < 330.0 && (n.pos.y - pos.y).abs() < 130.0;
-                if self.nodes.iter().any(|(i, n)| i != after && near(n)) {
+                let near = |n: &Node, pos: Pos2| (n.pos.x - pos.x).abs() < 330.0 && (n.pos.y - pos.y).abs() < 130.0;
+                let taken = |d: &Self, pos| d.nodes.iter().any(|(i, n)| i != after && near(n, pos));
+                if takes_over && taken(self, pos) {
                     let below: Vec<_> =
                         self.nodes.keys().copied().filter(|i| i != after && self.is_upstream(*after, *i)).collect();
                     for i in below {
                         self.node_mut(i)?.pos.x += 360.0;
                     }
                 }
+                while taken(self, pos) {
+                    pos.y += 150.0;
+                }
                 let new = self.add(*kind, pos);
                 self.node_mut(new)?.inputs[0] = Some(*after);
-                if fresh.output().is_some() {
+                if takes_over {
                     for (i, k) in fed {
                         self.node_mut(i)?.inputs[k] = Some(new);
                     }
@@ -594,19 +857,57 @@ impl Doc {
                     }
                 }
             }
+            Edit::Stretch { after, mtf } => {
+                self.apply(&Edit::Insert { kind: Kind::Mtf, after: *after })?;
+                let id = self.last_added().unwrap();
+                for (param, v) in mtf.iter().enumerate() {
+                    self.apply(&Edit::Set { id, param, value: Value::Float(*v) })?;
+                }
+            }
             Edit::Delete(id) => {
                 let gone = self.nodes.remove(id).ok_or("that node no longer exists")?;
                 // Nodes fed by the deleted one take its first input, so a chain stays connected.
                 let heir = gone.inputs.first().copied().flatten();
                 let fed: Vec<NodeId> =
                     self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(*id))).map(|(i, _)| *i).collect();
+                let gives = heir.and_then(|h| self.nodes.get(&h)).and_then(|n| n.output());
                 for i in fed {
                     let n = self.node_mut(i)?;
-                    n.inputs.iter_mut().filter(|s| **s == Some(*id)).for_each(|s| *s = heir);
+                    let sockets = n.sockets();
+                    for (s, ty) in n.inputs.iter_mut().zip(sockets).filter(|(s, _)| **s == Some(*id)) {
+                        *s = heir.filter(|_| gives.is_some_and(|o| accepts(o, ty)));
+                    }
                 }
                 if self.viewed == Some(*id) {
                     self.viewed = heir;
                 }
+            }
+            Edit::DeleteAll(ids) => ids.iter().try_for_each(|id| self.apply(&Edit::Delete(*id)))?,
+            Edit::Shift { ids, by } => self.shift(ids, *by)?,
+            Edit::Merge { ids, bake } => {
+                let id = self.group(ids)?;
+                if *bake {
+                    self.freeze(id)?;
+                }
+            }
+            Edit::Unpack(id) => self.unpack(*id)?,
+            Edit::Thaw(id) | Edit::Rerun(id) => {
+                let n = self.node_mut(*id)?;
+                if n.group.is_none() || !n.is_merged() {
+                    return Err(format!("{} is not merged", n.name));
+                }
+                n.frozen = None;
+                if matches!(edit, Edit::Rerun(_)) {
+                    self.freeze(*id)?;
+                }
+            }
+            Edit::Result { id, path, key } => {
+                let key = key.unwrap_or_else(|| self.flat().0.starnet_key(*id));
+                let n = self.node_mut(*id)?;
+                if n.kind != Kind::StarNet {
+                    return Err(format!("{} is not a StarNet node", n.name));
+                }
+                n.result = Some(Baked { path: path.clone(), key });
             }
             Edit::Duplicate(id) => {
                 let mut n = Node::clone(self.nodes.get(id).ok_or("that node no longer exists")?);
@@ -648,18 +949,19 @@ impl Doc {
             }
             Edit::Bypass(id) => {
                 let n = self.node_mut(*id)?;
-                if matches!(n.kind, Kind::Read | Kind::Write) {
+                if !n.can_bypass() {
                     return Err(format!("{} has nothing to bypass", n.name));
                 }
                 n.bypass ^= true;
             }
             Edit::Freeze(id) => {
-                let now = Arc::new(self.clone());
                 let n = self.node_mut(*id)?;
                 if n.kind == Kind::Write {
                     return Err(format!("{} has no output to freeze", n.name));
                 }
-                n.frozen = if n.frozen.is_some() { None } else { Some(now) };
+                if n.frozen.take().is_none() {
+                    self.freeze(*id)?;
+                }
             }
             Edit::AddRow(id) => {
                 let n = self.node_mut(*id)?;
@@ -687,8 +989,9 @@ impl Doc {
 pub fn resolve(mut doc: &Doc, mut id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
     loop {
         let n = doc.nodes.get(&id)?;
-        if let Some(then) = &n.frozen {
-            doc = then;
+        // A merged node can be switched off; other frozen nodes wait until they are unfrozen.
+        if let Some(then) = n.frozen.as_ref().filter(|_| n.group.is_none() || !n.bypass) {
+            (doc, id) = (&then.doc, then.id);
         } else if n.bypass || n.kind == Kind::Write {
             id = (*n.inputs.first()?)?;
         } else {
@@ -747,6 +1050,9 @@ impl<'a> Keys<'a> {
             }
         }
         n.mix.to_bits().hash(&mut h);
+        if let Some(r) = &n.result {
+            (&r.path, (self.stat)(&r.path)).hash(&mut h);
+        }
         for i in &n.inputs {
             i.map(|i| self.key(doc, i)).hash(&mut h);
         }
@@ -832,8 +1138,18 @@ impl History {
             && key.is_some()
             && let Some(last) = self.undo.last_mut().filter(|s| s.edit.gesture_key() == key)
         {
-            // Same single node, so only its final state changes.
-            last.patch.nodes[0].2 = patch.nodes[0].2.clone();
+            // Only the final states change. A node may also move for the first time now.
+            for new in patch.nodes {
+                match last.patch.nodes.iter_mut().find(|n| n.0 == new.0) {
+                    Some(old) => old.2 = new.2,
+                    None => last.patch.nodes.push(new),
+                }
+            }
+            let edit = match (&last.edit, edit) {
+                (Edit::Shift { by: before, .. }, Edit::Shift { ids, by }) => Edit::Shift { ids, by: *before + by },
+                (_, e) => e,
+            };
+            let text = edit.text(doc);
             (last.edit, last.text) = (edit, text.clone());
             return Ok(Ran::Joined(text));
         }
@@ -904,6 +1220,19 @@ mod tests {
             Edit::Insert { kind: Kind::Math, after: 1 },
             Edit::Insert { kind: Kind::Write, after: 0 },
             Edit::Delete(2),
+            Edit::Shift { ids: vec![1, 3], by: vec2(30.0, -20.0) },
+            Edit::Merge { ids: vec![1, 8], bake: true },
+            Edit::Set { id: 0, param: 0, value: Value::Path("y.tif".into()) },
+            Edit::Rerun(10),
+            Edit::Thaw(10),
+            Edit::Unpack(10),
+            Edit::Insert { kind: Kind::StarNet, after: 11 },
+            Edit::Result { id: 13, path: "x.tif".into(), key: Some(7) },
+            Edit::Unpack(13),
+            Edit::Insert { kind: Kind::Stars, after: 0 },
+            Edit::Insert { kind: Kind::StarMask, after: 14 },
+            Edit::DeleteAll(vec![14, 0]),
+            Edit::Stretch { after: 11, mtf: [0.01, 0.2, 0.9] },
         ];
         let (mut d, mut h) = (Doc::starter(), History::default());
         let mut states = vec![d.clone()];
@@ -939,6 +1268,68 @@ mod tests {
     }
 
     #[test]
+    fn wires_of_other_types_are_kept_apart() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        run(&mut d, &mut h, Edit::Insert { kind: Kind::Stars, after: 0 });
+        assert_eq!(d.nodes[&1].inputs[0], Some(0), "the image still goes to Exposure");
+        run(&mut d, &mut h, Edit::Insert { kind: Kind::StarMask, after: 6 });
+        for e in [
+            Edit::Connect { from: 6, to: 1, input: 0 }, // stars are no image
+            Edit::Connect { from: 0, to: 7, input: 0 }, // and the other way round
+            Edit::Bypass(6),
+            Edit::Bypass(7),
+        ] {
+            assert!(h.run(&mut d, e.clone()).is_err(), "{e:?} was accepted");
+        }
+        run(&mut d, &mut h, Edit::Connect { from: 7, to: 1, input: 1 });
+        run(&mut d, &mut h, Edit::Delete(6));
+        assert_eq!(d.nodes[&7].inputs[0], None, "an image cannot replace the stars");
+    }
+
+    #[test]
+    fn viewing_a_node_is_no_change_to_save() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        run(&mut d, &mut h, Edit::View(3));
+        let saved = d.clone();
+        run(&mut d, &mut h, Edit::View(2));
+        assert!(d.same_nodes(&saved));
+    }
+
+    #[test]
+    fn inserted_nodes_cover_no_other() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        for (kind, after) in [
+            (Kind::Stars, 0),
+            (Kind::StarMask, 6),
+            (Kind::Luma, 1),
+            (Kind::Mtf, 0),
+            (Kind::MaskRefine, 8),
+            (Kind::Write, 2),
+            (Kind::Blur, 2),
+        ] {
+            run(&mut d, &mut h, Edit::Insert { kind, after });
+            for (i, a) in &d.nodes {
+                for (_, b) in d.nodes.iter().filter(|(j, _)| *j > i) {
+                    let by = (a.pos - b.pos).abs();
+                    assert!(by.x >= 300.0 || by.y >= 108.0, "{} covers {} after {kind:?}", b.name, a.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_several_nodes_is_one_step() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let before = d.clone();
+        for _ in 0..10 {
+            h.run(&mut d, Edit::Shift { ids: vec![1, 2], by: vec2(3.0, -1.0) }).unwrap();
+        }
+        assert_eq!(d.nodes[&2].pos, before.nodes[&2].pos + vec2(30.0, -10.0));
+        assert_eq!(h.undo(&mut d).unwrap(), "shift exposure_1 curves_1 30 -10");
+        assert_eq!(d.nodes, before.nodes);
+    }
+
+    #[test]
     fn bad_wires_and_values_are_refused() {
         let (mut d, mut h) = (Doc::starter(), History::default());
         let before = d.clone();
@@ -953,6 +1344,7 @@ mod tests {
             Edit::Bypass(0),
             Edit::Freeze(5),
             Edit::RemoveRow { id: 4, row: 0 },
+            Edit::DeleteAll(vec![1, 99]),
             Edit::Delete(99),
             Edit::Insert { kind: Kind::Read, after: 1 },
             Edit::Insert { kind: Kind::Blur, after: 5 },

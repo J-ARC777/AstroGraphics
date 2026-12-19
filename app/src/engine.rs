@@ -15,6 +15,8 @@ use eframe::wgpu::{self, util::DeviceExt as _};
 use crate::doc::{DEPTHS, Doc, Keys, Kind, Node, NodeId, Value, resolve, sources};
 use crate::expr::Program;
 use crate::image_io::{self, Planes, Stats};
+use crate::stars::{self, Stars};
+use crate::{starnet, stretch};
 
 const PREVIEW_SIZE: u32 = 2048; // longest side of the preview cook
 /// Pause between a preview and the full cook, so a drag spends its GPU time on previews.
@@ -176,6 +178,11 @@ enum Kernel {
     BlurV,
     Blend,
     Mip,
+    Stretch,
+    Luma,
+    MaskMerge,
+    Grow,
+    Refine,
 }
 
 /// Holds back the engine's GPU work while the window changes size.
@@ -285,7 +292,19 @@ impl Gpu {
         let for_kernels = pipeline_layout(&kernel_layout);
         let module = device.create_shader_module(wgpu::include_wgsl!("kernels.wgsl"));
         let stats_module = device.create_shader_module(wgpu::include_wgsl!("stats.wgsl"));
-        let names = ["exposure_main", "curves_main", "blur_h_main", "blur_v_main", "blend_main", "mip_main"];
+        let names = [
+            "exposure_main",
+            "curves_main",
+            "blur_h_main",
+            "blur_v_main",
+            "blend_main",
+            "mip_main",
+            "stretch_main",
+            "luma_main",
+            "mask_merge_main",
+            "grow_main",
+            "refine_main",
+        ];
         let none = device.create_texture(&texture([1, 1, 1], 1));
         Self {
             kernels: names.iter().map(|n| pipeline(&device, &for_kernels, &module, n)).collect(),
@@ -386,9 +405,35 @@ pub enum Fail {
 
 type Cook<T> = Result<T, Fail>;
 
+/// Star lists and the brightness planes they came from, newest last.
+#[derive(Default)]
+struct Found {
+    stars: VecDeque<(u64, Arc<Stars>)>,
+    planes: VecDeque<(u64, Arc<Planes>)>,
+}
+
+/// Keeps the newest `most` entries.
+fn keep<T>(list: &mut VecDeque<(u64, T)>, key: u64, value: T, most: usize) {
+    list.push_back((key, value));
+    while list.len() > most {
+        list.pop_front();
+    }
+}
+fn kept<T: Clone>(list: &VecDeque<(u64, T)>, key: u64) -> Option<T> {
+    list.iter().find(|e| e.0 == key).map(|e| e.1.clone())
+}
+
 struct Shared {
     gpu: Gpu,
     cache: Mutex<Cache>,
+    found: Mutex<Found>,
+    /// What nodes have to say about their last cook.
+    notes: Mutex<HashMap<NodeId, String>>,
+}
+
+/// The key of a result at a number of halvings.
+fn at_level(key: u64, level: u32) -> u64 {
+    key ^ (level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 /// Receives the node, its progress, and at the end its time in milliseconds and its bit depth.
@@ -572,7 +617,7 @@ impl<'a> Cooker<'a> {
             return Err(Fail::Node(shown, "an input is not connected".into()));
         };
         let key = self.keys.key(doc, id);
-        let own_key = key ^ (self.level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let own_key = at_level(key, self.level);
         let found = self.ready.iter().find(|r| r.0 == own_key).map(|r| r.1.clone());
         if let Some(img) = found.or_else(|| self.shared.cache.lock().unwrap().get(own_key)) {
             return Ok(img);
@@ -580,11 +625,11 @@ impl<'a> Cooker<'a> {
         self.check()?;
         if node.kind == Kind::Read {
             let img = self.load(key, node.path(), id)?;
-            let base = self.level.min(img.tex.levels - 1);
+            let img = self.reduced(img);
+            let base = img.base;
             if base == 0 {
                 return Ok(img);
             }
-            let img = Arc::new(Img::new(img.tex.clone(), base, img.full, base, img.depth, true));
             self.shared.cache.lock().unwrap().insert(own_key, img.clone(), (id, base), false);
             return Ok(img);
         }
@@ -604,9 +649,14 @@ impl<'a> Cooker<'a> {
             }
         }
         (self.report)(id, Some(0.0), None);
-        let img = self.process(id, node, src.clone(), &inputs)?;
+        let stars = match node.kind {
+            Kind::Stars => Some(self.stars(doc, id)?),
+            Kind::StarMask => Some(self.stars(doc, node.inputs[0].unwrap_or(id))?),
+            _ => None,
+        };
+        let img = self.process(id, node, src.clone(), &inputs, stars)?;
         if Arc::ptr_eq(&img, &src) {
-            return Ok(img); // no layer connected: nothing was cooked, so nothing to keep or time
+            return Ok(img); // no layer connected, or no pixels changed: nothing to keep or time
         }
         self.held.extend(inputs.into_iter().flatten());
         self.ready.push((own_key, img.clone(), (id, self.level)));
@@ -617,10 +667,80 @@ impl<'a> Cooker<'a> {
         Ok(img)
     }
 
-    fn process(&mut self, id: NodeId, node: &Node, src: Arc<Img>, inputs: &[Option<Arc<Img>>]) -> Cook<Arc<Img>> {
+    /// A file's image at the current number of halvings. It shares the full texture.
+    fn reduced(&self, img: Arc<Img>) -> Arc<Img> {
+        match self.level.min(img.tex.levels - 1) {
+            0 => img,
+            base => Arc::new(Img::new(img.tex.clone(), base, img.full, base, img.depth, true)),
+        }
+    }
+
+    /// The stars that a Star Detect node finds. A quick cook also uses the full image if its
+    /// brightness is at hand: searching it again takes less time than one missed frame would show.
+    fn stars(&mut self, doc: &Doc, id: NodeId) -> Cook<Arc<Stars>> {
+        let shown = id;
+        let Some((doc, id, node)) = resolve(doc, id).filter(|r| r.2.kind == Kind::Stars) else {
+            return Err(Fail::Node(shown, "its input is no Star Detect node".into()));
+        };
+        let Some(input) = node.inputs[0] else {
+            return Err(Fail::Node(id, "the first input is not connected".into()));
+        };
+        let (key, from) = (self.keys.key(doc, id), self.keys.key(doc, input));
+        let levels = [0, self.level];
+        let found = |f: &Found| levels.iter().find_map(|l| kept(&f.stars, at_level(key, *l)));
+        if let Some(s) = found(&self.shared.found.lock().unwrap()) {
+            return Ok(s);
+        }
+        let started = Instant::now();
+        let ready = levels.into_iter().find_map(|l| {
+            let plane = kept(&self.shared.found.lock().unwrap().planes, at_level(from, l))?;
+            Some((l, plane))
+        });
+        let (level, plane) = match ready {
+            Some(p) => p,
+            None => {
+                let src = self.cook(doc, input)?;
+                let grey = if src.channels == 1 {
+                    src
+                } else {
+                    let out = self.alloc(src.size, 1, id)?;
+                    let host = Host { channels: 1, src_channels: 3, size: src.size, ..Default::default() };
+                    let kernel = self.shared.gpu.kernel(Kernel::Luma);
+                    self.run(id, kernel, &[0.0; 5], host, &out.view(0, 1), &src.view, [None; 3], 4.0)?;
+                    self.held.push(src.clone());
+                    Arc::new(Img::new(Arc::new(out), 0, src.full, src.reduced, src.depth, false))
+                };
+                let plane = Arc::new(self.read_back(id, &grey)?);
+                if let Some(t) = Arc::into_inner(grey).and_then(|i| Arc::into_inner(i.tex)) {
+                    self.shared.cache.lock().unwrap().spare.push(t);
+                }
+                keep(&mut self.shared.found.lock().unwrap().planes, at_level(from, self.level), plane.clone(), 2);
+                (self.level, plane)
+            }
+        };
+        self.check()?;
+        let limits = stars::Limits { threshold: node.float(0), smallest: node.float(1), largest: node.float(2) };
+        let size = plane.size.map(|v| v as usize);
+        let list = Arc::new(stars::detect(&plane.data[0], size, &limits, level));
+        keep(&mut self.shared.found.lock().unwrap().stars, at_level(key, level), list.clone(), 8);
+        if level == 0 {
+            self.shared.notes.lock().unwrap().insert(id, list.summary());
+            (self.report)(id, None, Some((started.elapsed().as_secs_f32() * 1e3, "")));
+        }
+        Ok(list)
+    }
+
+    fn process(
+        &mut self,
+        id: NodeId,
+        node: &Node,
+        src: Arc<Img>,
+        inputs: &[Option<Arc<Img>>],
+        stars: Option<Arc<Stars>>,
+    ) -> Cook<Arc<Img>> {
         let input = |i: usize| inputs.get(i).and_then(|i| i.as_ref());
         let result = |t: Tex| Arc::new(Img::new(Arc::new(t), 0, src.full, src.reduced, "32F", false));
-        let mask = input(1);
+        let mask = input(1).filter(|_| node.kind.has_strip());
         let c = src.channels;
         let gpu = &self.shared.gpu;
         let mut host = Host {
@@ -703,7 +823,102 @@ impl<'a> Cooker<'a> {
                 self.run(id, &kernel, &args, host, &out.view(0, 1), &src.view, images, cost)?;
                 Ok(result(out))
             }
-            Kind::Read | Kind::Write => unreachable!("handled before"),
+            Kind::Mtf | Kind::Ghs | Kind::Asinh => {
+                let out = self.alloc(src.size, c, id)?;
+                let args = stretch::args(node);
+                let kernel = gpu.kernel(Kernel::Stretch);
+                self.run(id, kernel, &args, host, &out.view(0, 1), &src.view, [None, mask, None], cost)?;
+                Ok(result(out))
+            }
+            Kind::Stars => Ok(src), // the viewer shows the stars over the image they are from
+            Kind::StarMask => {
+                let stars = stars.expect("found before");
+                let size = src.size.map(|v| v as usize);
+                let plane = stars::mask(&stars, size, src.reduced, node.float(0), node.float(1));
+                let out = self.alloc(src.size, 1, id)?;
+                let submit = || {
+                    gpu.gate.pass();
+                    gpu.queue.submit([]);
+                };
+                let report = |_| if (self.stop.cook)() { Err(String::new()) } else { Ok(()) };
+                image_io::upload(&gpu.queue, &gpu.device, &out.texture, 0, &plane, &submit, &report)
+                    .map_err(|_| Fail::Cancelled)?;
+                Ok(result(out))
+            }
+            Kind::Luma => {
+                host.channels = 1;
+                let out = self.alloc(src.size, 1, id)?;
+                let args = [1.0, node.float(0), node.float(1), node.float(2), node.choice(3) as f32];
+                let kernel = gpu.kernel(Kernel::Luma);
+                self.run(id, kernel, &args, host, &out.view(0, 1), &src.view, [None; 3], cost)?;
+                Ok(result(out))
+            }
+            Kind::MaskMerge => {
+                let Some(other) = input(1) else {
+                    return Err(Fail::Node(id, "the second mask is not connected".into()));
+                };
+                let out = self.alloc(src.size, 1, id)?;
+                let args = [node.choice(0) as f32, node.choice(1) as f32];
+                let extra = [Some(&other.view), None, None];
+                self.run(id, gpu.kernel(Kernel::MaskMerge), &args, host, &out.view(0, 1), &src.view, extra, 3.0)?;
+                Ok(result(out))
+            }
+            Kind::MaskRefine => {
+                host.mix = 1.0;
+                let scale = (1 << src.reduced) as f32;
+                let grow = (node.float(0) / scale).round();
+                let mut passes: Vec<(Kernel, Vec<f32>, f32)> = vec![];
+                // Lines in four directions, one after the other, reach an octagon, which is nearly round.
+                let slant = (grow.abs() * 0.2929).round();
+                let straight = grow.abs() - 2.0 * slant;
+                for (dir, reach) in
+                    [([1.0, 0.0], straight), ([0.0, 1.0], straight), ([1.0, 1.0], slant), ([1.0, -1.0], slant)]
+                {
+                    if reach > 0.0 {
+                        let args = vec![dir[0], dir[1], reach, grow.signum()];
+                        passes.push((Kernel::Grow, args, reach * 2.0 + 2.0));
+                    }
+                }
+                if node.float(1) > 0.0 {
+                    let weights = gaussian(node.float(1) / scale);
+                    let cost = weights.len() as f32 * 2.0 + 1.0;
+                    passes.extend([(Kernel::BlurH, weights.clone(), cost), (Kernel::BlurV, weights, cost)]);
+                }
+                let range = (node.float(3) - node.float(2)).max(1e-4);
+                passes.push((Kernel::Refine, vec![node.float(2), 1.0 / range, node.choice(4) as f32], 2.0));
+                let mut acc: Option<Tex> = None;
+                for (kernel, args, cost) in passes {
+                    let out = self.alloc(src.size, 1, id)?;
+                    let from = acc.as_ref().map_or(src.view.clone(), |a| a.view(0, 1));
+                    self.run(id, gpu.kernel(kernel), &args, host, &out.view(0, 1), &from, [None; 3], cost)?;
+                    self.temps.extend(acc.replace(out));
+                }
+                Ok(result(acc.expect("there is always one pass")))
+            }
+            Kind::StarNet => {
+                let fail = |text: &str| Err(Fail::Node(id, text.into()));
+                let Some(r) = &node.result else { return fail("StarNet has not run yet. Press RUN in its properties") };
+                if !r.path.exists() {
+                    return fail("the StarNet result file is gone. Press RUN to make it again");
+                }
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                ("starnet", &r.path, stat(&r.path)).hash(&mut h);
+                let starless = self.load(h.finish(), &r.path, id)?;
+                if starless.full != src.full {
+                    return fail("the StarNet result is for an image of another size. Press RUN again");
+                }
+                let starless = self.reduced(starless);
+                host.other_channels = starless.channels;
+                // The layer itself, or what is left of the image without it.
+                let mode = if node.choice(1) == 0 { 0.0 } else { 2.0 };
+                let out = self.alloc(src.size, c, id)?;
+                let extra = [Some(&starless.view), mask, None];
+                self.run(id, gpu.kernel(Kernel::Blend), &[mode], host, &out.view(0, 1), &src.view, extra, cost + 3.0)?;
+                self.held.push(starless.clone());
+                Ok(result(out))
+            }
+            Kind::Read | Kind::Write | Kind::Group => unreachable!("handled before"),
         }
     }
 
@@ -740,7 +955,8 @@ impl<'a> Cooker<'a> {
         let done = self.mips(id, &img);
         self.stop.cook = stop;
         done?;
-        self.shared.cache.lock().unwrap().insert(key, img.clone(), (id, 0), true);
+        // Not the owner that a node's own results have.
+        self.shared.cache.lock().unwrap().insert(key, img.clone(), (id, u32::MAX), true);
         (self.report)(id, None, Some((started.elapsed().as_secs_f32() * 1e3, img.depth)));
         Ok(img)
     }
@@ -991,6 +1207,8 @@ pub enum Msg {
         img: Arc<Img>,
         /// The image to compare with, at the same size.
         reference: Option<Arc<Img>>,
+        /// Of a Star Detect node.
+        stars: Option<Arc<Stars>>,
         at: Option<Instant>,
         summary: Option<Summary>,
     },
@@ -1005,6 +1223,15 @@ pub enum Msg {
         export: bool,
     },
     Cancelled(&'static str),
+    /// A StarNet run is done.
+    Ran {
+        node: NodeId,
+        path: PathBuf,
+        key: u64,
+        /// Values that were outside 0 to 1.
+        cut: usize,
+        seconds: f32,
+    },
     Exported {
         node: NodeId,
         key: u64,
@@ -1026,9 +1253,12 @@ pub struct Job {
 pub struct Status {
     /// Viewer job and export job.
     pub jobs: [Option<Job>; 2],
-    pub exports_waiting: usize,
+    /// Exports and StarNet runs that are not done, the running one included.
+    pub queue: Vec<NodeId>,
     /// Milliseconds of each node's last full cook, and its bit depth.
     pub cooked: HashMap<NodeId, (f32, &'static str)>,
+    /// What nodes have to say about their last cook.
+    pub notes: HashMap<NodeId, String>,
 }
 
 struct Request {
@@ -1051,9 +1281,18 @@ struct Mailbox {
     quit: AtomicBool,
 }
 
+/// Where StarNet is, and the folder for its results.
+#[derive(Clone)]
+pub struct Tool {
+    pub program: PathBuf,
+    pub results: PathBuf,
+}
+
 struct ExportJob {
     doc: Arc<Doc>,
     node: NodeId,
+    /// Run StarNet instead.
+    tool: Option<Tool>,
 }
 
 pub struct Engine {
@@ -1156,7 +1395,8 @@ impl Worker {
             k.level = self.preview_level(&mut k, &req.doc, req.target)?;
             k.timed = k.level == 0; // a small image needs no reduced version
             let (img, reference) = k.pair(req)?;
-            self.post(Msg::Image { id, img, reference, at: at.take(), summary: None });
+            let stars = k.overlay(req)?;
+            self.post(Msg::Image { id, img, reference, stars, at: at.take(), summary: None });
             if k.level > 0 {
                 let waiting = mail.waiting.lock().unwrap();
                 let _ = mail.wake.wait_timeout_while(waiting, SETTLE, |_| !newer()).unwrap();
@@ -1164,11 +1404,12 @@ impl Worker {
         }
         let mut k = cooker(&newer);
         let (img, reference) = k.pair(req)?;
+        let stars = k.overlay(req)?;
         if req.fresh {
             let summary = Some(k.stats(&img)?);
-            self.post(Msg::Image { id, img, reference, at, summary });
+            self.post(Msg::Image { id, img, reference, stars, at, summary });
         } else {
-            self.post(Msg::Image { id, img: img.clone(), reference, at, summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, stars, at, summary: None });
             let s = k.stats(&img)?;
             self.post(Msg::Summary { id, summary: s });
         }
@@ -1193,16 +1434,61 @@ impl Worker {
             let before = stops.load(SeqCst);
             let started = Instant::now();
             let stop = || stops.load(SeqCst) != before || quit.load(SeqCst);
-            let result = self.export(&job, &stop);
-            self.status.lock().unwrap().exports_waiting -= 1;
+            let seconds = || started.elapsed().as_secs_f32();
+            let result = match &job.tool {
+                Some(tool) => self.starnet(&job, tool, &stop).map(|(key, path, cut)| Msg::Ran {
+                    node: job.node,
+                    path,
+                    key,
+                    cut,
+                    seconds: seconds(),
+                }),
+                None => (self.export(&job, &stop)).map(|(key, path)| Msg::Exported {
+                    node: job.node,
+                    key,
+                    path,
+                    seconds: seconds(),
+                }),
+            };
+            self.status.lock().unwrap().queue.remove(0);
             self.finish(1);
             self.post(match result {
-                Ok((key, path)) => {
-                    Msg::Exported { node: job.node, key, path, seconds: started.elapsed().as_secs_f32() }
-                }
-                Err(Fail::Cancelled) => Msg::Cancelled("export"),
+                Ok(m) => m,
+                Err(Fail::Cancelled) => Msg::Cancelled(if job.tool.is_some() { "StarNet" } else { "export" }),
                 Err(Fail::Node(node, text)) => Msg::Failed { node, text, export: true },
             });
+        }
+    }
+
+    /// Runs StarNet on the node's input. Returns the key of what it worked on, and the file it made.
+    fn starnet(&self, job: &ExportJob, tool: &Tool, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf, usize)> {
+        if stop() {
+            return Err(Fail::Cancelled);
+        }
+        let id = job.node;
+        let fail = |text: &str| Err(Fail::Node(id, text.into()));
+        let Some(node) = job.doc.nodes.get(&id) else { return fail("that node no longer exists") };
+        let Some(input) = node.inputs[0] else { return fail("the first input is not connected") };
+        self.report(1, "starnet", id, Some(0.0), None);
+        let load = |_: &Path| stop();
+        // Cooking the input shows as this job, not as a job of its own.
+        let quiet = |_, _, _| ();
+        let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &quiet);
+        let planes = k.render(&job.doc, input)?;
+        let key = job.doc.starnet_key(id);
+        // The time keeps a new run from writing over a result that undo can bring back.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let to = tool.results.join(format!("starnet-{key:016x}-{now}.tif"));
+        let linear = node.choice(0) == 1;
+        let stride = [256, 128, 64][node.choice(2)];
+        let report = |f| {
+            self.report(1, "starnet", id, Some(f), None);
+            if stop() { Err("cancelled".into()) } else { Ok(()) }
+        };
+        match starnet::run(starnet::Job { program: &tool.program, planes, linear, stride, to: &to }, &report) {
+            Ok(cut) => Ok((key, to, cut)),
+            Err(_) if stop() => Err(Fail::Cancelled),
+            Err(e) => fail(&e),
         }
     }
 
@@ -1248,6 +1534,12 @@ impl Cooker<'_> {
         Ok((img, Some(reference)))
     }
 
+    /// The stars to draw over the image.
+    fn overlay(&mut self, req: &Request) -> Cook<Option<Arc<Stars>>> {
+        let kind = resolve(&req.doc, req.target).map(|r| r.2.kind);
+        if kind == Some(Kind::Stars) { self.stars(&req.doc, req.target).map(Some) } else { Ok(None) }
+    }
+
     /// Full-size pixels of a node. Exports use this, never a preview.
     fn render(&mut self, doc: &Doc, id: NodeId) -> Cook<Planes> {
         let img = self.cook(doc, id)?;
@@ -1259,7 +1551,8 @@ impl Engine {
     /// `budget` is the cache size in bytes.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget: u64, wake: Wake, gate: Arc<Gate>) -> Self {
         let cache = Mutex::new(Cache { budget, ..Default::default() });
-        let shared = Arc::new(Shared { gpu: Gpu::new(device, queue, gate), cache });
+        let gpu = Gpu::new(device, queue, gate);
+        let shared = Arc::new(Shared { gpu, cache, found: Default::default(), notes: Default::default() });
         let (send, messages) = mpsc::channel();
         let (exports, jobs) = mpsc::channel();
         let (mail, status): (Arc<Mailbox>, Arc<Mutex<Status>>) = Default::default();
@@ -1282,7 +1575,7 @@ impl Engine {
         Self { shared, mail, status, messages, exports, stop_export }
     }
 
-    /// Asks for a node's image. Replaces any request still waiting and interrupts the running cook.
+    /// Asks for a node's image. The graph must be flat, here and for `export`. Replaces any request still waiting and interrupts the running cook.
     /// `reference` is a node to compare it with. Returns the request's number.
     pub fn view(
         &self,
@@ -1302,13 +1595,22 @@ impl Engine {
     }
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
-        self.status.lock().unwrap().exports_waiting += 1;
-        let _ = self.exports.send(ExportJob { doc, node });
+        self.queue(ExportJob { doc, node, tool: None });
+    }
+
+    /// Runs StarNet on a node's input. The answer is [`Msg::Ran`].
+    pub fn starnet(&self, doc: Arc<Doc>, node: NodeId, tool: Tool) {
+        self.queue(ExportJob { doc, node, tool: Some(tool) });
+    }
+
+    fn queue(&self, job: ExportJob) {
+        self.status.lock().unwrap().queue.push(job.node);
+        let _ = self.exports.send(job);
     }
 
     /// Stops the export if one runs (and all waiting ones), else the viewer's cook.
     pub fn cancel(&self) {
-        if self.status().exports_waiting > 0 {
+        if !self.status.lock().unwrap().queue.is_empty() {
             self.stop_export.fetch_add(1, SeqCst);
         } else {
             let mut w = self.mail.waiting.lock().unwrap();
@@ -1323,12 +1625,14 @@ impl Engine {
     }
 
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        let notes = self.shared.notes.lock().unwrap().clone();
+        Status { notes, ..self.status.lock().unwrap().clone() }
     }
 
     /// Forgets cook times, for when another project opens.
     pub fn forget(&self) {
         self.status.lock().unwrap().cooked.clear();
+        self.shared.notes.lock().unwrap().clear();
     }
 
     /// Cache use and budget in bytes.

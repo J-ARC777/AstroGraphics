@@ -9,6 +9,7 @@ use egui::{Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, 
 use crate::engine::Img;
 use crate::image_io::Stats;
 use crate::metrics::Latency;
+use crate::stars::Stars;
 use crate::theme::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -25,6 +26,8 @@ pub struct Stretch {
     pub hi: f32,
     /// Statistics the stretch was set from. They stay put while parameters change, so an edit shows.
     pub stats: Vec<Stats>,
+    /// Whether the image and its reference are masks. Those always show as they are.
+    pub masks: [bool; 2],
 }
 
 const TARGET: f32 = 0.25; // where autostretch puts the background median
@@ -58,6 +61,14 @@ impl Stretch {
             Mode::Linear => 0.0,
             Mode::Autostretch => black_point(&all),
         };
+    }
+
+    /// Shadows, midtones and highlights of a node that shows what the view shows now.
+    /// A node has one curve for all channels.
+    pub fn as_node(&self) -> [f32; 3] {
+        let one = Self { linked: true, hi: self.hi.min(1.0), stats: self.stats.clone(), ..*self };
+        let [lo, hi, mid] = one.params();
+        [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
     }
 
     /// Per-channel [lo, hi, midtones] for the shader.
@@ -174,7 +185,7 @@ impl Layout {
     }
 }
 
-/// `image` is the image and its reference; `names` are the labels for the two.
+/// `image` is the image and its reference; `names` are the labels for the two. The stars are the image's.
 #[expect(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut Ui,
@@ -182,6 +193,7 @@ pub fn ui(
     layout: &mut Layout,
     image: Result<(&Img, Option<&Img>), &str>,
     names: [String; 2],
+    stars: Option<&Stars>,
     stretch: &Stretch,
     input_at: Option<Instant>,
     latency: &Arc<Latency>,
@@ -281,13 +293,14 @@ pub fn ui(
             view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - over.center()) * ppp);
         }
     }
-    let [lo, hi, mid] = stretch.params();
     let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
         let clip = clip.intersect(rect);
         if !clip.is_positive() {
             return;
         }
         let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
+        let plain = [[0.0; 4], [1.0; 4], [0.5; 4]];
+        let [lo, hi, mid] = if stretch.masks[slot] { plain } else { stretch.params() };
         let uniforms = Uniforms {
             origin: origin(view, pane).into(),
             size: size.into(),
@@ -320,6 +333,23 @@ pub fn ui(
             paint(0, img, rect, region);
         }
         _ => paint(0, img, rect, rect),
+    }
+    if let Some(stars) = stars {
+        let clip = match compare {
+            Compare::Off => rect,
+            Compare::Wipe => rect.with_min_x(x),
+            Compare::Halves => pane,
+            Compare::Region => region.intersect(rect),
+        };
+        let p = p.with_clip_rect(clip);
+        let start = origin(view, pane);
+        let place = |s: &crate::stars::Star| ((start + vec2(s.x + 0.5, s.y + 0.5) * view.zoom) / ppp).to_pos2();
+        // The brightest ones in sight; more circles than this only hide the image.
+        let seen = stars.list.iter().filter(|s| clip.expand(20.0).contains(place(s))).take(4000);
+        for s in seen {
+            let radius = (s.fwhm * 1.5 * view.zoom / ppp).max(4.0);
+            p.circle_stroke(place(s), radius, Stroke::new(1.0, ANALYSIS));
+        }
     }
     match compare {
         Compare::Off => {}
@@ -497,7 +527,7 @@ mod tests {
             Stats { median: 0.012, madn: 0.0009, max: 0.8 },
         ];
         for linked in [true, false] {
-            let mut s = Stretch { mode: Mode::Autostretch, linked, lo: 0.0, hi: 1.0, stats: vec![] };
+            let mut s = Stretch { mode: Mode::Autostretch, linked, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
             s.reset(&stats);
             let [lo, hi, mid] = s.params();
             for ch in 0..3 {
@@ -505,6 +535,21 @@ mod tests {
                 let shown = mtf(mid[ch], (median - lo[ch]) / (hi[ch] - lo[ch]));
                 assert!((shown - TARGET).abs() < 1e-3, "linked {linked}, channel {ch}: {shown}");
             }
+        }
+    }
+
+    #[test]
+    fn the_node_shows_what_the_view_shows() {
+        let stats = [Stats { median: 0.012, madn: 0.0009, max: 1.0 }];
+        let mut s =
+            Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
+        s.reset(&stats);
+        let [shadows, midtones, highlights] = s.as_node().map(f64::from);
+        let node = crate::stretch::Mtf { shadows, midtones, highlights };
+        let [lo, hi, mid] = s.params();
+        for v in [0.011f32, 0.012, 0.05, 0.4, 1.0] {
+            let view = mtf(mid[0], (v - lo[0]) / (hi[0] - lo[0]));
+            assert!((node.at(v as f64) as f32 - view).abs() < 1e-4, "{v}");
         }
     }
 
@@ -536,7 +581,7 @@ mod tests {
     #[test]
     fn linear_is_the_identity() {
         let stats = [Stats { median: 0.1, madn: 0.01, max: 0.7 }];
-        let mut s = Stretch { mode: Mode::Linear, linked: true, lo: 0.3, hi: 0.4, stats: vec![] };
+        let mut s = Stretch { mode: Mode::Linear, linked: true, lo: 0.3, hi: 0.4, stats: vec![], masks: [false; 2] };
         s.reset(&stats);
         let [lo, hi, mid] = s.params();
         assert_eq!((lo[0], hi[0], mid[0]), (0.0, 1.0, 0.5));

@@ -1,6 +1,6 @@
 //! `--play script.txt`: feeds scripted mouse and key input to the real app, for checking the UI.
 //!
-//! One step per line, in points: `click x y`, `rclick x y`, `drag x0 y0 x1 y1`, `move x y`,
+//! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `move x y`,
 //! `key Z [ctrl] [shift]`, `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
 use std::collections::VecDeque;
@@ -32,8 +32,10 @@ impl Play {
             let words: Vec<&str> = line.split_whitespace().collect();
             let at = |i: usize| -> Pos2 { pos2(words[i].parse().unwrap(), words[i + 1].parse().unwrap()) };
             let moved = |p| Act::Input(vec![Event::PointerMoved(p)]);
+            let modifiers = if words.last() == Some(&"shift") { Modifiers::SHIFT } else { Modifiers::NONE };
             let button = |pos, button, pressed| {
-                Act::Input(vec![Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }])
+                let click = Event::PointerButton { pos, button, pressed, modifiers };
+                Act::Input(vec![Event::ModifiersChanged(modifiers), click])
             };
             match words[0] {
                 "click" | "rclick" => {

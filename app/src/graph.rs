@@ -2,7 +2,9 @@
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::canvas::{Canvas, outline, round_corners};
-use crate::doc::{Edit, KINDS, NodeId};
+use std::collections::BTreeSet;
+
+use crate::doc::{Edit, GROUPS, KINDS, NodeId};
 use crate::theme::{
     self,
     Glyph::{self, *},
@@ -15,7 +17,6 @@ const FLAG_H: f32 = 22.0;
 const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "analysis and mask nodes arrive in M3"))]
 pub enum Class {
     Buffer,
     Live,
@@ -24,7 +25,7 @@ pub enum Class {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "merged and depth-warning nodes arrive in M3"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "Computing is for work without progress, from M4 on"))]
 pub enum State {
     Idle,
     Merged,
@@ -37,7 +38,7 @@ pub enum State {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "data and points wires arrive in M3"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "data wires arrive in M4"))]
 pub enum Ty {
     Image,
     Mask,
@@ -86,6 +87,8 @@ pub struct Node {
     pub output: Option<Ty>,
     pub bypass: bool,
     pub freeze: bool,
+    /// Has contents to unpack: other nodes, or a StarNet result.
+    pub holds: bool,
 }
 
 impl Node {
@@ -119,7 +122,10 @@ pub struct Wire {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
+    /// The node whose properties show. Set through `select`.
     pub selected: Option<NodeId>,
+    /// More selected nodes.
+    others: BTreeSet<NodeId>,
     pub viewed: Option<NodeId>,
     pub zoom: f32,
     pub pan: Vec2, // screen offset of the graph origin from the canvas corner
@@ -133,6 +139,10 @@ pub struct Graph {
 enum Drag {
     /// The node, and where in it the pointer holds.
     Node(NodeId, Vec2),
+    /// All selected nodes, and where the pointer was last.
+    Many(Pos2),
+    /// Selects what is inside. The corner where it began.
+    Box(Pos2),
     /// From an output. `was` is the input the wire was pulled off.
     Wire { from: NodeId, was: Option<(NodeId, usize)> },
     /// From an open input, looking for an output.
@@ -149,6 +159,7 @@ impl Graph {
             nodes: vec![],
             wires: vec![],
             selected,
+            others: BTreeSet::new(),
             viewed: None,
             zoom: 0.8,
             pan: vec2(14.0, 10.0),
@@ -181,6 +192,7 @@ impl Graph {
                 output,
                 bypass: false,
                 freeze: false,
+                holds: false,
             });
         };
         // The graph from the Main window artboard.
@@ -291,6 +303,43 @@ impl Graph {
         g
     }
 
+    pub fn select(&mut self, id: Option<NodeId>) {
+        self.selected = id;
+        self.others.clear();
+    }
+
+    /// The last one becomes the node whose properties show.
+    pub fn select_all(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+        self.others = ids.into_iter().collect();
+        if self.selected.is_none_or(|s| !self.others.contains(&s)) {
+            self.selected = self.others.last().copied();
+        }
+        self.others.retain(|i| Some(*i) != self.selected);
+    }
+
+    fn toggle(&mut self, id: NodeId) {
+        let mut all: BTreeSet<_> = self.selection().into_iter().collect();
+        if all.remove(&id) {
+            self.select_all(all);
+        } else {
+            self.others.extend(self.selected.replace(id));
+        }
+    }
+
+    pub fn selection(&self) -> Vec<NodeId> {
+        let mut all = self.others.clone();
+        all.extend(self.selected);
+        all.into_iter().collect()
+    }
+
+    /// Drops nodes that are gone from the selection.
+    pub fn keep(&mut self, exists: impl Fn(&NodeId) -> bool) {
+        if !self.selected.iter().chain(&self.others).all(&exists) {
+            let left = self.selection().into_iter().filter(exists);
+            self.select_all(left.collect::<Vec<_>>());
+        }
+    }
+
     pub fn bounds(&self) -> Rect {
         self.nodes.iter().fold(Rect::NOTHING, |r, n| r.union(n.rect())).expand(24.0)
     }
@@ -339,7 +388,7 @@ impl Graph {
     /// The command for letting go of a wire at a point.
     fn drop_wire(&self, drag: Drag, p: Pos2) -> Vec<Edit> {
         match drag {
-            Drag::Node(..) => vec![],
+            Drag::Node(..) | Drag::Many(_) | Drag::Box(_) => vec![],
             Drag::Back { to, input } => {
                 let from = self.output_at(p).or_else(|| self.node_at(p).filter(|n| n.output.is_some()).map(|n| n.id));
                 from.filter(|f| *f != to).map(|from| Edit::Connect { from, to, input }).into_iter().collect()
@@ -388,16 +437,27 @@ impl Graph {
         let pointer = resp.interact_pointer_pos().map(to_graph);
         if resp.drag_started() {
             let press = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(PointerButton::Primary));
-            self.drag = press.and_then(|p| self.begin_drag(to_graph(p)));
-            if let Some(Drag::Node(id, _)) = self.drag {
-                self.selected = Some(id);
+            let more = ui.input(|i| i.modifiers.shift);
+            self.drag = press.map(to_graph).and_then(|p| self.begin_drag(p).or(more.then_some(Drag::Box(p))));
+            if let (Some(Drag::Node(id, _)), Some(p)) = (self.drag, press.map(to_graph)) {
+                if !self.selection().contains(&id) {
+                    self.select(Some(id));
+                } else if !self.others.is_empty() {
+                    self.drag = Some(Drag::Many(p));
+                }
             }
         }
         if resp.clicked()
             && let Some(p) = pointer
         {
-            self.selected = self.node_at(p).map(|n| n.id);
-            if let Some(n) = self.node_at(p).filter(|n| p.y < n.pos.y + FLAG_H) {
+            let hit = self.node_at(p).map(|n| n.id);
+            let more = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+            match hit {
+                Some(id) if more => self.toggle(id),
+                None if more => {}
+                _ => self.select(hit),
+            }
+            if let Some(n) = self.node_at(p).filter(|n| !more && p.y < n.pos.y + FLAG_H) {
                 edits.push([Edit::View(n.id), Edit::Bypass(n.id), Edit::Freeze(n.id)][flag_at(p.x - n.pos.x)].clone());
             }
         }
@@ -406,6 +466,13 @@ impl Graph {
                 (Some(Drag::Node(id, hold)), Some(p)) => {
                     self.fit = false; // or the canvas would move under the pointer
                     edits.push(Edit::Move { id, pos: p - hold });
+                }
+                (Some(Drag::Many(last)), Some(p)) => {
+                    self.fit = false;
+                    self.drag = Some(Drag::Many(p));
+                    if p != last {
+                        edits.push(Edit::Shift { ids: self.selection(), by: p - last });
+                    }
                 }
                 (None, _) => {
                     self.pan += resp.drag_delta();
@@ -417,27 +484,47 @@ impl Graph {
         if resp.drag_stopped()
             && let (Some(drag), Some(p)) = (self.drag.take(), pointer)
         {
+            if let Drag::Box(from) = drag {
+                let area = Rect::from_two_pos(from, p);
+                let inside = self.nodes.iter().filter(|n| area.intersects(n.rect())).map(|n| n.id);
+                let all: Vec<_> = inside.chain(self.selection()).collect();
+                self.select_all(all);
+            }
             edits.extend(self.drop_wire(drag, p));
         }
         if resp.secondary_clicked()
             && let Some(p) = pointer
         {
-            self.menu = (p, self.node_at(p).map(|n| n.id));
+            let hit = self.node_at(p).map(|n| n.id);
+            self.menu = (p, hit);
+            if hit.is_some_and(|id| !self.selection().contains(&id)) {
+                self.select(hit);
+            }
         }
         resp.context_menu(|ui| {
             let (pos, node) = self.menu;
             if let Some(id) = node {
-                for (label, edit) in [("Duplicate", Edit::Duplicate(id)), ("Delete", Edit::Delete(id))] {
+                let all = self.selection();
+                let delete = if all.len() > 1 { Edit::DeleteAll(all.clone()) } else { Edit::Delete(id) };
+                let mut items = vec![("Duplicate", Edit::Duplicate(id)), ("Delete", delete)];
+                items.push(("Merge", Edit::Merge { ids: all.clone(), bake: true }));
+                items.push(("Make subgraph", Edit::Merge { ids: all, bake: false }));
+                if let Some(n) = self.nodes.iter().find(|n| n.id == id && n.holds) {
+                    if matches!(n.state, State::Merged | State::Stale) && !n.inputs.is_empty() && n.freeze {
+                        items.push(("Unpack as subgraph", Edit::Thaw(id)));
+                        items.push(("Re-run", Edit::Rerun(id)));
+                    }
+                    items.push(("Unpack into graph", Edit::Unpack(id)));
+                }
+                for (label, edit) in items {
                     if ui.button(label).clicked() {
                         edits.push(edit);
                     }
                 }
             } else {
-                for kind in KINDS {
-                    if ui.button(kind.name()).clicked() {
-                        self.fit = false; // keep the view still around the cursor
-                        edits.push(Edit::Add { kind, pos });
-                    }
+                if let Some(kind) = kinds_menu(ui) {
+                    self.fit = false; // keep the view still around the cursor
+                    edits.push(Edit::Add { kind, pos });
                 }
             }
         });
@@ -465,6 +552,9 @@ impl Graph {
             if c.sees(n.rect().expand(12.0)) {
                 self.paint_node(&c, n, readable);
             }
+        }
+        if let (Some(Drag::Box(from)), Some(to)) = (self.drag, pointer) {
+            c.frame(Rect::from_two_pos(from, to), [0.0; 4], 1.0, FOCUS);
         }
         // The wire being dragged.
         let at = |id, f: &dyn Fn(&Node) -> Pos2| self.index(id).map(|i| f(&self.nodes[i]));
@@ -570,9 +660,9 @@ impl Graph {
                 if solid {
                     c.fill(b, [2.0; 4], color);
                 } else {
-                    c.frame(b.shrink(0.5), [2.0; 4], 1.0, color);
+                    c.frame(b.shrink(0.5), [2.0; 4], 1.0, if viewed { BG } else { color });
                 }
-                let ink = if solid { BG } else { color };
+                let ink = if solid || viewed { BG } else { color };
                 c.text(b.center(), Align2::CENTER_CENTER, label, semibold(13.0), ink);
             }
             c.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, &n.detail, regular(13.0), sub);
@@ -591,7 +681,7 @@ impl Graph {
         if n.state == State::Merged {
             c.frame(r.shrink(2.5), [3.5; 4], 1.0, border);
         }
-        if self.selected == Some(n.id) {
+        if self.selected == Some(n.id) || self.others.contains(&n.id) {
             c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
         }
         for (k, &ty) in n.inputs.iter().enumerate() {
@@ -641,6 +731,25 @@ impl Graph {
             }
         }
     }
+}
+
+/// The node kinds, one submenu per group. Returns the one that was picked.
+pub fn kinds_menu(ui: &mut Ui) -> Option<crate::doc::Kind> {
+    let mut pick = None;
+    for group in GROUPS {
+        let kinds: Vec<_> = KINDS.into_iter().filter(|k| k.group() == group).collect();
+        ui.add_enabled_ui(!kinds.is_empty(), |ui| {
+            ui.menu_button(group, |ui| {
+                for k in kinds {
+                    if ui.button(k.name()).clicked() {
+                        pick = Some(k);
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+    pick
 }
 
 /// Which flag button a click landed on: view, bypass or freeze.
@@ -741,6 +850,25 @@ mod tests {
         assert_eq!(g.drop_wire(new, body), [Edit::Connect { from: 0, to: 10, input: 1 }]);
         assert_eq!(g.drop_wire(Drag::Back { to: 10, input: 0 }, g.nodes[0].out()).len(), 1);
         assert!(matches!(g.begin_drag(g.nodes[3].pos + vec2(150.0, 60.0)), Some(Drag::Node(3, _))));
+    }
+
+    #[test]
+    fn selection_adds_and_drops_nodes() {
+        let mut g = Graph::demo();
+        g.select(Some(3));
+        g.toggle(5);
+        assert_eq!((g.selected, g.selection()), (Some(5), vec![3, 5]));
+        g.toggle(5);
+        assert_eq!((g.selected, g.selection()), (Some(3), vec![3]));
+        g.select_all([1, 2, 3]);
+        assert_eq!((g.selected, g.selection()), (Some(3), vec![1, 2, 3]));
+        g.keep(|i| *i != 3);
+        assert_eq!((g.selected, g.selection()), (Some(2), vec![1, 2]));
+        g.keep(|_| false);
+        assert_eq!((g.selected, g.selection()), (None, vec![]));
+        g.toggle(4);
+        g.select(None);
+        assert!(g.selection().is_empty());
     }
 
     #[test]

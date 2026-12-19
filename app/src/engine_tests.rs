@@ -539,6 +539,235 @@ fn exports_are_identical_and_never_overwrite_a_source() {
     assert_eq!(std::fs::read(&f.0).unwrap(), before);
 }
 
+#[test]
+fn stretches_match_the_formulas_and_are_neutral_at_first() {
+    let (f, img) = image("stretch", [101, 67], 3);
+    let (m, mono) = image("stretch-mono", [64, 64], 1);
+    let e = engine(1 << 30);
+    let node = |f: &File, kind, edits: &[(usize, Value)]| {
+        let edits: Vec<_> = edits.iter().map(|(p, v)| set(6, *p, v.clone())).collect();
+        with(&with(&open(f), &[Edit::Insert { kind, after: 0 }]), &edits)
+    };
+    for kind in [Kind::Mtf, Kind::Ghs, Kind::Asinh] {
+        assert_eq!(render(&e, &node(&f, kind, &[]), 6).unwrap().data, img.data, "{kind:?} is not neutral");
+    }
+    let num = |v: f32| Value::Float(v);
+    let at = |c: usize, i: usize| img.data[c][i] as f64;
+
+    let d = node(&f, Kind::Mtf, &[(0, num(0.1)), (1, num(0.02)), (2, num(0.9))]);
+    let t = stretch::Mtf { shadows: 0.1f32 as f64, midtones: 0.02f32 as f64, highlights: 0.9f32 as f64 };
+    close(&render(&e, &d, 6).unwrap(), |c, i| t.at(at(c, i)) as f32, 2e-5);
+
+    for b in [-3.0, -1.0, 0.0, 1.5, 8.0] {
+        let p = [3.0, b, 0.2, 0.05, 0.7];
+        let edits: Vec<_> = p.iter().enumerate().map(|(i, v)| (i, num(*v))).filter(|e| e.1 != num(0.0)).collect();
+        let d = node(&f, Kind::Ghs, &edits);
+        let g = stretch::Ghs::new(3.0, b as f64, 0.2, 0.05, 0.7);
+        close(&render(&e, &d, 6).unwrap(), |c, i| g.at(at(c, i)) as f32, 3e-5);
+    }
+
+    let d = node(&f, Kind::Asinh, &[(0, num(5.0)), (2, Value::Choice(1))]);
+    close(&render(&e, &d, 6).unwrap(), |c, i| stretch::asinh(5.0, at(c, i)) as f32, 2e-5);
+    let d = node(&m, Kind::Asinh, &[(0, num(5.0))]);
+    close(&render(&e, &d, 6).unwrap(), |c, i| stretch::asinh(5.0, mono.data[c][i] as f64) as f32, 2e-5);
+
+    // Keeping colors: channel ratios stay, and the brightness follows the curve.
+    let d = node(&f, Kind::Asinh, &[(0, num(5.0)), (1, num(0.05))]);
+    let got = render(&e, &d, 6).unwrap();
+    let light = |p: &Planes, i: usize| 0.2126 * p.data[0][i] + 0.7152 * p.data[1][i] + 0.0722 * p.data[2][i];
+    for i in (0..img.data[0].len()).filter(|i| light(&img, *i) > 0.1) {
+        let want = stretch::asinh(5.0, (light(&img, i) as f64 - 0.05) / 0.95) as f32;
+        assert!((light(&got, i) - want).abs() < 3e-5, "pixel {i}");
+        let factor = want / (light(&img, i) - 0.05);
+        assert!((got.data[0][i] - (img.data[0][i] - 0.05) * factor).abs() < 1e-4, "pixel {i}");
+    }
+}
+
+#[test]
+fn masks_match_the_cpu() {
+    let (a, pa) = image("mask-a", [90, 70], 3);
+    let (b, pb) = image("mask-b", [90, 70], 1);
+    let e = engine(1 << 30);
+    let new = |kind| Edit::Add { kind, pos: Default::default() };
+    let join = |from, to, input| Edit::Connect { from, to, input };
+    let d = with(
+        &open(&a),
+        &[
+            new(Kind::Read), // 6
+            set(6, 0, Value::Path(b.0.clone())),
+            new(Kind::Luma),      // 7
+            new(Kind::MaskMerge), // 8
+            join(0, 7, 0),
+            join(7, 8, 0),
+            join(6, 8, 1),
+        ],
+    );
+    let smooth = |lo: f32, hi: f32, v: f32| {
+        let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let light = |i: usize| 0.2126 * pa.data[0][i] + 0.7152 * pa.data[1][i] + 0.0722 * pa.data[2][i];
+    let luma = |i: usize| smooth(0.1, 0.3, light(i));
+    let got = render(&e, &d, 7).unwrap();
+    assert_eq!(got.data.len(), 1, "a mask has one channel");
+    close(&got, |_, i| luma(i), 1e-5);
+    let band = with(&d, &[set(7, 1, Value::Float(0.6)), set(7, 3, Value::Choice(1))]);
+    close(&render(&e, &band, 7).unwrap(), |_, i| 1.0 - luma(i) * (1.0 - smooth(0.5, 0.7, light(i))), 1e-5);
+
+    let second = |i: usize| pb.data[0][i].clamp(0.0, 1.0);
+    type Op = fn(f32, f32) -> f32;
+    let ops: [Op; 6] = [
+        |a, b| 1.0 - (1.0 - a) * (1.0 - b),
+        |a, b| a * b,
+        |a, b| a * (1.0 - b),
+        f32::max,
+        f32::min,
+        |a, b| a.min(1.0 - b),
+    ];
+    for (k, op) in ops.into_iter().enumerate() {
+        let mut edits = vec![];
+        if k % 3 > 0 {
+            edits.push(set(8, 0, Value::Choice(k % 3)));
+        }
+        if k > 2 {
+            edits.push(set(8, 1, Value::Choice(1)));
+        }
+        close(&render(&e, &with(&d, &edits), 8).unwrap(), |_, i| op(luma(i), second(i)), 1e-5);
+    }
+}
+
+#[test]
+fn mask_refine_grows_round_and_undoes_nothing_else() {
+    // One white square in the dark.
+    let size = [101u32, 101];
+    let inside = |x: i32, y: i32| (48..53).contains(&x) && (48..53).contains(&y);
+    let data = (0..101 * 101).map(|i| inside(i % 101, i / 101) as u32 as f32).collect();
+    let f = File(std::env::temp_dir().join(format!("node-editor-{}-refine.tif", std::process::id())));
+    image_io::write(&f.0, &Planes { size, data: vec![data], depth: "32F" }, "32F", &|_| Ok(())).unwrap();
+    let e = engine(1 << 30);
+    let d = with(&open(&f), &[Edit::Add { kind: Kind::MaskRefine, pos: Default::default() }]);
+    let d = with(&d, &[Edit::Connect { from: 0, to: 6, input: 0 }]);
+    let at = |p: &Planes, x: usize, y: usize| p.data[0][y * 101 + x];
+    let plain = render(&e, &d, 6).unwrap();
+    assert!((at(&plain, 50, 50), at(&plain, 47, 50)) == (1.0, 0.0), "neutral at first");
+    let grown = render(&e, &with(&d, &[set(6, 0, Value::Float(20.0))]), 6).unwrap();
+    for angle in 0..32 {
+        let (s, c) = (angle as f32 / 32.0 * std::f32::consts::TAU).sin_cos();
+        let to = |r: f32| ((50.0 + c * r).round() as usize, (50.0 + s * r).round() as usize);
+        let (near, far) = (to(19.0), to(26.0));
+        assert_eq!((at(&grown, near.0, near.1), at(&grown, far.0, far.1)), (1.0, 0.0), "angle {angle}");
+    }
+    let gone = render(&e, &with(&d, &[set(6, 0, Value::Float(-3.0))]), 6).unwrap();
+    assert!(gone.data[0].iter().all(|v| *v == 0.0), "shrinking by 3 removes a square of 5");
+    let soft = with(&d, &[set(6, 1, Value::Float(3.0)), set(6, 4, Value::Choice(1))]);
+    let soft = render(&e, &soft, 6).unwrap();
+    let edge = at(&soft, 46, 50);
+    assert!(at(&soft, 50, 50) < edge && edge < at(&soft, 10, 10), "feathered and inverted");
+}
+
+#[test]
+fn stars_become_points_and_a_mask() {
+    // Flat sky with stars on a grid, wide enough to survive the quick preview.
+    let size = [3000u32, 2000];
+    let mut data = vec![0.02f32; 3000 * 2000];
+    let mut places = vec![];
+    for i in 0..60i32 {
+        let (cx, cy) = (150 + i % 10 * 290, 180 + i / 10 * 320);
+        places.push((cx as f32, cy as f32));
+        for (y, x) in (cy - 20..cy + 20).flat_map(|y| (cx - 20..cx + 20).map(move |x| (y, x))) {
+            let d = ((x - cx).pow(2) + (y - cy).pow(2)) as f32;
+            data[y as usize * 3000 + x as usize] += 0.5 * (-d / 18.0).exp();
+        }
+    }
+    let f = File(std::env::temp_dir().join(format!("node-editor-{}-stars.tif", std::process::id())));
+    let planes = Planes { size, data: vec![data.clone(), data.clone(), data], depth: "32F" };
+    image_io::write(&f.0, &planes, "32F", &|_| Ok(())).unwrap();
+    let e = engine(2 << 30);
+    let d = with(
+        &open(&f),
+        &[Edit::Insert { kind: Kind::Stars, after: 0 }, Edit::Insert { kind: Kind::StarMask, after: 6 }],
+    );
+    e.view(Arc::new(d.clone()), 6, None, None, true);
+    let Msg::Image { img, stars: Some(stars), .. } = next(&e, LONG) else { panic!("expected stars") };
+    assert_eq!((img.full, img.channels, stars.list.len()), (size, 3, 60), "the image itself, with its stars");
+    for (x, y) in &places {
+        assert!(stars.list.iter().any(|s| (s.x - x).hypot(s.y - y) < 0.3 && (s.fwhm / 7.06 - 1.0).abs() < 0.1));
+    }
+    assert!(e.status().notes[&6].starts_with("60 stars · FWHM 7"), "{:?}", e.status().notes);
+    let mask = render(&e, &d, 7).unwrap();
+    assert_eq!(mask.data.len(), 1);
+    let at = |x: f32, y: f32| mask.data[0][y as usize * 3000 + x as usize];
+    assert!(places.iter().all(|(x, y)| at(*x, *y) == 1.0 && at(x + 60.0, *y) == 0.0));
+    // A quick preview of the mask has the same stars in the same places.
+    let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    k.level = 1;
+    let small = k.cook(&d, 7).unwrap();
+    let small = k.read_back(7, &small).unwrap();
+    assert_eq!(small.size, [1500, 1000]);
+    assert!(places.iter().all(|(x, y)| small.data[0][(*y as usize / 2) * 1500 + *x as usize / 2] > 0.99));
+}
+
+#[test]
+fn merged_nodes_hold_their_pixels() {
+    let (f, _) = image("merge", [120, 80], 3);
+    let e = engine(1 << 30);
+    let d = with(&open(&f), &[set(1, 0, Value::Float(0.5)), set(3, 0, Value::Float(2.0))]);
+    let flat = |d: &Doc| d.flat().0;
+    let before = render(&e, &d, 4).unwrap().data;
+    for bake in [false, true] {
+        let m = with(&d, &[Edit::Merge { ids: vec![1, 2, 3, 4], bake }]);
+        let id = m.last_added().unwrap();
+        assert_eq!(render(&e, &flat(&m), id).unwrap().data, before);
+        e.forget(); // the pixels must also come back from nothing
+        assert_eq!(render(&e, &flat(&m), id).unwrap().data, before);
+        let off = with(&m, &[Edit::Bypass(id)]);
+        assert_eq!(render(&e, &flat(&off), id).unwrap().data, render(&e, &d, 0).unwrap().data, "bypass");
+    }
+}
+
+#[test]
+fn starnet_runs_in_the_queue_and_its_result_stays() {
+    use crate::starnet::tests::{NAMED, SLOW, stand_in};
+    let (f, img) = image("starnet", [80, 60], 3);
+    let e = engine(1 << 30);
+    // The offset pushes some values beyond white, which 16 bits cannot hold.
+    let d = with(&open(&f), &[set(1, 1, Value::Float(0.2)), Edit::Insert { kind: Kind::StarNet, after: 1 }]);
+    assert!(render(&e, &d, 6).unwrap_err().contains("has not run"));
+    let (program, dir) = stand_in("starnet2", NAMED);
+    let results = program.with_file_name("results");
+    let tool = Tool { program, results };
+    e.starnet(Arc::new(d.clone()), 6, tool.clone());
+    assert_eq!(e.status().queue, [6]);
+    let (path, key) = loop {
+        match next(&e, LONG) {
+            Msg::Ran { node: 6, path, key, cut, .. } => {
+                assert!(cut > 0, "the test image goes beyond white");
+                break (path, key);
+            }
+            Msg::Failed { text, .. } => panic!("{text}"),
+            _ => {}
+        }
+    };
+    assert!(e.status().queue.is_empty() && path.exists());
+    let d = with(&d, &[Edit::Result { id: 6, path, key: Some(key) }]);
+    assert!(d.stale().is_empty());
+    let cut = |c: usize, i: usize| (img.data[c][i] + 0.2).clamp(0.0, 1.0);
+    close(&render(&e, &d, 6).unwrap(), cut, 2e-5);
+    let stars = with(&d, &[set(6, 1, Value::Choice(1))]);
+    close(&render(&e, &stars, 6).unwrap(), |c, i| img.data[c][i] + 0.2 - cut(c, i), 2e-5);
+    let half = with(&d, &[Edit::Mix { id: 6, value: 0.5 }]);
+    close(&render(&e, &half, 6).unwrap(), |c, i| (img.data[c][i] + 0.2 + cut(c, i)) * 0.5, 2e-5);
+
+    let (slow, slow_dir) = stand_in("starnet2", SLOW);
+    e.starnet(Arc::new(d.clone()), 6, Tool { program: slow, ..tool });
+    std::thread::sleep(Duration::from_millis(600));
+    let start = Instant::now();
+    e.cancel();
+    let Msg::Cancelled("StarNet") = next(&e, LONG) else { panic!("expected a cancel") };
+    assert!(start.elapsed() < Duration::from_secs(5) && e.status().queue.is_empty());
+    drop((dir, slow_dir));
+}
+
 /// `cargo test --release -- --ignored --nocapture cook_cost`
 #[test]
 #[ignore = "measurement, not a check"]

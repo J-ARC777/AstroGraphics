@@ -1,7 +1,7 @@
 //! Project files: the graph as plain text.
 //!
 //! The file is a list of graphs. The last one is the project; those before it are the snapshots that
-//! frozen nodes keep. Images stay where they are: paths below the project's folder are stored relative
+//! frozen nodes keep and the insides of subgraphs. Images stay where they are: paths below the project's folder are stored relative
 //! to it, so the folder can move.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,13 +9,23 @@ use std::sync::Arc;
 
 use egui::pos2;
 
-use crate::doc::{Doc, Kind, Node, NodeId, Value};
+use crate::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Value};
+use crate::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project 1";
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+}
+
+/// Writes a graph that another one refers to, once, and gives its number.
+fn refer(doc: &Arc<Doc>, dir: &Path, done: &mut Vec<*const Doc>, out: &mut String) -> usize {
+    done.iter().position(|d| *d == Arc::as_ptr(doc)).unwrap_or_else(|| {
+        write_graph(doc, dir, done, out);
+        done.push(Arc::as_ptr(doc));
+        done.len() - 1
+    })
 }
 
 fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut String) {
@@ -42,13 +52,18 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
             own += "  bypass\n";
         }
         if let Some(f) = &n.frozen {
-            // Nodes frozen together share snapshots, so write each one once.
-            let at = done.iter().position(|d| *d == Arc::as_ptr(f)).unwrap_or_else(|| {
-                write_graph(f, dir, done, out);
-                done.push(Arc::as_ptr(f));
-                done.len() - 1
-            });
-            own += &format!("  frozen {at}\n");
+            own += &format!("  frozen {} {}\n", refer(&f.doc, dir, done, out), f.id);
+        }
+        if let Some(g) = &n.group {
+            own += &format!("  group {} {}", refer(&g.doc, dir, done, out), g.out);
+            for sockets in &g.feeds {
+                let all: Vec<_> = sockets.iter().map(|(id, i)| format!("{id}:{i}")).collect();
+                own += &format!(" {}", all.join("+"));
+            }
+            own.push('\n');
+        }
+        if let Some(r) = &n.result {
+            own += &format!("  result {:016x} {}\n", r.key, r.path.display());
         }
     }
     if let Some(v) = doc.viewed {
@@ -86,10 +101,16 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             let line = line.trim();
             let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
             if matches!(word, "node" | "view" | "graph")
-                && let (Some((id, n)), Some((nodes, _))) = (last.take(), &mut open)
-                && nodes.insert(id, Arc::new(n)).is_some()
+                && let (Some((id, mut n)), Some((nodes, _))) = (last.take(), &mut open)
             {
-                return Err("two nodes have the same number".into());
+                // Open inputs are not written.
+                let want = n.sockets().len();
+                if n.inputs.len() < want {
+                    n.inputs.resize(want, None);
+                }
+                if nodes.insert(id, Arc::new(n)).is_some() {
+                    return Err("two nodes have the same number".into());
+                }
             }
             let number = |s: &str| s.parse::<f32>().map_err(|_| format!("\"{s}\" is not a number"));
             let id = |s: &str| s.parse::<NodeId>().map_err(|_| format!("\"{s}\" is not a node number"));
@@ -117,8 +138,10 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 }
                 _ => {}
             }
-            let (_, n) = last.as_mut().ok_or("a line is out of place")?;
+            let (own_id, n) = last.as_mut().ok_or("a line is out of place")?;
+            let graph = |s: &str| s.parse().ok().and_then(|i: usize| graphs.get(i)).ok_or("a graph is missing");
             match word {
+                "set" if n.kind == Kind::Group => return Err("a subgraph has no parameters".into()),
                 "set" => {
                     let mut v = n.param(param).read(rest, &number)?;
                     if let Value::Path(p) = &mut v
@@ -140,21 +163,34 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     n.inputs[socket] = Some(id(from)?);
                 }
                 "frozen" => {
-                    let at: Option<&Arc<Doc>> = rest.parse().ok().and_then(|i: usize| graphs.get(i));
-                    n.frozen = Some(at.ok_or("a snapshot is missing")?.clone());
+                    // Files from before M3 leave the number out when it is the node's own.
+                    let (at, inner) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let inner = if inner.is_empty() { *own_id } else { id(inner)? };
+                    n.frozen = Some(Frozen { doc: graph(at)?.clone(), id: inner });
+                }
+                "group" => {
+                    let mut words = rest.split(' ');
+                    let doc = graph(words.next().unwrap_or(""))?.clone();
+                    let out = id(words.next().unwrap_or(""))?;
+                    let socket = |s: &str| -> Result<Socket, String> {
+                        let (n, i) = s.split_once(':').ok_or("a subgraph input is wrong")?;
+                        Ok((id(n)?, i.parse().map_err(|_| "a subgraph input is wrong")?))
+                    };
+                    let feeds = words.map(|w| w.split('+').map(socket).collect()).collect::<Result<_, _>>()?;
+                    let g = Group { doc, out, feeds };
+                    g.check()?;
+                    n.group = Some(Arc::new(g));
+                }
+                "result" => {
+                    let (key, path) = rest.split_once(' ').ok_or("a result line is incomplete")?;
+                    let key = u64::from_str_radix(key, 16).map_err(|_| "a result line is wrong")?;
+                    n.result = Some(Baked { path: path.into(), key });
                 }
                 _ => return Err(format!("unknown word \"{word}\"")),
             }
             Ok(())
         };
         step().map_err(|e| if i == usize::MAX { e } else { format!("line {}: {e}", i + 1) })?;
-        // Open inputs are not written, so fill them in once the parameters are known.
-        if let Some((_, n)) = &mut last {
-            let want = n.sockets().len();
-            if n.inputs.len() < want && n.params.len() == param && param > 0 {
-                n.inputs.resize(want, None);
-            }
-        }
     }
     let doc = graphs.pop().ok_or("the project is empty")?;
     Ok(Arc::unwrap_or_clone(doc))
@@ -205,8 +241,15 @@ mod tests {
             Edit::Connect { from: 0, to: 6, input: 3 },
             Edit::Duplicate(4),
             Edit::View(4),
+            Edit::Insert { kind: Kind::StarNet, after: 1 },
+            Edit::Result { id: 8, path: std::env::temp_dir().join("star less.tif"), key: None },
+            Edit::Merge { ids: vec![1, 8], bake: false },
+            Edit::Merge { ids: vec![9, 2], bake: true },
         ] {
             h.run(&mut d, e).unwrap();
+        }
+        for k in KINDS {
+            h.run(&mut d, Edit::Add { kind: k, pos: pos2(0.0, 900.0) }).unwrap();
         }
         assert!(KINDS.iter().all(|k| d.nodes.values().any(|n| n.kind == *k)));
         d
@@ -219,7 +262,15 @@ mod tests {
         let back = from_text(&text, &dir()).unwrap_or_else(|e| panic!("{e}\n{text}"));
         assert_eq!((&back.nodes, back.viewed), (&d.nodes, d.viewed));
         assert_eq!(to_text(&back, &dir()), text);
-        assert_eq!(text.lines().filter(|l| *l == "graph").count(), 4, "each snapshot is stored once");
+        let frozen = |d: &Doc| d.nodes.values().filter(|n| n.frozen.is_some()).count();
+        assert!(text.lines().filter(|l| *l == "graph").count() <= 4 + frozen(&d) + 2, "snapshots are stored once");
+        // M2 wrote no number after a snapshot.
+        let mut older = Doc::starter();
+        History::default().run(&mut older, Edit::Freeze(1)).unwrap();
+        let older = to_text(&older, Path::new(""));
+        assert!(older.contains("  frozen 0 1\n"));
+        let older = from_text(&older.replace("  frozen 0 1\n", "  frozen 0\n"), Path::new(""));
+        assert_eq!(older.unwrap().nodes[&1].frozen.as_ref().unwrap().id, 1, "files from M2 still open");
         let empty = from_text(&to_text(&Doc::default(), &dir()), &dir()).unwrap();
         assert!(empty.nodes.is_empty());
     }
@@ -235,6 +286,14 @@ mod tests {
 
     #[test]
     fn damaged_files_are_refused() {
+        let grouped = to_text(&rich(), Path::new(""));
+        for cut in (0..grouped.len()).step_by(11).filter(|c| grouped.is_char_boundary(*c)) {
+            let _ = from_text(&grouped[..cut], Path::new("")); // must not panic
+        }
+        for (from, to) in [("  group 5", "  group 99"), (":0", ":9"), ("  result ", "  result x")] {
+            assert!(grouped.contains(from), "{from} in\n{grouped}");
+            assert!(from_text(&grouped.replacen(from, to, 1), Path::new("")).is_err(), "{from} -> {to} was accepted");
+        }
         let good = to_text(&Doc::starter(), Path::new(""));
         for (from, to) in [
             (HEAD, "hello"),

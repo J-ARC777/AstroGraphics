@@ -158,3 +158,130 @@ fn mip_main(@builtin(global_invocation_id) id: vec3u) {
     let b = min(a + 1u, textureDimensions(src) - 1u);
     store(p, (load_src(a) + load_src(vec2u(b.x, a.y)) + load_src(vec2u(a.x, b.y)) + load_src(b)) * 0.25);
 }
+
+// Rec. 709 weights. They add up to 1, so a grey pixel keeps its value.
+fn luminance(v: vec3f) -> f32 { return dot(v, vec3f(0.2126, 0.7152, 0.0722)); }
+
+// Accurate near zero, where the built-in one may not be.
+fn asinh_exact(x: f32) -> f32 {
+    let a = abs(x);
+    if (a < 0.02) { return x * (1.0 - x * x / 6.0 * (1.0 - 0.45 * x * x)); }
+    return sign(x) * log(a + sqrt(a * a + 1.0));
+}
+// Area under the GHS contrast curve, from the symmetry point out. See `stretch.rs`.
+fn ghs_area(u: f32) -> f32 {
+    let d = args[2] * u;
+    let b = args[3];
+    if (b == 0.0) { return 1.0 - exp(-d); }
+    if (b == -1.0) { return log(1.0 + d); }
+    if (b < 0.0) { return (1.0 - pow(1.0 - b * d, (b + 1.0) / b)) / (b + 1.0); }
+    return 1.0 - pow(1.0 + b * d, -1.0 / b);
+}
+// args: which function, keep color, then the numbers of that function. None of them clamps.
+fn stretch_one(v: f32) -> f32 {
+    switch u32(args[0]) {
+        case 0u: { // MTF: shadows, midtones, 1 / range
+            let m = args[3];
+            let x = (v - args[2]) * args[4];
+            if (m == 0.5) { return x; }
+            if (x <= 0.0) { return x * (1.0 - m) / m; }
+            if (x >= 1.0) { return 1.0 + (x - 1.0) * m / (1.0 - m); }
+            return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
+        }
+        case 1u: { // GHS: d, b, symmetry, low, high, value and slope at low and at high, offset, scale
+            if (args[2] == 0.0) { return v; }
+            var o: f32;
+            if (v < args[5]) { o = args[7] + args[8] * (v - args[5]); }
+            else if (v < args[4]) { o = -ghs_area(args[4] - v); }
+            else if (v < args[6]) { o = ghs_area(v - args[4]); }
+            else { o = args[9] + args[10] * (v - args[6]); }
+            return (o - args[11]) * args[12];
+        }
+        default: { // Asinh: strength, black, 1 / range, scale
+            let x = (v - args[3]) * args[4];
+            if (args[2] == 0.0) { return x; }
+            return asinh_exact(args[2] * x) * args[5];
+        }
+    }
+}
+fn stretch(v: vec3f) -> vec3f {
+    if (args[1] != 0.0 && host.src_channels >= 3u) {
+        // One factor for all three channels keeps their ratios. The black point still comes off first.
+        var low = 0.0;
+        if (args[0] == 2.0) { low = args[3]; }
+        let l = luminance(v);
+        let s = stretch_one(l);
+        if (s == l - low) { return v - low; } // no rounding when nothing changes
+        if (l - low > 1e-9) { return (v - low) * (s / (l - low)); }
+    }
+    return vec3f(stretch_one(v.x), stretch_one(v.y), stretch_one(v.z));
+}
+@compute @workgroup_size(8, 8)
+fn stretch_main(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2u(id.x + host.x0, id.y + host.y0);
+    if (any(p >= host.size)) { return; }
+    let v = load_src(p);
+    store(p, blend_in(v, stretch(v), p));
+}
+
+// args: 0 for plain brightness, or 1, low, high, softness, invert for a range of it.
+@compute @workgroup_size(8, 8)
+fn luma_main(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2u(id.x + host.x0, id.y + host.y0);
+    if (any(p >= host.size)) { return; }
+    var v = load_src(p);
+    var l = v.x;
+    if (host.src_channels >= 3u) { l = luminance(v); }
+    if (args[0] != 0.0) {
+        let soft = max(args[3], 1e-6);
+        // A limit at the end of the range is no limit.
+        var m = 1.0;
+        if (args[1] > 0.0) { m *= smoothstep(args[1] - soft, args[1] + soft, l); }
+        if (args[2] < 1.0) { m *= 1.0 - smoothstep(args[2] - soft, args[2] + soft, l); }
+        l = select(m, 1.0 - m, args[4] != 0.0);
+    }
+    store(p, vec3f(l));
+}
+
+// args: operation, math (0 screen and product, 1 min and max).
+@compute @workgroup_size(8, 8)
+fn mask_merge_main(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2u(id.x + host.x0, id.y + host.y0);
+    if (any(p >= host.size)) { return; }
+    let a = clamp(load_src(p).x, 0.0, 1.0);
+    let b = clamp(load_other(p).x, 0.0, 1.0);
+    let hard = args[1] != 0.0;
+    var m: f32;
+    switch u32(args[0]) {
+        case 0u: { m = select(a + b - a * b, max(a, b), hard); }
+        case 1u: { m = select(a * b, min(a, b), hard); }
+        default: { m = select(a * (1.0 - b), min(a, 1.0 - b), hard); }
+    }
+    store(p, vec3f(m));
+}
+
+// Largest value along a line, or smallest with sign -1. args: x step, y step, reach, sign.
+@compute @workgroup_size(8, 8)
+fn grow_main(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2u(id.x + host.x0, id.y + host.y0);
+    if (any(p >= host.size)) { return; }
+    let last = vec2i(host.size) - 1;
+    let dir = vec2i(i32(args[0]), i32(args[1]));
+    var m = load_src(p).x * args[3];
+    for (var i = 1; i <= i32(args[2]); i++) {
+        let a = clamp(vec2i(p) - dir * i, vec2i(0), last);
+        let b = clamp(vec2i(p) + dir * i, vec2i(0), last);
+        m = max(m, args[3] * load_src(vec2u(a)).x);
+        m = max(m, args[3] * load_src(vec2u(b)).x);
+    }
+    store(p, vec3f(m * args[3]));
+}
+
+// args: black, 1 / range, invert.
+@compute @workgroup_size(8, 8)
+fn refine_main(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2u(id.x + host.x0, id.y + host.y0);
+    if (any(p >= host.size)) { return; }
+    let m = clamp((load_src(p).x - args[0]) * args[1], 0.0, 1.0);
+    store(p, vec3f(select(m, 1.0 - m, args[2] != 0.0)));
+}

@@ -38,6 +38,17 @@ pub enum Cmd {
     StepForward,
     Help,
     Syntax,
+    Merge,
+    Subgraph,
+    Unpack,
+    Thaw,
+    /// Runs every merged node again whose input changed.
+    RerunStale,
+    SelectAll,
+    SelectUp,
+    SelectDown,
+    /// Turns the view stretch into an MTF Stretch node.
+    ApplyView,
 }
 
 /// The commands by name, for the command line.
@@ -71,6 +82,13 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("reset_layout", Cmd::ResetLayout),
     ("help", Cmd::Help),
     ("syntax", Cmd::Syntax),
+    ("merge_selection", Cmd::Merge),
+    ("make_subgraph", Cmd::Subgraph),
+    ("rerun_stale", Cmd::RerunStale),
+    ("select_all", Cmd::SelectAll),
+    ("select_upstream", Cmd::SelectUp),
+    ("select_downstream", Cmd::SelectDown),
+    ("apply_view", Cmd::ApplyView),
 ];
 
 pub type Item = (&'static str, &'static str, Option<Cmd>);
@@ -82,26 +100,23 @@ const fn c(label: &'static str, key: &'static str, cmd: Cmd) -> Item {
     (label, key, Some(cmd))
 }
 
+pub const NODES: &str = "Nodes";
+
 #[rustfmt::skip]
 pub const MENUS: [(&str, &[Item]); 8] = [
     ("File", &[c("New project", "Ctrl+N", Cmd::New), c("Open project…", "", Cmd::OpenProject), i("Open recent", ""), SEP, c("Save", "Ctrl+S", Cmd::Save),
         c("Save as…", "Ctrl+Shift+S", Cmd::SaveAs), SEP, c("Import image…", "Ctrl+O", Cmd::Open), i("Import sequence…", "Ctrl+Shift+I"),
         c("Export", "Ctrl+E", Cmd::Export), i("Send to new file…", ""), SEP, i("Project settings…", ""), c("Exit", "Alt+F4", Cmd::Exit)]),
     ("Edit", &[c("Undo", "Ctrl+Z", Cmd::Undo), c("Redo", "Ctrl+Y", Cmd::Redo), SEP, i("Cut", "Ctrl+X"), i("Copy", "Ctrl+C"), i("Paste", "Ctrl+V"),
-        c("Duplicate", "Ctrl+D", Cmd::Duplicate), c("Delete", "Del", Cmd::Delete), SEP, i("Select all", "Ctrl+A"), i("Select upstream", "Shift+U"),
-        i("Select downstream", "Shift+D"), SEP, c("Command line", "`", Cmd::CommandLine), i("Preferences…", "Ctrl+,")]),
+        c("Duplicate", "Ctrl+D", Cmd::Duplicate), c("Delete", "Del", Cmd::Delete), SEP, c("Select all", "Ctrl+A", Cmd::SelectAll), c("Select upstream", "Shift+U", Cmd::SelectUp),
+        c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), i("Preferences…", "Ctrl+,")]),
     ("Graph", &[c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
-        i("Merge selection", "F9"), i("Unpack as subgraph", ""), i("Unpack into graph", ""), i("Make subgraph", "Ctrl+G"),
-        i("Save as recipe…", ""), SEP, c("Cook", "F5", Cmd::Cook), i("Re-run stale", "Shift+F5"), c("Cancel job", "Esc", Cmd::Cancel), SEP,
+        c("Merge selection", "F9", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Make subgraph", "Ctrl+G", Cmd::Subgraph),
+        i("Save as recipe…", ""), SEP, c("Cook", "F5", Cmd::Cook), c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
         i("Work-item graph", "Ctrl+1"), i("Image graph", "Ctrl+2"), i("Up one level", "U")]),
-    ("Nodes", &[c("Read", "", Cmd::Add(Kind::Read)), c("Exposure", "", Cmd::Add(Kind::Exposure)),
-        c("Curves", "", Cmd::Add(Kind::Curves)), c("Gauss Blur", "", Cmd::Add(Kind::Blur)),
-        c("Layer Blend", "", Cmd::Add(Kind::Blend)), c("Pixel Math", "", Cmd::Add(Kind::Math)), c("Write", "", Cmd::Add(Kind::Write)), SEP,
-        i("Input / Output", ""), i("Preprocessing", ""), i("Analysis", ""), i("Linear", ""), i("Stretch", ""),
-        i("Tone", ""), i("Color", ""), i("Detail", ""), i("Blur and morphology", ""), i("Stars", ""), i("Geometry", ""),
-        i("Masks", ""), i("Channels", ""), i("Compositing", ""), i("Finishing", ""), i("Helpers", ""), i("Data", ""),
-        i("Graph utility", ""), SEP, i("Recipes", "")]),
-    ("View", &[i("View stretch", ""), c("Linked channels", "L", Cmd::Linked), i("Apply view as node", "Ctrl+Shift+A"), SEP,
+    // The node groups come first; the app adds them.
+    (NODES, &[SEP, i("Recipes", "")]),
+    ("View", &[i("View stretch", ""), c("Linked channels", "L", Cmd::Linked), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
         c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "F", Cmd::Fit),
         c("Actual pixels 1:1", "1", Cmd::Actual), SEP, i("Channel", ""), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),
     ("Preview", &[c("A/B compare", "A", Cmd::Compare(Compare::Wipe)), c("AOI region", "Q", Cmd::Compare(Compare::Region)), SEP, i("Reference", ""), c("Step back", "Left", Cmd::StepBack),
@@ -121,6 +136,13 @@ const CTRL: Modifiers = Modifiers::CTRL;
 pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(CTRL.plus(Modifiers::SHIFT), Key::S, Cmd::SaveAs),
     k(CTRL, Key::S, Cmd::Save),
+    k(CTRL.plus(Modifiers::SHIFT), Key::A, Cmd::ApplyView),
+    k(CTRL, Key::A, Cmd::SelectAll),
+    k(CTRL, Key::G, Cmd::Subgraph),
+    k(Modifiers::SHIFT, Key::U, Cmd::SelectUp),
+    k(Modifiers::SHIFT, Key::D, Cmd::SelectDown),
+    k(Modifiers::SHIFT, Key::F5, Cmd::RerunStale),
+    k(NONE, Key::F9, Cmd::Merge),
     k(CTRL, Key::N, Cmd::New),
     k(NONE, Key::Backtick, Cmd::CommandLine),
     k(NONE, Key::A, Cmd::Compare(Compare::Wipe)),

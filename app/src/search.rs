@@ -2,8 +2,8 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense, Stroke, Ui, vec2};
 
-use crate::doc::{KINDS, Kind, Node};
-use crate::graph::Class;
+use crate::doc::{GROUPS, KINDS, Kind, Node};
+use crate::graph::{Class, Ty};
 use crate::theme::{self, *};
 
 pub struct Search {
@@ -36,12 +36,6 @@ fn find(text: &str) -> Vec<Kind> {
     let mut found: Vec<_> = KINDS.into_iter().filter_map(fits).collect();
     found.sort_by_key(|(rank, _)| *rank); // stable, so equal ones keep the menu order
     found.into_iter().map(|(_, k)| k).collect()
-}
-
-fn groups() -> Vec<&'static str> {
-    let mut g: Vec<_> = KINDS.iter().map(|k| k.group()).collect();
-    g.dedup();
-    g
 }
 
 impl Search {
@@ -111,7 +105,7 @@ impl Search {
                         ui.set_width(170.0);
                         ui.add_space(4.0);
                         let count = |g: Option<&str>| all.iter().filter(|k| g.is_none_or(|g| g == k.group())).count();
-                        for g in std::iter::once(None).chain(groups().into_iter().map(Some)) {
+                        for g in std::iter::once(None).chain(GROUPS.map(Some)) {
                             let n = count(g);
                             if row(ui, plain_text(g.unwrap_or("ALL"), n > 0), &format!("{n}"), self.group == g, 22.0) {
                                 (self.group, self.pick) = (g, 0);
@@ -229,7 +223,12 @@ fn detail(ui: &mut Ui, k: Kind) {
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.spacing_mut().interact_size.y = 18.0;
     ui.label(egui::RichText::new(k.name()).font(semibold(14.0)));
-    let class = if k.class() == Class::Buffer { "BUFFER / I/O" } else { "LIVE OP" };
+    let class = match k.class() {
+        Class::Buffer => "BUFFER / I/O",
+        Class::Live => "LIVE OP",
+        Class::Analysis => "ANALYSIS",
+        Class::Mask => "MASK",
+    };
     ui.label(quiet(format!("{} · {class}", k.group())));
     ui.add(egui::Label::new(k.about().0).wrap());
     let node = Node::new(k, String::new(), Pos2::ZERO);
@@ -243,11 +242,13 @@ fn detail(ui: &mut Ui, k: Kind) {
     let sockets = node.sockets();
     line(ui, "IN", &mut |ui| {
         for (ty, glyph, color, name) in [
-            (crate::graph::Ty::Image, Glyph::Square, TEXT, "IMAGE"),
-            (crate::graph::Ty::Mask, Glyph::Circle, theme::MASK, "MASK"),
+            (Ty::Image, Glyph::Square, TEXT, "IMAGE"),
+            (Ty::Mask, Glyph::Circle, theme::MASK, "MASK"),
+            (Ty::Points, Glyph::Triangle, TEXT, "POINT"),
         ] {
             match sockets.iter().filter(|s| **s == ty).count() {
                 0 => {}
+                1 if ty == Ty::Points => legend(ui, glyph, color, "POINTS"),
                 1 => legend(ui, glyph, color, name),
                 n => legend(ui, glyph, color, &format!("{n} {name}S")),
             }
@@ -257,6 +258,8 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
     });
     line(ui, "OUT", &mut |ui| match node.output() {
+        Some(Ty::Mask) => legend(ui, Glyph::Circle, theme::MASK, "MASK"),
+        Some(Ty::Points) => legend(ui, Glyph::Triangle, TEXT, "POINTS"),
         Some(_) => legend(ui, Glyph::Square, TEXT, "IMAGE"),
         None => _ = ui.label(quiet("none")),
     });
@@ -270,13 +273,15 @@ mod tests {
     #[test]
     fn finds_names_first_then_related_words() {
         assert_eq!(find("").len(), KINDS.len());
-        assert_eq!(find("blur"), [Kind::Blur]);
+        assert_eq!(find("blur"), [Kind::Blur, Kind::MaskRefine]);
         assert_eq!(find("gaussian"), [Kind::Blur]);
         assert_eq!(find("bl")[..2], [Kind::Blur, Kind::Blend]);
-        assert_eq!(find("tone"), [Kind::Exposure, Kind::Curves]);
+        assert_eq!(find("adjust"), [Kind::Exposure, Kind::Curves, Kind::Math]);
+        assert_eq!(find("stretch"), [Kind::Mtf, Kind::Ghs, Kind::Asinh]);
+        assert_eq!(find("star")[..], [Kind::StarNet, Kind::StarMask, Kind::Stars]);
         assert_eq!(find("layer screen"), [Kind::Blend]);
-        assert_eq!(find("mask")[..], [Kind::Math]);
+        assert_eq!(find("mask merge"), [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());
-        assert!(groups().len() >= 5);
+        assert!(KINDS.iter().all(|k| GROUPS.contains(&k.group())));
     }
 }

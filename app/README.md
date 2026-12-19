@@ -2,9 +2,16 @@
 
     cargo run --release -- image.tif
 
-A node-based image editor for TIFF and FITS. M2 state: a real graph with seven nodes (Read, Exposure,
-Curves, Gauss Blur, Layer Blend, Pixel Math, Write) that cooks on the GPU, with A/B and AOI previews, a command
-line and project files.
+A node-based image editor for TIFF and FITS. M3 state: a real graph that cooks on the GPU, with A/B and AOI
+previews, a command line, project files, stretches, star detection, masks, merging and StarNet.
+
+| Group | Nodes |
+| --- | --- |
+| BUFFER / IO | Read, Write |
+| ADJUST, FILTER, CHANNEL | Exposure, Curves, Gauss Blur, StarNet, Layer Blend, Pixel Math |
+| STRETCH | MTF, GHS, Asinh |
+| ANALYSIS | Star Detect |
+| MASK | Star Mask, Lum Range, Mask Merge, Mask Refine |
 
 ## Use
 
@@ -21,6 +28,26 @@ line and project files.
 - Q shows the selected node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
 - Ctrl+S saves a project (`.nodegraph`, a text file). Images are linked, not copied.
 
+- Click with Shift, or drag with Shift over empty graph, to select several nodes.
+- APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.
+
+## Merging
+
+F9 merges the selected nodes into one that keeps its pixels, and Ctrl+G makes a live subgraph. The selection must
+have one output. A merged node is marked STALE when something above it changes; it never cooks again by itself.
+RE-RUN (or Shift+F5 for all) does that. Unpack it as a live subgraph, or back into the graph.
+
+## StarNet
+
+The app contains no StarNet. Get the command-line version yourself, press CHOOSE PROGRAM on a StarNet node, then
+RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result merges
+by itself. Mix, mask and output (starless or stars) change without a new run.
+
+StarNet has its own license: not open source, and for astrophotography only. Read it before use.
+
+Results are kept in `%LOCALAPPDATA%\node-editor\results`. Nothing deletes them, and a project only links to them.
+The program's path is in `%APPDATA%\node-editor\settings.txt`. Set `NODE_EDITOR_DATA` to use another folder for both.
+
 ## Pixel Math
 
 `v * 2` works on every channel. `R = ...; G = ...; B = ...` sets single channels, and the others stay.
@@ -35,6 +62,8 @@ The ` key moves to it. The console shows every edit as a command, and each can b
     set exposure_1.exposure v + 0.5
     insert gauss_blur exposure_1
     pm "G = min(G, (R + B) / 2)"
+    connect star_mask_1 curves_1:2
+    merge exposure_1 curves_1
 
 ## How it works
 
@@ -43,7 +72,10 @@ The ` key moves to it. The console shows every edit as a command, and each can b
 | `doc.rs` | Graph, node manifests, graph commands with undo, cache keys |
 | `expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
 | `cli.rs`, `search.rs` | Command line and node search |
-| `project.rs` | Project files |
+| `project.rs`, `settings.rs` | Project files, and what the app remembers on this computer |
+| `merge.rs` | Merged nodes and subgraphs |
+| `stretch.rs`, `stars.rs` | Stretch curves; star detection and star masks (on the CPU) |
+| `starnet.rs` | Runs the user's StarNet |
 | `viewer.rs` | Image view, A/B and AOI |
 | `engine.rs`, `*.wgsl` | Cooks on two threads (viewer and export), with a cache of a quarter of the memory |
 | `image_io.rs` | TIFF and FITS |
@@ -57,7 +89,8 @@ Nothing is clamped between nodes. Integer exports clamp and round; float exports
 The view stretch is set when you view another node or open a file, and then stays, so that edits show.
 
 wgpu fails if work is submitted while it resizes the window's surface. `Gate` in `engine.rs` therefore holds the
-engine's GPU work back until the window has painted at its new size.
+engine's GPU work back until the window has painted at its new size. When such a resize fails anyway, wgpu 30.0.2
+also loses the callbacks for finished work, so the engine asks for the submission's state and never waits for one.
 
 ## Options
 
@@ -73,27 +106,28 @@ engine's GPU work back until the window has painted at its new size.
 
 Set `WGPU_BACKEND` to `vulkan` or `dx12` to choose a backend.
 
-## Results, 18 December 2026
+## Results, 19 December 2026
 
 Core i7-1270P, Iris Xe, 32 GB, Vulkan, 2560 x 1440, 6000 x 4000 x 3 float image, 50 real nodes, `--bench`.
 This is not the 16 GB reference machine.
 
 | Median / p95 | Vsync off (default) | Vsync on |
 | --- | --- | --- |
-| View stretch, single move | 6.8 / 8.7 ms | 7.4 / 12.0 ms |
-| View stretch, 125 Hz drag | 5.4 / 6.8 ms | 30.6 / 35.2 ms |
-| Exposure node, single move | 10.3 / 14.1 ms | 44.0 / 52.1 ms |
-| Exposure node, 125 Hz drag | 9.1 / 11.5 ms | 48.2 / 52.7 ms |
-| Frame interval, all in motion | 3.1 / 3.9 ms | 16.7 / 17.9 ms |
+| View stretch, single move | 9.1 / 11.3 ms | 8.4 / 12.1 ms |
+| View stretch, 125 Hz drag | 7.1 / 8.5 ms | 28.5 / 33.8 ms |
+| Exposure node, single move | 12.0 / 15.0 ms | 43.9 / 50.8 ms |
+| Exposure node, 125 Hz drag | 11.2 / 13.7 ms | 45.6 / 51.5 ms |
+| Frame interval, all in motion | 4.0 / 4.8 ms | 16.7 / 18.4 ms |
 
 Times run from the input to the finished GPU frame that shows its result. For the Exposure node that frame
-shows the preview. The compositor and display add more.
+shows the preview. The compositor and display add more. M2 gave the same times when run right before M3. Both were
+slower than on the day before, so compare versions only in one sitting.
 
 Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and about 220 ms for a blur of radius 6
 (`cargo test --release cook_cost -- --ignored --nocapture`). The first cooks after opening a file can take some
-300 ms longer, while the GPU memory is set up.
+300 ms longer, while the GPU memory is set up. Finding stars in 24 MP takes about 60 ms, plus reading the image back.
 
 ## Not real yet
 
-Masks need a mono image: the mask nodes arrive in M3. The disabled items arrive with their milestones.
+The disabled items arrive with their milestones. StarNet was tested only with a stand-in program so far.
 AOI still cooks the whole image, not only the region. Compressed FITS does not load.

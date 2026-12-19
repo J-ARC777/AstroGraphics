@@ -1,5 +1,5 @@
 //! Window layout and application state.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
@@ -10,16 +10,18 @@ use egui::{Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense,
 use crate::bench::Bench;
 use crate::cli::{self, Line};
 use crate::doc::{DEPTHS, Doc, Edit, History, Keys, Kind, NodeId, Ran, Value, sources};
-use crate::engine::{Engine, Gate, Img, Msg, Status, Summary};
+use crate::engine::{Engine, Gate, Img, Msg, Status, Summary, Tool};
 use crate::expr::{self, Program};
-use crate::graph::{Class, Graph, Node, State, Wire};
+use crate::graph::{Class, Graph, Node, State, Ty, Wire, kinds_menu};
 use crate::image_io::{self, is_image};
-use crate::menus::{Cmd, MENUS, SHORTCUTS};
+use crate::menus::{Cmd, MENUS, NODES, SHORTCUTS};
 use crate::metrics::{FrameClock, Latency};
 use crate::play::{Act, Play};
 use crate::project::{self, is_project};
 use crate::props::{self, Ask};
 use crate::search::{Did, Search};
+use crate::settings::Settings;
+use crate::stars::Stars;
 use crate::theme::{self, *};
 use crate::viewer::{self, Compare, Layout, Mode, Stretch, View};
 use crate::{Args, win};
@@ -28,6 +30,8 @@ pub struct App {
     gpu: egui_wgpu::RenderState,
     gpu_name: String,
     doc: Doc,
+    live: Live,
+    settings: Settings,
     history: History,
     engine: Engine,
     gate: Arc<Gate>,
@@ -38,6 +42,7 @@ pub struct App {
     shown: Option<Arc<Img>>,
     /// What it is compared with.
     reference: Option<Arc<Img>>,
+    stars: Option<Arc<Stars>>,
     layout: Layout,
     /// Split used when A/B is turned on.
     split: Compare,
@@ -55,7 +60,8 @@ pub struct App {
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
-    errors: HashMap<NodeId, String>,
+    /// What went wrong, and whether it was in an export or a StarNet run. Those stay until the next try.
+    errors: HashMap<NodeId, (String, bool)>,
     /// Key of the pixels each Write node last exported.
     written: HashMap<NodeId, u64>,
     /// The last log line is an edit that the current gesture may still change.
@@ -63,6 +69,8 @@ pub struct App {
     /// Results of dialogs and file work on other threads, and how many are open.
     done: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
     busy: usize,
+    /// When `--play` last found nothing running.
+    idle_at: Instant,
     /// The open file and the images next to it.
     folder: (PathBuf, Vec<PathBuf>),
     /// The project file, and the graph as it was last saved or opened.
@@ -95,6 +103,24 @@ pub struct App {
     frames_shown: u32,
 }
 
+/// What follows from the graph. Made again after every change.
+#[derive(Default)]
+struct Live {
+    /// The graph as the engine gets it.
+    flat: Arc<Doc>,
+    /// The subgraph each inner node belongs to.
+    owner: HashMap<NodeId, NodeId>,
+    /// Merged nodes whose input changed.
+    stale: HashSet<NodeId>,
+}
+
+impl Live {
+    /// The node on the canvas that a node of the flat graph stands for.
+    fn outer(&self, id: NodeId) -> NodeId {
+        self.owner.get(&id).copied().unwrap_or(id)
+    }
+}
+
 /// What a file dialog was opened for.
 #[derive(Clone, Copy)]
 enum Pick {
@@ -106,6 +132,8 @@ enum Pick {
     },
     Project,
     SaveProject,
+    /// The StarNet program; then runs a node.
+    StarNet(Option<NodeId>),
 }
 
 /// What other threads report back.
@@ -174,10 +202,13 @@ impl App {
             gate,
             size: [0; 2],
             doc: if args.bench { Doc::fifty() } else { Doc::starter() },
+            live: Live::default(),
+            settings: Settings::load(),
             history: History::default(),
             status: Status::default(),
             shown: None,
             reference: None,
+            stars: None,
             layout: Layout::default(),
             split: Compare::Wipe,
             against: None,
@@ -205,8 +236,16 @@ impl App {
             gpu,
             done: mpsc::channel(),
             busy: 0,
+            idle_at: Instant::now(),
             view: View { zoom: 1.0, center: Vec2::ZERO, fit: true },
-            stretch: Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![] },
+            stretch: Stretch {
+                mode: Mode::Autostretch,
+                linked: true,
+                lo: 0.0,
+                hi: 1.0,
+                stats: vec![],
+                masks: [false; 2],
+            },
             graph: Graph::new(Some(1)),
             changed_at: None,
             frame_start: Instant::now(),
@@ -223,6 +262,7 @@ impl App {
         };
         app.log(format!("gpu   {} ({:?}, driver {})", info.name, info.backend, info.driver_info), TEXT);
         app.saved = app.doc.clone();
+        app.refresh();
         if let Some(f) = app.args.file.clone() {
             app.open_any(&cc.egui_ctx, f);
         }
@@ -237,10 +277,19 @@ impl App {
         }
     }
 
+    /// Call after the graph changed.
+    fn refresh(&mut self) {
+        let (flat, owner) = self.doc.flat();
+        self.live = Live { flat: Arc::new(flat), owner, stale: self.doc.stale() };
+    }
+
     /// Runs a graph command. Everything that changes the graph goes through here.
     /// False if it was refused.
     fn edit(&mut self, edit: Edit) -> bool {
-        let added = matches!(edit, Edit::Add { .. } | Edit::Insert { .. } | Edit::Duplicate(_));
+        use Edit::*;
+        let added = matches!(edit, Add { .. } | Insert { .. } | Stretch { .. } | Duplicate(_) | Merge { .. });
+        // The contents of a subgraph are selected when they come out.
+        let before: Option<Vec<NodeId>> = matches!(edit, Unpack(_)).then(|| self.doc.nodes.keys().copied().collect());
         match self.history.run(&mut self.doc, edit) {
             Ok(Ran::New(text)) => {
                 self.log(format!("> {text}"), TEXT);
@@ -256,8 +305,15 @@ impl App {
                 return false;
             }
         }
+        self.refresh();
         if added {
-            self.graph.selected = self.doc.last_added();
+            self.graph.select(self.doc.last_added());
+        }
+        if let Some(before) = before {
+            let new: Vec<_> = self.doc.nodes.keys().copied().filter(|i| !before.contains(i)).collect();
+            if !new.is_empty() {
+                self.graph.select_all(new);
+            }
         }
         true
     }
@@ -320,11 +376,13 @@ impl App {
         self.engine.forget();
         (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
         self.history = History::default();
+        self.refresh();
         (self.shown, self.reference, self.summary) = (None, None, None);
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
         self.errors.clear();
         self.written.clear();
-        (self.graph.selected, self.graph.fit) = (self.doc.viewed, true);
+        self.graph.select(self.doc.viewed);
+        self.graph.fit = true;
         (self.against, self.search) = (None, None);
         let first = self.doc.nodes.values().find(|n| n.kind == Kind::Read && !n.path().as_os_str().is_empty());
         match first.map(|n| n.path().to_path_buf()) {
@@ -392,6 +450,7 @@ impl App {
                     .add_filter("Projects", &[project::EXTENSION])
                     .set_file_name(name.unwrap_or(format!("untitled.{}", project::EXTENSION)))
                     .save_file(),
+                Pick::StarNet(_) => dialog.add_filter("StarNet program", &["exe", "cmd", "bat"]).pick_file(),
             };
             path.map_or(Done::Dismissed, |p| Done::Picked(pick, p))
         });
@@ -403,7 +462,65 @@ impl App {
         }
         self.errors.remove(&node);
         self.log(format!("> export {}", self.doc.nodes[&node].name.to_lowercase()), TEXT);
-        self.engine.export(Arc::new(self.doc.clone()), node);
+        self.engine.export(self.live.flat.clone(), node);
+    }
+
+    /// Runs the user's StarNet on a node's input.
+    fn run_starnet(&mut self, ctx: &egui::Context, id: NodeId) {
+        let Some(n) = self.doc.nodes.get(&id).filter(|n| n.kind == Kind::StarNet) else {
+            return self.log("error only StarNet nodes run; use rerun for merged ones".into(), ERROR);
+        };
+        let name = n.name.clone();
+        let Some(program) = self.settings.starnet.clone() else {
+            self.log("choose your StarNet command-line program first".into(), WARN);
+            return self.pick_file(ctx, Pick::StarNet(Some(id)));
+        };
+        if self.status.queue.contains(&id) {
+            return;
+        }
+        self.errors.remove(&id);
+        self.log(format!("> starnet {}", crate::doc::plain(&name)), TEXT);
+        self.log(format!("warn  {name} works at 16 bits: 32F → 16 → 32F"), WARN);
+        let tool = Tool { program, results: self.settings.results.clone() };
+        self.engine.starnet(self.live.flat.clone(), id, tool);
+        self.status = self.engine.status();
+    }
+
+    fn set_starnet(&mut self, program: PathBuf) -> bool {
+        let program = std::path::absolute(&program).unwrap_or(program);
+        match self.settings.set_starnet(program) {
+            Ok(()) => self.log("StarNet program set".into(), TEXT),
+            Err(e) => {
+                self.log(format!("error {e}"), ERROR);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Runs stale merged nodes again, those above others first.
+    fn rerun_stale(&mut self, ctx: &egui::Context) {
+        for _ in 0..self.doc.nodes.len() {
+            let stale = &self.live.stale;
+            let above = |id: &NodeId| stale.iter().any(|s| s != id && self.doc.is_upstream(*s, *id));
+            let ready = |id: &&NodeId| self.doc.nodes[*id].group.is_some() && self.doc.nodes[*id].is_merged();
+            let Some(id) = stale.iter().filter(ready).filter(|i| !above(i)).min().copied() else { break };
+            if !self.edit(Edit::Rerun(id)) {
+                break;
+            }
+        }
+        let mut left: Vec<NodeId> = self.live.stale.iter().copied().collect();
+        left.sort();
+        for id in left {
+            let n = &self.doc.nodes[&id];
+            let waits = self.live.stale.iter().any(|s| *s != id && self.doc.is_upstream(*s, id));
+            if n.kind == Kind::StarNet && !waits {
+                self.run_starnet(ctx, id);
+            } else {
+                let why = if waits { "a StarNet run above it comes first" } else { "unpack it to run StarNet again" };
+                self.log(format!("warn  {} stays stale: {why}", n.name), WARN);
+            }
+        }
     }
 
     fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
@@ -435,20 +552,64 @@ impl App {
             }
             Cmd::Undo => {
                 if let Some(text) = self.history.undo(&mut self.doc) {
+                    self.refresh();
                     self.log(format!("> undo ({text})"), TEXT);
                 }
             }
             Cmd::Redo => {
                 if let Some(text) = self.history.redo(&mut self.doc) {
+                    self.refresh();
                     self.log(format!("> redo ({text})"), TEXT);
                 }
             }
-            Cmd::Duplicate => selected.into_iter().for_each(|id| _ = self.edit(Edit::Duplicate(id))),
-            Cmd::Delete => selected.into_iter().for_each(|id| _ = self.edit(Edit::Delete(id))),
+            Cmd::Duplicate => {
+                let new = self.graph.selection().into_iter().filter(|id| self.edit(Edit::Duplicate(*id)));
+                let new: Vec<_> = new.collect();
+                // The copies are the newest nodes.
+                self.graph.select_all(self.doc.nodes.keys().rev().take(new.len()).copied().collect::<Vec<_>>());
+            }
+            Cmd::Delete => {
+                let all = self.graph.selection();
+                match all[..] {
+                    [] => {}
+                    [id] => _ = self.edit(Edit::Delete(id)),
+                    _ => _ = self.edit(Edit::DeleteAll(all)),
+                }
+            }
+            Cmd::Merge | Cmd::Subgraph => {
+                self.edit(Edit::Merge { ids: self.graph.selection(), bake: cmd == Cmd::Merge });
+            }
+            Cmd::Unpack => selected.into_iter().for_each(|id| _ = self.edit(Edit::Unpack(id))),
+            Cmd::Thaw => selected.into_iter().for_each(|id| _ = self.edit(Edit::Thaw(id))),
+            Cmd::RerunStale => self.rerun_stale(ctx),
+            Cmd::SelectAll => self.graph.select_all(self.doc.nodes.keys().copied()),
+            Cmd::SelectUp | Cmd::SelectDown => {
+                let from = self.graph.selection();
+                let linked = |i: &NodeId| {
+                    from.iter().any(|f| {
+                        if cmd == Cmd::SelectUp { self.doc.is_upstream(*i, *f) } else { self.doc.is_upstream(*f, *i) }
+                    })
+                };
+                self.graph.select_all(self.doc.nodes.keys().copied().filter(linked));
+            }
+            Cmd::ApplyView => {
+                if let Some(after) = self.doc.viewed.filter(|_| self.shown.is_some()) {
+                    if !self.stretch.linked {
+                        self.log("warn  the node uses one curve for all channels".into(), WARN);
+                    }
+                    if self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() }) {
+                        // Or the image would be stretched twice.
+                        self.stretch.mode = Mode::Linear;
+                    }
+                }
+            }
             Cmd::Add(kind) => {
                 self.edit(Edit::Add { kind, pos: self.middle() });
             }
-            Cmd::Cook => self.asked = None, // also notices files that changed on disk
+            Cmd::Cook => {
+                self.asked = None; // also notices files that changed on disk
+                self.refresh();
+            }
             Cmd::Cancel => self.engine.cancel(),
             Cmd::Exit => self.leave(ctx, Leave::Exit),
             Cmd::Linked => {
@@ -532,7 +693,7 @@ impl App {
         self.history.end_gesture();
         let line = cli::parse(&self.doc, text, self.middle());
         // Graph commands write their own line.
-        if !matches!(line, Ok(Line::Edit(_) | Line::Cmd(Cmd::Undo | Cmd::Redo) | Line::Export(_))) {
+        if !matches!(line, Ok(Line::Edit(_) | Line::Cmd(Cmd::Undo | Cmd::Redo) | Line::Export(_) | Line::Run(_))) {
             self.log(format!("> {text}"), TEXT);
         }
         match line {
@@ -541,6 +702,8 @@ impl App {
             Ok(Line::Open(p)) => self.open_any(ctx, p),
             Ok(Line::SaveAs(p)) => self.save(ctx, Some(p)),
             Ok(Line::Export(id)) => self.export_node(ctx, id),
+            Ok(Line::Run(id)) => self.run_starnet(ctx, id),
+            Ok(Line::Tool(p)) => _ = self.set_starnet(p),
             Ok(Line::Math(text)) => {
                 if let Err(e) = Program::parse(&text) {
                     return self.log(format!("error {e}"), ERROR);
@@ -578,6 +741,13 @@ impl App {
             }
             Done::Picked(Pick::Project, path) => self.leave_now(ctx, Leave::Open(Some(path))),
             Done::Picked(Pick::SaveProject, path) => self.save(ctx, Some(path)),
+            Done::Picked(Pick::StarNet(node), path) => {
+                if self.set_starnet(path)
+                    && let Some(id) = node
+                {
+                    self.run_starnet(ctx, id);
+                }
+            }
             Done::Dismissed => self.after_save = None,
             Done::Listed(files) => self.folder.1 = files,
             Done::Saved(path, doc) => {
@@ -653,7 +823,8 @@ impl App {
         match m {
             // An answer to a request that no longer stands.
             Msg::Image { id, .. } | Msg::Summary { id, .. } if self.asked.is_none() || id < self.since => {}
-            Msg::Image { id, img, reference, at, summary } => {
+            Msg::Image { id, img, reference, stars, at, summary } => {
+                self.stars = stars;
                 if let Some(v) = self.gpu.renderer.write().callback_resources.get_mut::<viewer::Gpu>() {
                     v.set_image(&self.gpu.device, 0, &img.view);
                     if let Some(r) = &reference {
@@ -670,19 +841,32 @@ impl App {
                 summary.into_iter().for_each(|summary| self.receive(Msg::Summary { id, summary }));
             }
             Msg::Summary { summary: s, .. } => {
-                if std::mem::take(&mut self.restretch) {
+                // A mask says nothing about the stretch of the images around it.
+                if std::mem::take(&mut self.restretch) && !self.stretch.masks[0] {
                     self.stretch.reset(&s.stats);
                 }
                 self.summary = Some(s);
             }
             Msg::Failed { node, text, export } => {
-                let name = self.doc.nodes.get(&node).map_or("node", |n| &n.name).to_owned();
+                let outer = self.live.outer(node);
+                let name = self.doc.nodes.get(&outer).map_or("merged node", |n| &n.name).to_owned();
                 self.log(format!("error {name}: {text}"), ERROR);
                 if !export {
                     (self.shown, self.reference, self.summary) = (None, None, None);
                     self.hint = format!("{name}: {text}");
                 }
-                self.errors.insert(node, text);
+                self.errors.insert(outer, (text, export));
+            }
+            Msg::Ran { node, path, key, cut, seconds } => {
+                self.history.end_gesture();
+                if self.edit(Edit::Result { id: node, path, key: Some(key) }) {
+                    self.errors.remove(&node);
+                    self.log(format!("starnet done · {seconds:.1} s"), TEXT);
+                    if cut > 0 {
+                        let text = format!("warn  {cut} values outside 0 to 1 were cut off; stretch the input less");
+                        self.log(text, WARN);
+                    }
+                }
             }
             Msg::Cancelled(what) => self.log(format!("{what} cancelled"), WARN),
             Msg::Exported { node, key, path, seconds } => {
@@ -699,17 +883,24 @@ impl App {
             self.hint = "Click V on a node to view it".into();
             return;
         };
-        let key = |id| Keys::of(&self.doc, id);
+        let mask = |id| self.doc.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
+        self.stretch.masks = [mask(id), reference.is_some_and(mask)];
+        let flat = &self.live.flat;
+        let key = |id| Keys::of(flat, id);
         let want = (id, key(id), reference.map(|r| (r, key(r))));
         if self.asked == Some(want) {
             return;
         }
-        let files = sources(&self.doc, id);
-        self.errors.retain(|n, _| self.doc.nodes.get(n).is_some_and(|n| n.kind == Kind::Write));
+        let files = sources(flat, id);
+        self.errors.retain(|n, (_, job)| *job && self.doc.nodes.contains_key(n));
         if !files.is_empty() && files.iter().all(|f| f.as_os_str().is_empty()) {
             (self.shown, self.summary, self.asked) = (None, None, None);
             self.hint = WELCOME.into();
             return;
+        }
+        // Merging gives the viewed pixels to another node. The view must not jump then.
+        if self.asked.is_some_and(|a| a.1 == want.1) && self.subject.0.is_some() {
+            self.subject.0 = Some(id);
         }
         self.asked = Some(want);
         let subject = (Some(id), files);
@@ -718,7 +909,7 @@ impl App {
         self.subject = subject;
         // Opening a file or another node is no slider move.
         let at = (!fresh).then_some(self.frame_start);
-        let number = self.engine.view(Arc::new(self.doc.clone()), id, reference, at, fresh);
+        let number = self.engine.view(flat.clone(), id, reference, at, fresh);
         self.waiting = Some(number);
         if fresh {
             self.since = number;
@@ -729,20 +920,39 @@ impl App {
     fn fill_canvas(&mut self) {
         let index: HashMap<NodeId, usize> = self.doc.nodes.keys().enumerate().map(|(i, id)| (*id, i)).collect();
         let jobs = &self.status.jobs;
-        let job = |id| jobs.iter().flatten().find(|j| j.node == id && j.started.elapsed().as_millis() > 250);
+        let long = |j: &&crate::engine::Job| j.started.elapsed().as_millis() > 250;
+        let job = |id| jobs.iter().flatten().find(|j| self.live.outer(j.node) == id && long(j));
         let node = |(&id, n): (&NodeId, &Arc<crate::doc::Node>)| {
             let cooked = self.status.cooked.get(&id);
-            let mut detail = n.summary();
-            if let Some((ms, _)) = cooked.filter(|_| n.kind != Kind::Write) {
+            let mut detail = match self.status.notes.get(&id).filter(|_| n.kind == Kind::Stars) {
+                Some(note) => note.clone(),
+                None => n.summary(),
+            };
+            if n.is_merged() {
+                detail = format!("MERGED · {detail}");
+            }
+            if let Some((ms, _)) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Stars)) {
                 detail += &format!(" · {ms:.0} ms");
             }
             let mut state = State::Idle;
             if n.kind == Kind::Write && !n.path().as_os_str().is_empty() {
-                let current = self.written.get(&id) == Some(&Keys::of(&self.doc, id));
+                let current = self.written.get(&id) == Some(&Keys::of(&self.live.flat, id));
                 state = if current { State::Idle } else { State::Stale };
             }
-            if let Some(e) = self.errors.get(&id) {
+            if n.kind == Kind::StarNet && n.result.is_none() {
+                state = State::DepthWarn;
+            }
+            if n.is_merged() {
+                state = State::Merged;
+            }
+            if self.live.stale.contains(&id) {
+                state = State::Stale;
+            }
+            if let Some((e, _)) = self.errors.get(&id) {
                 (state, detail) = (State::Error, e.clone());
+            }
+            if let Some(place) = self.status.queue.iter().position(|q| *q == id).filter(|p| *p > 0) {
+                (state, detail) = (State::Queued, format!("QUEUED #{place}"));
             }
             if let Some(j) = job(id) {
                 state = State::Running(j.progress);
@@ -759,14 +969,16 @@ impl App {
                 depth: match n.kind {
                     Kind::Read => cooked.map_or("", |c| c.1),
                     Kind::Write => DEPTHS[n.choice(1)],
-                    _ => "32F",
+                    _ if n.output() == Some(Ty::Image) => "32F",
+                    _ => "",
                 },
-                class: n.kind.class(),
+                class: if n.is_merged() { Class::Buffer } else { n.kind.class() },
                 state,
                 inputs: n.sockets(),
                 output: n.output(),
                 bypass: n.bypass,
                 freeze: n.frozen.is_some(),
+                holds: n.group.is_some() || n.result.is_some(),
             }
         };
         let nodes = self.doc.nodes.iter().map(node).collect();
@@ -778,7 +990,7 @@ impl App {
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
         self.graph.viewed = self.doc.viewed;
-        self.graph.selected = self.graph.selected.filter(|id| self.doc.nodes.contains_key(id));
+        self.graph.keep(|id| self.doc.nodes.contains_key(id));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -856,8 +1068,16 @@ impl App {
         // The real mouse must not disturb the script.
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
         raw.focused = true;
-        let jobs = self.status.jobs.iter().flatten().count() + self.status.exports_waiting;
+        let jobs = self.status.jobs.iter().flatten().count() + self.status.queue.len();
         let idle = self.waiting.is_none() && self.busy == 0 && jobs == 0;
+        if idle {
+            self.idle_at = Instant::now();
+        } else if self.idle_at.elapsed().as_secs() >= 30 {
+            let jobs: Vec<_> = self.status.jobs.iter().flatten().map(|j| (j.verb, j.node, j.progress)).collect();
+            eprintln!("stuck: view {:?}, busy {}, jobs {jobs:?}", self.waiting, self.busy);
+            eprintln!("queue {:?}, asked {:?}, viewed {:?}", self.status.queue, self.asked.is_some(), self.doc.viewed);
+            std::process::exit(3);
+        }
         match play.next(idle) {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
             Ok(Some(Act::Shot(path))) => save_screen(ctx, path, false),
@@ -972,14 +1192,15 @@ impl eframe::App for App {
             );
             Panel::bottom("stretch")
                 .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 6)))
-                .show(ui, |ui| self.stretch_strip(ui));
+                .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
             egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
                 let (names, waiting) = self.names();
                 // A reference that is no longer wanted must not stay on screen until the next image.
                 let reference = self.reference.as_deref().filter(|_| !waiting);
                 let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
                 let (view, layout) = (&mut self.view, &mut self.layout);
-                viewer::ui(ui, view, layout, image, names, &self.stretch, self.changed_at, &self.latency);
+                let stars = self.stars.as_deref();
+                viewer::ui(ui, view, layout, image, names, stars, &self.stretch, self.changed_at, &self.latency);
             });
         });
         self.add_dialog(&ctx);
@@ -1043,6 +1264,13 @@ impl App {
                 ui.menu_button(hotkey(name), |ui| {
                     ui.set_min_width(230.0);
                     ui.spacing_mut().interact_size.y = 26.0;
+                    if name == NODES
+                        && let Some(kind) = kinds_menu(ui)
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.run(&ctx, Cmd::Add(kind));
+                        ui.close();
+                    }
                     for &(label, key, cmd) in items {
                         if label.is_empty() {
                             ui.separator();
@@ -1063,10 +1291,22 @@ impl App {
                         };
                         let item = egui::Button::new(label).shortcut_text(quiet(key));
                         let [undo, redo] = self.history.can();
+                        let chosen = self.graph.selected.and_then(|i| self.doc.nodes.get(&i));
                         let ready = match cmd {
                             Some(Cmd::Undo) => undo,
                             Some(Cmd::Redo) => redo,
-                            Some(Cmd::Delete | Cmd::Duplicate) => self.graph.selected.is_some(),
+                            Some(Cmd::Unpack) => chosen.is_some_and(|n| n.group.is_some() || n.result.is_some()),
+                            Some(Cmd::Thaw) => chosen.is_some_and(|n| n.group.is_some() && n.is_merged()),
+                            Some(Cmd::RerunStale) => !self.live.stale.is_empty(),
+                            Some(Cmd::ApplyView) => self.shown.is_some(),
+                            Some(
+                                Cmd::Delete
+                                | Cmd::Duplicate
+                                | Cmd::Merge
+                                | Cmd::Subgraph
+                                | Cmd::SelectUp
+                                | Cmd::SelectDown,
+                            ) => chosen.is_some(),
                             c => c.is_some(),
                         };
                         if ui.add_enabled(ready, item).clicked()
@@ -1101,7 +1341,7 @@ impl App {
                 "Frame rate while drawing, and the median time from a slider move to the finished GPU frame that shows it.\n\
                  Display scan-out is not included.",
             );
-            let jobs = self.status.jobs[0].is_some() as usize + self.status.exports_waiting;
+            let jobs = self.status.jobs[0].is_some() as usize + self.status.queue.len();
             ui.label(quiet(format!("JOBS {jobs}")).color(if jobs > 0 { FOCUS } else { QUIET }));
             ui.with_layout(rtl(), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1121,13 +1361,13 @@ impl App {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.label(small("PROCESS").extra_letter_spacing(1.0));
             // Short cooks come and go with every slider move; showing them would only flicker.
-            let long = |j: &&crate::engine::Job| j.verb == "write" || j.started.elapsed().as_millis() > 250;
+            let long = |j: &&crate::engine::Job| j.verb != "cook" || j.started.elapsed().as_millis() > 250;
             let Some(job) = self.status.jobs.iter().rev().flatten().find(long) else {
                 ui.label(quiet("IDLE"));
                 return;
             };
             let f = job.progress;
-            let name = self.doc.nodes.get(&job.node).map_or("", |n| &n.name);
+            let name = self.doc.nodes.get(&self.live.outer(job.node)).map_or("", |n| &n.name);
             ui.label(small(format!("{} {name} · RUNNING", job.verb)).color(FOCUS));
             ui.with_layout(rtl(), |ui| {
                 if ui.button("CANCEL").clicked() {
@@ -1210,7 +1450,7 @@ impl App {
 
     fn filmstrip(&mut self, ui: &mut Ui) {
         header(ui, "FILMSTRIP", |_| ());
-        let mut open = None;
+        let (mut open, mut view) = (None, None);
         section(ui, "FILES", |ui| {
             let (current, files) = &self.folder;
             let Some(dir) = current.parent() else {
@@ -1231,8 +1471,28 @@ impl App {
             });
         });
         section(ui, "CACHED / MERGED", |ui| {
-            ui.label(quiet("Merged results arrive in M3"));
+            let merged: Vec<_> = self.doc.nodes.iter().filter(|(_, n)| n.is_merged()).collect();
+            if merged.is_empty() {
+                ui.label(quiet("Nothing merged yet")).on_hover_text("Select nodes and press F9.");
+            }
+            for (id, n) in merged {
+                let stale = self.live.stale.contains(id);
+                ui.horizontal(|ui| {
+                    let on = self.doc.viewed == Some(*id);
+                    if toggle(ui, on, &n.name).on_hover_text(n.summary()).clicked() {
+                        view = Some(*id);
+                    }
+                    if stale {
+                        badge(ui, "STALE", WARN);
+                    }
+                });
+            }
         });
+        if let Some(id) = view {
+            self.graph.select(Some(id));
+            let ctx = ui.ctx().clone();
+            self.run_edits(&ctx, vec![Edit::View(id)]);
+        }
         if let Some(p) = open {
             self.open(ui.ctx(), None, p);
         }
@@ -1250,15 +1510,27 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new(&node.name).font(semibold(17.0)));
-                ui.label(quiet(if node.kind.class() == Class::Buffer { "BUFFER / I/O" } else { "PIXEL OP" }));
+                let class = match node.kind.class() {
+                    _ if node.is_merged() => "MERGED",
+                    _ if node.group.is_some() => "SUBGRAPH",
+                    Class::Buffer => "BUFFER / I/O",
+                    Class::Live => "PIXEL OP",
+                    Class::Analysis => "ANALYSIS",
+                    Class::Mask => "MASK",
+                };
+                let more = self.graph.selection().len() - 1;
+                ui.label(quiet(if more > 0 { format!("{class} · {more} MORE SELECTED") } else { class.into() }));
             });
-            if let Some(e) = self.errors.get(&id) {
+            if let Some((e, _)) = self.errors.get(&id) {
                 ui.label(small(e).color(ERROR));
+            }
+            if self.live.stale.contains(&id) {
+                ui.label(small("STALE: what is above it changed after it was made.").color(WARN));
             }
             ui.horizontal(|ui| {
                 let flags = [
                     (self.doc.viewed == Some(id), "VIEW", Edit::View(id), true),
-                    (node.bypass, "BYPASS", Edit::Bypass(id), !matches!(node.kind, Kind::Read | Kind::Write)),
+                    (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
                     (node.frozen.is_some(), "FREEZE", Edit::Freeze(id), node.kind != Kind::Write),
                 ];
                 for (on, label, edit, possible) in flags {
@@ -1267,10 +1539,54 @@ impl App {
                     }
                 }
             });
-            if node.frozen.is_some() {
+            if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
             ask = props::params(ui, &self.doc, id, &mut edits);
+            if let Some(g) = &node.group {
+                ui.label(quiet(format!("CONTENTS · {}", node.summary())));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let mut inner: Vec<_> = g.doc.nodes.values().collect();
+                    inner.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
+                    inner.iter().for_each(|n| _ = ui.label(small(&n.name)));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let buttons = if node.is_merged() {
+                        vec![("RE-RUN", Edit::Rerun(id)), ("UNPACK AS SUBGRAPH", Edit::Thaw(id))]
+                    } else {
+                        vec![("MERGE", Edit::Freeze(id))]
+                    };
+                    for (label, edit) in buttons.into_iter().chain([("UNPACK INTO GRAPH", Edit::Unpack(id))]) {
+                        if ui.button(label).clicked() {
+                            edits.push(edit);
+                        }
+                    }
+                });
+            }
+            if node.kind == Kind::StarNet {
+                let waiting = self.status.queue.contains(&id);
+                ui.horizontal(|ui| {
+                    let label = if node.result.is_some() { "RE-RUN" } else { "RUN" };
+                    if ui.add_enabled(!waiting, egui::Button::new(label)).clicked() {
+                        ask = Some(Ask::Run(id));
+                    }
+                    if waiting && ui.button("CANCEL").clicked() {
+                        self.engine.cancel();
+                    }
+                    if ui.button("CHOOSE PROGRAM…").clicked() {
+                        ask = Some(Ask::Program);
+                    }
+                });
+                let path = self.settings.starnet.as_ref();
+                let text = path.map_or("no StarNet program chosen".into(), |p| p.display().to_string());
+                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                ui.label(small("16-BIT ROUND TRIP: 32F → 16 → 32F").color(WARN));
+                ui.label(quiet(
+                    "Runs your own StarNet command-line program. Mix, mask and output change without a new run. \
+                     StarNet has its own license: astrophotography only.",
+                ));
+            }
             ui.separator();
             ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
             props::histogram(ui, self.summary.as_ref().map(|s| s.histogram.as_slice()));
@@ -1282,6 +1598,8 @@ impl App {
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(id))),
             Some(Ask::Save(node)) => self.pick_file(&ctx, Pick::Save { node, export: false }),
             Some(Ask::Export(id)) => self.export(&ctx, id),
+            Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
+            Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
             None => {}
         }
     }
@@ -1388,7 +1706,11 @@ impl App {
             if changed {
                 self.changed_at = Some(self.frame_start);
             }
-            ui.add_enabled(false, egui::Button::new("APPLY AS NODE"));
+            let button = ui.add_enabled(self.shown.is_some(), egui::Button::new("APPLY AS NODE"));
+            if button.on_hover_text("Adds an MTF Stretch node that does what the view does (Ctrl+Shift+A)").clicked() {
+                let ctx = ui.ctx().clone();
+                self.run(&ctx, Cmd::ApplyView);
+            }
         });
     }
 
