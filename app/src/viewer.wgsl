@@ -8,7 +8,7 @@ struct View {
     zoom: f32,       // physical pixels per image pixel
     level: u32,      // mip level to read
     channels: u32,
-    _pad: u32,
+    exact: u32,      // show single data pixels
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var image: texture_2d_array<f32>; // one layer per channel, R32Float
@@ -24,7 +24,7 @@ fn load(p: vec2i, ch: u32, dims: vec2i) -> f32 {
 
 fn sample_channel(img: vec2f, ch: u32) -> f32 {
     let dims = vec2i(textureDimensions(image, view.level));
-    if (view.zoom >= 1.0) { return load(vec2i(floor(img)), ch, dims); } // exact pixels
+    if (view.exact != 0u) { return load(vec2i(floor(img)), ch, dims); } // exact pixels
     let p = img / view.size * vec2f(dims) - 0.5;
     let b = vec2i(floor(p));
     let f = p - floor(p);

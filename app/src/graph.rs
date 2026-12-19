@@ -1,7 +1,8 @@
-//! Node editor canvas. M0 shows placeholder nodes; nothing here cooks yet.
+//! Node editor canvas. The app fills it from the graph each frame; gestures come back as commands.
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::canvas::{Canvas, outline, round_corners};
+use crate::doc::{Edit, KINDS, NodeId};
 use crate::theme::{
     self,
     Glyph::{self, *},
@@ -11,9 +12,10 @@ use crate::theme::{
 const W: f32 = 300.0;
 const H: f32 = 108.0;
 const FLAG_H: f32 = 22.0;
-const PITCH: f32 = 360.0;
+const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "analysis and mask nodes arrive in M3"))]
 pub enum Class {
     Buffer,
     Live,
@@ -22,6 +24,7 @@ pub enum Class {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "merged and depth-warning nodes arrive in M3"))]
 pub enum State {
     Idle,
     Merged,
@@ -34,6 +37,7 @@ pub enum State {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "data and points wires arrive in M3"))]
 pub enum Ty {
     Image,
     Mask,
@@ -71,9 +75,10 @@ impl Ty {
 }
 
 pub struct Node {
+    pub id: NodeId,
     pub pos: Pos2,
-    pub name: &'static str,
-    pub detail: &'static str,
+    pub name: String,
+    pub detail: String,
     pub depth: &'static str,
     pub class: Class,
     pub state: State,
@@ -85,7 +90,8 @@ pub struct Node {
 
 impl Node {
     fn rect(&self) -> Rect {
-        Rect::from_min_size(self.pos, vec2(W, H))
+        // Taller only when the sockets need it.
+        Rect::from_min_size(self.pos, vec2(W, H.max(52.0 + 28.0 * self.inputs.len() as f32)))
     }
     fn input(&self, i: usize) -> Pos2 {
         self.pos + vec2(0.0, 53.0 + 28.0 * i as f32)
@@ -102,14 +108,6 @@ impl Node {
             (Class::Live, _) => (Open, QUIET),
         }
     }
-    pub fn class_name(&self) -> &'static str {
-        match self.class {
-            Class::Buffer => "BUFFER / I/O",
-            Class::Live => "PIXEL OP",
-            Class::Analysis => "ANALYSIS",
-            Class::Mask => "MASK",
-        }
-    }
 }
 
 pub struct Wire {
@@ -121,18 +119,47 @@ pub struct Wire {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
-    pub selected: usize,
-    pub viewed: usize,
+    pub selected: Option<NodeId>,
+    pub viewed: Option<NodeId>,
     pub zoom: f32,
     pub pan: Vec2, // screen offset of the graph origin from the canvas corner
     pub fit: bool,
-    drag: Option<usize>,
+    drag: Option<Drag>,
+    /// Where the context menu was opened, and on which node.
+    menu: (Pos2, Option<NodeId>),
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    /// The node, and where in it the pointer holds.
+    Node(NodeId, Vec2),
+    /// From an output. `was` is the input the wire was pulled off.
+    Wire { from: NodeId, was: Option<(NodeId, usize)> },
+    /// From an open input, looking for an output.
+    Back { to: NodeId, input: usize },
 }
 
 /// Name, detail, depth, class, state, inputs and output of a placeholder node.
+#[cfg(test)]
 type Row = (&'static str, &'static str, &'static str, Class, State, &'static [Ty], Ty);
 
 impl Graph {
+    pub fn new(selected: Option<NodeId>) -> Self {
+        Self {
+            nodes: vec![],
+            wires: vec![],
+            selected,
+            viewed: None,
+            zoom: 0.8,
+            pan: vec2(14.0, 10.0),
+            fit: true,
+            drag: None,
+            menu: (Pos2::ZERO, None),
+        }
+    }
+
+    /// Placeholder nodes in every state and type, for the drawing tests.
+    #[cfg(test)]
     pub fn demo() -> Self {
         use Class::*;
         use State::*;
@@ -140,21 +167,13 @@ impl Graph {
         const K: Ty = Ty::Mask;
         const D: Ty = Ty::Data;
         const P: Ty = Ty::Points;
-        let mut g = Self {
-            nodes: vec![],
-            wires: vec![],
-            selected: 8,
-            viewed: 8,
-            zoom: 0.55,
-            pan: vec2(14.0, 10.0),
-            fit: false,
-            drag: None,
-        };
-        let mut add = |col: usize, y: f32, name, detail, depth, class, state, inputs: &[Ty], output| {
+        let mut g = Self { viewed: Some(8), fit: false, zoom: 0.55, ..Self::new(Some(8)) };
+        let mut add = |col: usize, y: f32, name: &str, detail: &str, depth, class, state, inputs: &[Ty], output| {
             g.nodes.push(Node {
-                pos: pos2(24.0 + PITCH * col as f32, y),
-                name,
-                detail,
+                id: g.nodes.len() as NodeId,
+                pos: pos2(24.0 + 360.0 * col as f32, y),
+                name: name.into(),
+                detail: detail.into(),
                 depth,
                 class,
                 state,
@@ -283,9 +302,70 @@ impl Graph {
         self.fit = false;
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    fn index(&self, id: NodeId) -> Option<usize> {
+        self.nodes.iter().position(|n| n.id == id)
+    }
+
+    fn node_at(&self, p: Pos2) -> Option<&Node> {
+        self.nodes.iter().rev().find(|n| n.rect().contains(p))
+    }
+
+    fn output_at(&self, p: Pos2) -> Option<NodeId> {
+        self.nodes.iter().rev().find(|n| n.output.is_some() && n.out().distance(p) < GRAB).map(|n| n.id)
+    }
+
+    /// The input at a point. With `whole`, the closest input of a node counts anywhere on the node.
+    fn input_at(&self, p: Pos2, whole: bool) -> Option<(NodeId, usize)> {
+        let far = |n: &Node, i: usize| n.input(i).distance(p);
+        let closest = |n: &Node| (0..n.inputs.len()).min_by(|a, b| far(n, *a).total_cmp(&far(n, *b)));
+        let near = self.nodes.iter().rev().find_map(|n| Some((n.id, closest(n).filter(|i| far(n, *i) < GRAB)?)));
+        near.or_else(|| self.node_at(p).filter(|_| whole).and_then(|n| Some((n.id, closest(n)?))))
+    }
+
+    fn begin_drag(&self, p: Pos2) -> Option<Drag> {
+        if let Some((to, input)) = self.input_at(p, false) {
+            let wire = self.wires.iter().find(|w| self.nodes[w.to].id == to && w.input == input);
+            return Some(match wire {
+                Some(w) => Drag::Wire { from: self.nodes[w.from].id, was: Some((to, input)) },
+                None => Drag::Back { to, input },
+            });
+        }
+        if let Some(from) = self.output_at(p) {
+            return Some(Drag::Wire { from, was: None });
+        }
+        self.node_at(p).map(|n| Drag::Node(n.id, p - n.pos))
+    }
+
+    /// The command for letting go of a wire at a point.
+    fn drop_wire(&self, drag: Drag, p: Pos2) -> Vec<Edit> {
+        match drag {
+            Drag::Node(..) => vec![],
+            Drag::Back { to, input } => {
+                let from = self.output_at(p).or_else(|| self.node_at(p).filter(|n| n.output.is_some()).map(|n| n.id));
+                from.filter(|f| *f != to).map(|from| Edit::Connect { from, to, input }).into_iter().collect()
+            }
+            Drag::Wire { from, was } => {
+                let end = self.input_at(p, true);
+                if end.is_some() && end == was {
+                    return vec![];
+                }
+                // Connect first: if that is refused, the old wire stays.
+                let off = was.map(|(to, input)| Edit::Disconnect { to, input });
+                let on = end.filter(|(to, _)| *to != from).map(|(to, input)| Edit::Connect { from, to, input });
+                on.into_iter().chain(off).collect()
+            }
+        }
+    }
+
+    /// Center of the canvas in graph units, for nodes added from a menu.
+    pub fn center(&self, size: Vec2) -> Pos2 {
+        ((size * 0.5 - self.pan) / self.zoom - vec2(W, H) * 0.5).to_pos2()
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) -> Vec<Edit> {
+        let mut edits = vec![];
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if self.fit {
+        if self.fit && !self.nodes.is_empty() {
             let b = self.bounds();
             self.zoom = (rect.width() / b.width()).min(rect.height() / b.height()).clamp(0.1, 1.0);
             self.pan = (rect.size() - b.size() * self.zoom) * 0.5 - b.min.to_vec2() * self.zoom;
@@ -298,44 +378,69 @@ impl Graph {
                 self.zoom_about(self.zoom * (wheel / 400.0).exp(), p - rect.min);
             }
         }
-        let origin = rect.min + self.pan;
-        let to_graph = |p: Pos2| ((p - origin) / self.zoom).to_pos2();
-        let hit = |p: Pos2| self.nodes.iter().rposition(|n| n.rect().contains(to_graph(p)));
+        let (origin, zoom) = (rect.min + self.pan, self.zoom);
+        let to_graph = |p: Pos2| ((p - origin) / zoom).to_pos2();
+        let pointer = resp.interact_pointer_pos().map(to_graph);
         if resp.drag_started() {
-            let press = ui.input(|i| i.pointer.press_origin());
-            self.drag = press.filter(|_| resp.drag_started_by(PointerButton::Primary)).and_then(hit);
+            let press = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(PointerButton::Primary));
+            self.drag = press.and_then(|p| self.begin_drag(to_graph(p)));
+            if let Some(Drag::Node(id, _)) = self.drag {
+                self.selected = Some(id);
+            }
         }
         if resp.clicked()
-            && let Some(p) = resp.interact_pointer_pos()
-            && let Some(i) = hit(p)
+            && let Some(p) = pointer
         {
-            let local = to_graph(p) - self.nodes[i].pos;
-            self.selected = i;
-            if local.y < FLAG_H {
-                let n = &mut self.nodes[i];
-                match (local.x / W * 3.0) as i32 {
-                    0 => self.viewed = i,
-                    1 => n.bypass ^= true,
-                    _ => n.freeze ^= true,
-                }
+            self.selected = self.node_at(p).map(|n| n.id);
+            if let Some(n) = self.node_at(p).filter(|n| p.y < n.pos.y + FLAG_H) {
+                edits.push([Edit::View(n.id), Edit::Bypass(n.id), Edit::Freeze(n.id)][flag_at(p.x - n.pos.x)].clone());
             }
         }
         if resp.dragged() {
-            match self.drag {
-                Some(i) => {
-                    self.selected = i;
-                    self.nodes[i].pos += resp.drag_delta() / self.zoom;
+            match (self.drag, pointer) {
+                (Some(Drag::Node(id, hold)), Some(p)) => {
+                    self.fit = false; // or the canvas would move under the pointer
+                    edits.push(Edit::Move { id, pos: p - hold });
                 }
-                None => {
+                (None, _) => {
                     self.pan += resp.drag_delta();
                     self.fit = false;
                 }
+                _ => {}
             }
         }
-        self.paint(ui, rect);
+        if resp.drag_stopped()
+            && let (Some(drag), Some(p)) = (self.drag.take(), pointer)
+        {
+            edits.extend(self.drop_wire(drag, p));
+        }
+        if resp.secondary_clicked()
+            && let Some(p) = pointer
+        {
+            self.menu = (p, self.node_at(p).map(|n| n.id));
+        }
+        resp.context_menu(|ui| {
+            let (pos, node) = self.menu;
+            if let Some(id) = node {
+                for (label, edit) in [("Duplicate", Edit::Duplicate(id)), ("Delete", Edit::Delete(id))] {
+                    if ui.button(label).clicked() {
+                        edits.push(edit);
+                    }
+                }
+            } else {
+                for kind in KINDS {
+                    if ui.button(kind.name()).clicked() {
+                        self.fit = false; // keep the view still around the cursor
+                        edits.push(Edit::Add { kind, pos });
+                    }
+                }
+            }
+        });
+        self.paint(ui, rect, pointer);
+        edits
     }
 
-    fn paint(&self, ui: &Ui, rect: Rect) {
+    fn paint(&self, ui: &Ui, rect: Rect, pointer: Option<Pos2>) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, 0.0, BG);
         let mut origin = rect.min + self.pan;
@@ -351,10 +456,20 @@ impl Graph {
         if readable {
             self.paint_depth_tags(&c);
         }
-        for (i, n) in self.nodes.iter().enumerate() {
+        for n in &self.nodes {
             if c.sees(n.rect().expand(12.0)) {
-                self.paint_node(&c, i, n, readable);
+                self.paint_node(&c, n, readable);
             }
+        }
+        // The wire being dragged.
+        let at = |id, f: &dyn Fn(&Node) -> Pos2| self.index(id).map(|i| f(&self.nodes[i]));
+        let ends = match (self.drag, pointer) {
+            (Some(Drag::Wire { from, .. }), Some(p)) => at(from, &|n| n.out()).map(|a| [a, p]),
+            (Some(Drag::Back { to, input }), Some(p)) => at(to, &|n| n.input(input)).map(|a| [p, a]),
+            _ => None,
+        };
+        if let Some(ends) = ends {
+            c.line(&ends, 1.25, FOCUS);
         }
     }
 
@@ -371,7 +486,7 @@ impl Graph {
             }
             let mismatch = to.any(|w| {
                 let t = &self.nodes[w.to];
-                !t.depth.is_empty() && (t.depth != n.depth || t.state == State::DepthWarn)
+                bits(t.depth) < bits(n.depth) || t.state == State::DepthWarn
             });
             c.fill(tag, [0.0; 4], CHIP);
             if mismatch {
@@ -382,9 +497,9 @@ impl Graph {
         }
     }
 
-    fn paint_node(&self, c: &Canvas, i: usize, n: &Node, readable: bool) {
+    fn paint_node(&self, c: &Canvas, n: &Node, readable: bool) {
         let r = n.rect();
-        let viewed = self.viewed == i;
+        let viewed = self.viewed == Some(n.id);
         let (fill, border) = match (viewed, n.class, n.state) {
             (true, ..) => (TEXT, TEXT),
             (_, _, State::Error) => (RAISED, ERROR),
@@ -436,12 +551,11 @@ impl Graph {
                 c.glyph(g, pos2(x + 5.0, y), if n.bypass { WIRE } else { color });
                 x += 18.0;
             }
-            let name = c.text(pos2(x, y), Align2::LEFT_CENTER, n.name, semibold(15.0), ink);
+            let name = c.text(pos2(x, y), Align2::LEFT_CENTER, &n.name, semibold(15.0), ink);
             let mark = match n.state {
                 State::Stale => Some(("STALE", WARN, true)),
                 State::DepthWarn => Some(("32F→16", WARN, false)),
                 State::Error => Some(("ERR", ERROR, true)),
-                State::Running(_) if n.name == "STARNET" => Some(("32F→16", WARN, false)),
                 _ => None,
             };
             if let Some((label, color, solid)) = mark {
@@ -456,10 +570,10 @@ impl Graph {
                 let ink = if solid { BG } else { color };
                 c.text(b.center(), Align2::CENTER_CENTER, label, semibold(13.0), ink);
             }
-            c.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, n.detail, regular(13.0), sub);
+            c.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, &n.detail, regular(13.0), sub);
             c.text(pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, n.depth, regular(13.0), sub);
         } else {
-            c.text(r.center(), Align2::CENTER_CENTER, n.name, semibold(36.0), ink);
+            c.text(r.center(), Align2::CENTER_CENTER, &n.name, semibold(36.0), ink);
         }
 
         // Borders go last, over the ends of the rules and the progress line.
@@ -472,7 +586,7 @@ impl Graph {
         if n.state == State::Merged {
             c.frame(r.shrink(2.5), [3.5; 4], 1.0, border);
         }
-        if self.selected == i {
+        if self.selected == Some(n.id) {
             c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
         }
         for (k, &ty) in n.inputs.iter().enumerate() {
@@ -521,6 +635,21 @@ impl Graph {
                 c.dot(pts[1], 3.5, color);
             }
         }
+    }
+}
+
+/// Which flag button a click landed on: view, bypass or freeze.
+fn flag_at(x: f32) -> usize {
+    ((x / W * 3.0) as usize).min(2)
+}
+
+/// Precision of a depth label. An empty one accepts anything.
+fn bits(depth: &str) -> u32 {
+    match depth {
+        "8" => 8,
+        "16" | "16F" => 16,
+        "" => u32::MAX,
+        _ => 32, // 64-bit files are float32 from the start
     }
 }
 
@@ -591,6 +720,25 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_wire_gives_the_right_command() {
+        let g = Graph::demo();
+        let input = |id: usize, k| g.nodes[id].input(k);
+        let Some(Drag::Wire { from: 5, was: Some((8, 1)) }) = g.begin_drag(input(8, 1)) else { panic!() };
+        let pulled = Drag::Wire { from: 5, was: Some((8, 1)) };
+        assert_eq!(g.drop_wire(pulled, input(8, 1)), []);
+        assert_eq!(g.drop_wire(pulled, pos2(-900.0, -900.0)), [Edit::Disconnect { to: 8, input: 1 }]);
+        assert_eq!(
+            g.drop_wire(pulled, input(9, 0)),
+            [Edit::Connect { from: 5, to: 9, input: 0 }, Edit::Disconnect { to: 8, input: 1 }]
+        );
+        let new = g.begin_drag(g.nodes[0].out()).unwrap();
+        let body = g.nodes[10].pos + vec2(150.0, 100.0); // anywhere on a node
+        assert_eq!(g.drop_wire(new, body), [Edit::Connect { from: 0, to: 10, input: 1 }]);
+        assert_eq!(g.drop_wire(Drag::Back { to: 10, input: 0 }, g.nodes[0].out()).len(), 1);
+        assert!(matches!(g.begin_drag(g.nodes[3].pos + vec2(150.0, 60.0)), Some(Drag::Node(3, _))));
+    }
+
+    #[test]
     fn crossing_leaves_a_gap_but_not_for_the_same_source() {
         let pts = [pos2(0.0, 10.0), pos2(100.0, 10.0)];
         assert_eq!(
@@ -613,7 +761,7 @@ mod tests {
         while frames < 3 {
             let _ = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
                 canvas = ui.available_rect_before_wrap();
-                g.ui(ui);
+                let _ = g.ui(ui);
             });
             frames += 1;
         }
@@ -641,7 +789,7 @@ mod tests {
             let mut origin = Pos2::ZERO;
             let out = ctx.run_ui(input, |ui| {
                 origin = ui.available_rect_before_wrap().min + g.pan;
-                g.ui(ui);
+                let _ = g.ui(ui);
             });
             let back = |p: Pos2| ((p - origin) / zoom).to_pos2();
             let (mut lines, mut text) = (vec![], vec![]);
@@ -689,7 +837,7 @@ mod tests {
             g.zoom = 0.42 + 0.14 * (i as f32 * 0.013).sin();
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1960.0, 360.0)));
             let t = std::time::Instant::now();
-            let out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| g.ui(ui));
+            let out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| _ = g.ui(ui));
             draw.push(t.elapsed().as_secs_f32() * 1e3);
             let t = std::time::Instant::now();
             std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));

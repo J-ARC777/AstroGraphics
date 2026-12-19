@@ -1,8 +1,6 @@
-//! Loads TIFF files into float32 planes, on a worker thread.
+//! Reads and writes TIFF and FITS files as float32 planes.
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, mpsc};
-use std::time::Instant;
 
 use eframe::wgpu;
 use tiff::decoder::{Decoder, DecodingResult, Limits};
@@ -16,127 +14,25 @@ pub struct Stats {
     pub max: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Planes {
     pub size: [u32; 2],
     pub data: Vec<Vec<f32>>, // one per channel
     pub depth: &'static str,
 }
 
-pub struct LoadedImage {
-    pub name: String,
-    pub size: [u32; 2],
-    pub channels: u32,
-    pub depth: &'static str,
-    pub levels: u32,
-    pub stats: Vec<Stats>,
-    /// 256 bins from 0 to the data maximum (at least 1), all channels together.
-    pub histogram: Vec<u32>,
-    pub texture: wgpu::TextureView,
-    pub folder: Vec<PathBuf>,
-}
+pub type Report<'a> = &'a dyn Fn(f32) -> Result<(), String>;
 
-/// A load in progress.
-pub struct LoadJob {
-    pub path: PathBuf,
-    pub started: Instant,
-    pub cancel: Arc<AtomicBool>,
-    pub progress: Arc<AtomicU32>, // per mille
-    pub result: mpsc::Receiver<Result<LoadedImage, String>>,
-}
-
-impl LoadJob {
-    pub fn start(path: PathBuf, device: wgpu::Device, queue: wgpu::Queue, ctx: egui::Context) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(AtomicU32::new(0));
-        let (tx, result) = mpsc::channel();
-        let (p, c, pr) = (path.clone(), cancel.clone(), progress.clone());
-        std::thread::spawn(move || {
-            let report = |f: f32| {
-                pr.store((f * 1000.0) as u32, Relaxed);
-                ctx.request_repaint();
-                if c.load(Relaxed) { Err("cancelled".to_owned()) } else { Ok(()) }
-            };
-            let _ = tx.send(load(&p, &device, &queue, &report));
-            ctx.request_repaint();
-        });
-        Self { path, started: Instant::now(), cancel, progress, result }
-    }
-}
-
-type Report<'a> = &'a dyn Fn(f32) -> Result<(), String>;
-
-fn load(path: &Path, device: &wgpu::Device, queue: &wgpu::Queue, report: Report) -> Result<LoadedImage, String> {
-    let planes = read_tiff(path, &|f| report(f * 0.6))?;
-    let max_dim = device.limits().max_texture_dimension_2d;
-    let [w, h] = planes.size;
-    if w.max(h) > max_dim {
-        return Err(format!("{w}x{h} is larger than this GPU's {max_dim} px texture limit"));
-    }
-    let channels = planes.data.len() as u32;
-    let levels = w.max(h).ilog2() + 1;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("image"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: channels },
-        mip_level_count: levels,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R32Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-
-    let stats: Vec<Stats> = std::thread::scope(|s| {
-        let jobs: Vec<_> = planes.data.iter().map(|p| s.spawn(|| stats(p))).collect();
-        jobs.into_iter().map(|j| j.join().unwrap()).collect()
-    });
-    let top = stats.iter().fold(1.0f32, |a, s| a.max(s.max));
-    let mut histogram = vec![0u32; 256];
-    for v in planes.data.iter().flatten().filter(|v| v.is_finite()) {
-        histogram[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
-    }
-    report(0.7)?;
-
-    for (ch, plane) in planes.data.into_iter().enumerate() {
-        let base = 0.7 + 0.3 * ch as f32 / channels as f32;
-        let (mut plane, mut pw, mut ph) = (plane, w, h);
-        for level in 0..levels {
-            upload(queue, device, &texture, ch as u32, level, &plane, pw, ph, &|f| {
-                if level == 0 { report(base + 0.25 * f / channels as f32) } else { Ok(()) }
-            })?;
-            if level + 1 < levels {
-                (plane, pw, ph) = halve(&plane, pw, ph);
-            }
-        }
-    }
-
-    Ok(LoadedImage {
-        name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        size: planes.size,
-        channels,
-        depth: planes.depth,
-        levels,
-        stats,
-        histogram,
-        texture: texture.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        }),
-        folder: list_folder(path),
-    })
-}
-
-#[expect(clippy::too_many_arguments)]
-fn upload(
+/// Copies one channel into mip level 0 of a texture.
+pub fn upload(
     queue: &wgpu::Queue,
     device: &wgpu::Device,
     texture: &wgpu::Texture,
     layer: u32,
-    level: u32,
     plane: &[f32],
-    w: u32,
-    h: u32,
     report: Report,
 ) -> Result<(), String> {
+    let (w, h) = (texture.width(), texture.height());
     // Small strips with a submit each, so staging memory is recycled and no frame waits for long.
     let rows = ((8 << 20) / (w * 4)).clamp(1, h);
     for y in (0..h).step_by(rows as usize) {
@@ -144,7 +40,7 @@ fn upload(
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
-                mip_level: level,
+                mip_level: 0,
                 origin: wgpu::Origin3d { x: 0, y, z: layer },
                 aspect: wgpu::TextureAspect::All,
             },
@@ -152,33 +48,15 @@ fn upload(
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
             wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
         );
-        if level == 0 {
-            queue.submit([]);
-            let _ = device.poll(wgpu::PollType::Poll);
-        }
+        queue.submit([]);
+        let _ = device.poll(wgpu::PollType::Poll);
         report((y + n) as f32 / h as f32)?;
     }
     Ok(())
 }
 
-/// 2x2 box average. Odd edges drop their last row or column, like GPU mip sizes do.
-fn halve(src: &[f32], w: u32, h: u32) -> (Vec<f32>, u32, u32) {
-    let (w, h) = (w as usize, h as usize);
-    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = Vec::with_capacity(nw * nh);
-    for y in 0..nh {
-        let a = &src[(y * 2) * w..][..w];
-        let b = &src[(y * 2 + 1).min(h - 1) * w..][..w];
-        for x in 0..nw {
-            let (x0, x1) = (x * 2, (x * 2 + 1).min(w - 1));
-            out.push((a[x0] + a[x1] + b[x0] + b[x1]) * 0.25);
-        }
-    }
-    (out, nw as u32, nh as u32)
-}
-
-/// Exact median and deviation of up to about a million evenly spaced pixels; exact maximum.
-fn stats(plane: &[f32]) -> Stats {
+/// Median and deviation of up to about a million evenly spaced pixels, and the maximum of all of them.
+pub fn stats(plane: &[f32]) -> Stats {
     // An odd stride avoids sampling the same columns in every row.
     let step = (plane.len() / 1_000_000).max(1) | 1;
     let mut v: Vec<f32> = plane.iter().copied().step_by(step).filter(|v| v.is_finite()).collect();
@@ -255,11 +133,21 @@ fn to_f32(r: DecodingResult) -> Result<(Vec<f32>, &'static str), String> {
     })
 }
 
+fn has_extension(p: &Path, list: &[&str]) -> bool {
+    p.extension().is_some_and(|e| list.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+pub const TIFF: &[&str] = &["tif", "tiff"];
+pub const FITS: &[&str] = &["fits", "fit", "fts"];
+
 pub fn is_image(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+    has_extension(p, TIFF) || has_extension(p, FITS)
 }
 
-fn list_folder(path: &Path) -> Vec<PathBuf> {
+pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
+    if has_extension(path, FITS) { read_fits(path, report) } else { read_tiff(path, report) }
+}
+
+pub fn list_folder(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![] };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -267,6 +155,226 @@ fn list_folder(path: &Path) -> Vec<PathBuf> {
         .unwrap_or_default();
     v.sort();
     v
+}
+
+const BLOCK: usize = 2880; // FITS files are made of blocks this long
+
+/// One FITS header: its keywords and values, as text.
+fn fits_header(f: &mut impl Read) -> Result<Vec<(String, String)>, String> {
+    let mut cards = vec![];
+    loop {
+        let mut block = [0u8; BLOCK];
+        f.read_exact(&mut block).map_err(|_| "the FITS header is cut short or has no image")?;
+        for card in block.as_chunks::<80>().0 {
+            let card = String::from_utf8_lossy(card);
+            let key = card.get(..8).unwrap_or("").trim().to_owned();
+            if key == "END" {
+                return Ok(cards);
+            }
+            if let Some(v) = card.get(8..).and_then(|c| c.strip_prefix("= ")) {
+                let v = v.trim();
+                let v = match v.strip_prefix('\'') {
+                    Some(text) => text.split('\'').next().unwrap_or(""),
+                    None => v.split('/').next().unwrap_or(""),
+                };
+                cards.push((key, v.trim().to_owned()));
+            }
+        }
+        if cards.len() > 100_000 {
+            return Err("the FITS header never ends".into());
+        }
+    }
+}
+
+/// Reads the first image. Integers map to 0..1 like TIFF; floats pass through untouched.
+pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let mut f = BufReader::with_capacity(1 << 20, std::fs::File::open(path).map_err(|e| err(&e))?);
+    for hdu in 0.. {
+        let cards = fits_header(&mut f).map_err(|e| err(&e))?;
+        let text = |k: &str| cards.iter().find(|c| c.0 == k).map(|c| c.1.as_str());
+        // Old writers use D for the exponent.
+        let num = |k: &str, or: f64| text(k).map_or(Some(or), |v| v.replace('D', "E").parse::<f64>().ok());
+        if hdu == 0 && text("SIMPLE") != Some("T") {
+            return Err(err(&"not a FITS file"));
+        }
+        let bitpix = num("BITPIX", 0.0).unwrap_or(0.0) as i32;
+        let axes: Vec<u64> = (1..=num("NAXIS", 0.0).unwrap_or(0.0) as u32)
+            .map(|i| num(&format!("NAXIS{i}"), 0.0).unwrap_or(0.0) as u64)
+            .collect();
+        let bytes = bitpix.unsigned_abs() as u64 / 8;
+        let table = text("XTENSION").is_some_and(|x| x != "IMAGE");
+        if table && text("ZIMAGE") == Some("T") {
+            return Err(err(&"compressed FITS is not supported yet"));
+        }
+        if axes.len() < 2 || table {
+            let count = if axes.is_empty() { 0 } else { axes.iter().product::<u64>() };
+            let size = (count + num("PCOUNT", 0.0).unwrap_or(0.0) as u64) * bytes;
+            f.seek_relative(size.next_multiple_of(BLOCK as u64) as i64).map_err(|e| err(&e))?;
+            continue;
+        }
+        if !matches!(bitpix, 8 | 16 | 32 | -32 | -64) {
+            return Err(err(&format!("unsupported FITS sample type (BITPIX {bitpix})")));
+        }
+        let (w, h) = (axes[0] as usize, axes[1] as usize);
+        if w == 0 || h == 0 || axes[0].max(axes[1]) > 1 << 20 {
+            return Err(err(&"the image size is not usable"));
+        }
+        let channels = if axes.get(2).is_some_and(|n| *n >= 3) { 3 } else { 1 };
+        // Do not trust the header's size before allocating.
+        let at = f.stream_position().map_err(|e| err(&e))?;
+        let need = (w * h * channels) as u64 * bytes;
+        if f.get_ref().metadata().map_err(|e| err(&e))?.len() < at + need {
+            return Err(err(&"the file is shorter than its header says"));
+        }
+        let (Some(zero), Some(scale)) = (num("BZERO", 0.0), num("BSCALE", 1.0)) else {
+            return Err(err(&"BZERO or BSCALE is not a number"));
+        };
+        let range = match bitpix {
+            8 => 255.0,
+            16 => 65535.0,
+            32 => u32::MAX as f64,
+            _ => 1.0,
+        };
+        let plain = zero == 0.0 && scale == 1.0;
+        let value = |b: &[u8]| -> f32 {
+            let raw = match bitpix {
+                8 => b[0] as f64,
+                16 => i16::from_be_bytes([b[0], b[1]]) as f64,
+                32 => i32::from_be_bytes(b.try_into().unwrap()) as f64,
+                -32 if plain => return f32::from_be_bytes(b.try_into().unwrap()),
+                -32 => f32::from_be_bytes(b.try_into().unwrap()) as f64,
+                _ => f64::from_be_bytes(b.try_into().unwrap()),
+            };
+            ((zero + scale * raw) / range) as f32
+        };
+        // FITS counts rows from the bottom unless the file says otherwise.
+        let top_down = text("ROWORDER").is_some_and(|v| v.eq_ignore_ascii_case("TOP-DOWN"));
+        let mut data = vec![vec![0f32; w * h]; channels];
+        let mut row = vec![0u8; w * bytes as usize];
+        for (c, plane) in data.iter_mut().enumerate() {
+            for y in 0..h {
+                f.read_exact(&mut row).map_err(|e| err(&e))?;
+                let y_out = if top_down { y } else { h - 1 - y };
+                for (o, b) in plane[y_out * w..][..w].iter_mut().zip(row.chunks_exact(bytes as usize)) {
+                    *o = value(b);
+                }
+                if y % 64 == 0 {
+                    report((c * h + y) as f32 / (channels * h) as f32)?;
+                }
+            }
+        }
+        let depth = match bitpix {
+            8 => "8",
+            16 => "16",
+            32 => "32",
+            -32 => "32F",
+            _ => "64F",
+        };
+        return Ok(Planes { size: [w as u32, h as u32], data, depth });
+    }
+    unreachable!()
+}
+
+/// Writes TIFF or FITS, by extension. `depth` is "32F", "16" or "8". Integers clamp and round;
+/// floats are written as they are. The file appears under its name only once it is complete.
+pub fn write(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
+    if !is_image(path) {
+        return Err(format!("{}: use a .tif or .fits file name", path.display()));
+    }
+    let part = path.with_added_extension(format!("{}.part", std::process::id()));
+    let result = if has_extension(path, FITS) {
+        write_fits(&part, img, depth, report)
+    } else {
+        write_tiff(&part, img, depth, report)
+    };
+    let result = result.and_then(|_| std::fs::rename(&part, path).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result.map_err(|e| if e == "cancelled" { e } else { format!("{}: {e}", path.display()) })
+}
+
+fn quantize(v: f32, max: f32) -> f32 {
+    (v.clamp(0.0, 1.0) * max).round() // NaN becomes 0 in the integer cast
+}
+
+fn write_tiff(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
+    use tiff::encoder::{TiffEncoder, colortype as ct};
+    let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
+    let mut enc = TiffEncoder::new(&mut file).map_err(|e| e.to_string())?;
+    let [w, h] = img.size;
+    let mono = img.data.len() == 1;
+    macro_rules! save {
+        ($color:ty, $convert:expr) => {{
+            let convert = $convert;
+            let mut out = enc.new_image::<$color>(w, h).map_err(|e| e.to_string())?;
+            let mut done = 0;
+            loop {
+                let n = out.next_strip_sample_count() as usize;
+                if n == 0 {
+                    break;
+                }
+                let c = img.data.len();
+                let strip: Vec<_> = (done..done + n).map(|i| convert(img.data[i % c][i / c])).collect();
+                out.write_strip(&strip).map_err(|e| e.to_string())?;
+                done += n;
+                report(done as f32 / (c * img.data[0].len()) as f32)?;
+            }
+            out.finish().map_err(|e| e.to_string())
+        }};
+    }
+    let saved: Result<(), String> = match (depth, mono) {
+        ("32F", true) => save!(ct::Gray32Float, |v: f32| v),
+        ("32F", false) => save!(ct::RGB32Float, |v: f32| v),
+        ("16", true) => save!(ct::Gray16, |v| quantize(v, 65535.0) as u16),
+        ("16", false) => save!(ct::RGB16, |v| quantize(v, 65535.0) as u16),
+        (_, true) => save!(ct::Gray8, |v| quantize(v, 255.0) as u8),
+        (_, false) => save!(ct::RGB8, |v| quantize(v, 255.0) as u8),
+    };
+    saved?;
+    file.flush().map_err(|e| e.to_string()) // a full disk shows up here
+}
+
+fn write_fits(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
+    let mut f = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
+    let [w, h] = img.size.map(|v| v as usize);
+    let n = img.data.len();
+    let mut cards: Vec<(&str, String)> = vec![("SIMPLE", "T".into())];
+    cards.push(("BITPIX", (if depth == "32F" { "-32" } else { depth }).into()));
+    cards.push(("NAXIS", (if n == 1 { "2" } else { "3" }).into()));
+    cards.extend([("NAXIS1", w.to_string()), ("NAXIS2", h.to_string())]);
+    if n > 1 {
+        cards.push(("NAXIS3", n.to_string()));
+    }
+    if depth == "16" {
+        cards.extend([("BZERO", "32768".into()), ("BSCALE", "1".into())]); // unsigned 16-bit
+    }
+    let mut header: String = cards.iter().map(|(k, v)| format!("{:<80}", format!("{k:<8}= {v:>20}"))).collect();
+    header += &format!("{:<80}{:<80}", "ROWORDER= 'BOTTOM-UP'", "END");
+    let size = header.len().next_multiple_of(BLOCK);
+    let mut write = |b: &[u8]| f.write_all(b).map_err(|e| e.to_string());
+    write(format!("{header:<size$}").as_bytes())?;
+    let mut total = 0;
+    for (c, plane) in img.data.iter().enumerate() {
+        for (y, row) in plane.chunks_exact(w).rev().enumerate() {
+            let bytes: Vec<u8> = match depth {
+                "32F" => row.iter().flat_map(|v| v.to_be_bytes()).collect(),
+                "16" => row
+                    .iter()
+                    .flat_map(|v| ((quantize(*v, 65535.0) as u16) ^ 0x8000).to_be_bytes()) // minus BZERO
+                    .collect(),
+                _ => row.iter().map(|v| quantize(*v, 255.0) as u8).collect(),
+            };
+            write(&bytes)?;
+            total += bytes.len();
+            if y % 64 == 0 {
+                report((c * h + y) as f32 / (n * h) as f32)?;
+            }
+        }
+    }
+    write(&vec![0; total.next_multiple_of(BLOCK) - total])?;
+    f.flush().map_err(|e| e.to_string())
 }
 
 /// Writes a synthetic linear deep-sky frame: faint nebula, stars, sky background and noise.
@@ -367,10 +475,72 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// Every format and depth, mono and color, with an odd size and out-of-range values.
     #[test]
-    fn halving_averages_and_keeps_odd_sizes_valid() {
-        assert_eq!(halve(&[0.0, 2.0, 4.0, 6.0], 2, 2), (vec![3.0], 1, 1));
-        assert_eq!(halve(&[1.0, 3.0, 9.0], 3, 1), (vec![2.0], 1, 1));
+    fn files_round_trip() {
+        let ok: Report = &|_| Ok(());
+        for (ext, channels) in [("tif", 1), ("tif", 3), ("fits", 1), ("fits", 3)] {
+            let data = (0..channels)
+                .map(|c| (0..33 * 7).map(|i| (i * 31 % 231) as f32 / 200.0 - 0.05 * (c + 1) as f32).collect())
+                .collect();
+            let img = Planes { size: [33, 7], data, depth: "32F" };
+            for (depth, max) in [("32F", 0.0), ("16", 65535.0), ("8", 255.0)] {
+                let path = temp(&format!("trip{channels}{depth}")).with_extension(ext);
+                write(&path, &img, depth, ok).unwrap();
+                let got = read(&path, ok).unwrap();
+                assert!(std::fs::metadata(&path).unwrap().len().is_multiple_of(2880) || ext == "tif");
+                std::fs::remove_file(&path).unwrap();
+                assert_eq!((got.size, got.data.len(), got.depth), (img.size, channels, depth), "{ext}");
+                for (a, b) in img.data.iter().flatten().zip(got.data.iter().flatten()) {
+                    let want = if max == 0.0 { *a } else { (a.clamp(0.0, 1.0) * max).round() / max };
+                    assert!((want - b).abs() <= if max == 0.0 { 0.0 } else { 1e-7 }, "{ext} {depth}: {want} {b}");
+                }
+            }
+        }
+    }
+
+    fn fits(cards: &[&str], data: &[u8]) -> Vec<u8> {
+        let mut h: String = cards.iter().chain(&["END"]).map(|c| format!("{c:<80}")).collect();
+        h = format!("{h:<width$}", width = h.len().next_multiple_of(BLOCK));
+        let mut v = h.into_bytes();
+        v.extend(data);
+        v.resize(v.len().next_multiple_of(BLOCK), 0);
+        v
+    }
+
+    #[test]
+    fn fits_rows_start_at_the_bottom_unless_marked() {
+        let data: Vec<u8> = [1f32, 2.0, 3.0, 4.0].iter().flat_map(|v| v.to_be_bytes()).collect();
+        let base = ["SIMPLE  = T / ok", "BITPIX  = -32", "NAXIS   = 2", "NAXIS1  = 2", "NAXIS2  = 2"];
+        let path = temp("rows").with_extension("fits");
+        for (order, want) in [(None, [3.0, 4.0, 1.0, 2.0]), (Some("ROWORDER= 'TOP-DOWN'"), [1.0, 2.0, 3.0, 4.0])] {
+            let cards: Vec<&str> = base.iter().copied().chain(order).collect();
+            std::fs::write(&path, fits(&cards, &data)).unwrap();
+            assert_eq!(read(&path, &|_| Ok(())).unwrap().data[0], want);
+        }
+        // An image in the first extension, behind an empty primary header.
+        let mut file = fits(&["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 0"], &[]);
+        let ext: Vec<&str> = ["XTENSION= 'IMAGE   '"].into_iter().chain(base[1..].iter().copied()).collect();
+        file.extend(fits(&ext, &data));
+        std::fs::write(&path, file).unwrap();
+        assert_eq!(read(&path, &|_| Ok(())).unwrap().data[0], [3.0, 4.0, 1.0, 2.0]);
+        // Broken files give an error and never a panic or a huge allocation.
+        let big = ["SIMPLE  = T", "BITPIX  = -32", "NAXIS   = 2", "NAXIS1  = 900000", "NAXIS2  = 900000"];
+        for bad in [fits(&big, &data), b"hello".to_vec(), vec![b' '; BLOCK * 2]] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(read(&path, &|_| Ok(())).is_err());
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_write_leaves_the_old_file_alone() {
+        let path = temp("keep");
+        std::fs::write(&path, "old").unwrap();
+        let img = Planes { size: [8, 8], data: vec![vec![0.5; 64]], depth: "32F" };
+        assert_eq!(write(&path, &img, "16", &|_| Err("cancelled".into())), Err("cancelled".into()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

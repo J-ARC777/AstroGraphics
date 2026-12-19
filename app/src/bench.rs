@@ -9,7 +9,7 @@ const DRAG_MOVES: usize = 600;
 const MOTION: Duration = Duration::from_secs(8);
 
 // Markers sent through the inbox between phases.
-const DRAG_NEXT: f32 = -1.0;
+const NEXT: f32 = -1.0;
 const END: f32 = -2.0;
 
 enum Phase {
@@ -23,8 +23,8 @@ pub struct Bench {
     phase: Phase,
     /// Slider move posted by the driver thread: position from 0 to 1, and when it was made.
     inbox: Arc<Mutex<Option<(f32, Instant)>>>,
-    /// Number of latency samples taken before the fast drag began.
-    single: usize,
+    /// Number of latency samples taken when each slider phase ended.
+    ends: Vec<usize>,
     frames: Vec<f32>,
     cpu: Vec<f32>,
 }
@@ -32,14 +32,16 @@ pub struct Bench {
 /// What the app must apply this frame.
 #[derive(Default)]
 pub struct Step {
+    /// Move of the view stretch, or of a node parameter that has to cook.
     pub slider: Option<(f32, Instant)>,
+    pub param: Option<(f32, Instant)>,
     pub motion: Option<f32>, // seconds since the motion phase began
     pub report: Option<String>,
 }
 
 impl Bench {
     pub fn new() -> Self {
-        Self { phase: Phase::Wait(0), inbox: Arc::default(), single: 0, frames: vec![], cpu: vec![] }
+        Self { phase: Phase::Wait(0), inbox: Arc::default(), ends: vec![], frames: vec![], cpu: vec![] }
     }
 
     pub fn step(
@@ -64,12 +66,14 @@ impl Bench {
                 }
             }
             Phase::Slider => match self.inbox.lock().unwrap().take() {
-                Some((v, _)) if v == DRAG_NEXT => self.single = latency.count(),
+                Some((v, _)) if v == NEXT => self.ends.push(latency.count()),
                 Some((v, _)) if v == END => {
+                    self.ends.push(latency.count());
                     self.phase = Phase::Motion(Instant::now());
                     ctx.request_repaint();
                 }
-                other => step.slider = other,
+                other if self.ends.len() < 2 => step.slider = other,
+                other => step.param = other,
             },
             Phase::Motion(start) => {
                 ctx.request_repaint();
@@ -93,15 +97,17 @@ impl Bench {
         let row = |name: &str, v: &[f32]| {
             let [p50, p95, p99, max] = [0.5, 0.95, 0.99, 1.0].map(|p| percentile(v, p));
             let n = v.len();
-            format!("{name:<32} p50 {p50:6.2}  p95 {p95:6.2}  p99 {p99:6.2}  max {max:6.2} ms  (n {n})\n")
+            format!("{name:<35} p50 {p50:6.2}  p95 {p95:6.2}  p99 {p99:6.2}  max {max:6.2} ms  (n {n})\n")
         };
         let late = self.frames.iter().filter(|f| **f > 25.0).count();
         let n = self.frames.len();
         let fps = 1e3 * n as f32 / self.frames.iter().sum::<f32>();
         let samples = latency.samples();
-        let (single, drag) = samples.split_at(self.single.min(samples.len()));
-        row("single slider move -> GPU done", single)
-            + &row("125 Hz drag, oldest move -> done", drag)
+        let phase = |i: usize| &samples[if i == 0 { 0 } else { self.ends[i - 1] }..self.ends[i]];
+        row("view stretch, single move -> done", phase(0))
+            + &row("view stretch, 125 Hz drag -> done", phase(1))
+            + &row("exposure node, single move -> done", phase(2))
+            + &row("exposure node, 125 Hz drag -> done", phase(3))
             + &row("frame interval, all in motion", &self.frames)
             + &row("CPU per frame, all in motion", &self.cpu)
             + &format!("{fps:.1} fps mean, {late} of {n} frames over 25 ms\n")
@@ -124,15 +130,21 @@ fn drive_slider(inbox: &Mutex<Option<(f32, Instant)>>, ctx: &egui::Context) {
         post(m, Some(Instant::now()));
     };
     let wave = |i: usize| 0.5 + 0.5 * (i as f32 * 0.1).sin();
-    for i in 0..SINGLE_MOVES {
-        std::thread::sleep(Duration::from_micros(20_000 + (i as u64 * 7919) % 30_000));
-        post(wave(i), None);
-    }
-    marker(DRAG_NEXT);
-    std::thread::sleep(Duration::from_millis(100));
-    for i in 0..DRAG_MOVES {
-        std::thread::sleep(Duration::from_millis(8));
-        post(wave(i), None);
+    for last in [false, true] {
+        for i in 0..SINGLE_MOVES {
+            std::thread::sleep(Duration::from_micros(20_000 + (i as u64 * 7919) % 30_000));
+            post(wave(i), None);
+        }
+        marker(NEXT);
+        std::thread::sleep(Duration::from_millis(100));
+        for i in 0..DRAG_MOVES {
+            std::thread::sleep(Duration::from_millis(8));
+            post(wave(i), None);
+        }
+        if !last {
+            marker(NEXT);
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
     marker(END);
 }

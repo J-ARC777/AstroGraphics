@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! M0 spike: panel layout, GPU viewer with a view stretch, a 50-node canvas and latency measurement.
+//! Node-based image editor: graph, GPU engine and the window around them.
 mod app;
 mod bench;
 mod canvas;
+mod doc;
+mod engine;
 mod graph;
 mod image_io;
 mod menus;
 mod metrics;
+mod play;
+mod props;
 mod theme;
 mod viewer;
 mod win;
@@ -24,6 +28,7 @@ pub struct Args {
     pub vsync: bool,
     pub report: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
+    pub play: Option<PathBuf>,
     pub size: Option<[f32; 2]>,
     pub graph_zoom: Option<f32>,
 }
@@ -37,6 +42,7 @@ fn main() -> eframe::Result {
             "--vsync" => args.vsync = true,
             "--report" => args.report = it.next().map(Into::into),
             "--screenshot" => args.screenshot = it.next().map(Into::into),
+            "--play" => args.play = it.next().map(Into::into),
             "--graph-zoom" => args.graph_zoom = it.next().and_then(|s| s.parse().ok()),
             "--size" => {
                 args.size = it.next().and_then(|s| {
@@ -52,7 +58,7 @@ fn main() -> eframe::Result {
             _ => args.file = Some(a.into()),
         }
     }
-    if args.bench || args.screenshot.is_some() {
+    if args.bench || args.screenshot.is_some() || args.play.is_some() {
         args.size.get_or_insert([2560.0, 1440.0]);
     }
 

@@ -1,0 +1,186 @@
+//! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
+use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+
+use crate::doc::{Doc, Edit, Kind, MAX_POINTS, MAX_ROWS, NodeId, ParamKind, Value};
+use crate::engine::{curve_at, slopes};
+use crate::theme::{self, *};
+
+/// Things a control asks for that are not graph commands.
+pub enum Ask {
+    Open(NodeId),
+    Save(NodeId),
+    Export(NodeId),
+}
+
+pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Option<Ask> {
+    let n = &doc.nodes[&id];
+    let mut ask = None;
+    if n.kind.has_strip() {
+        Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let mut mix = n.mix * 100.0;
+            if slider(ui, "MIX", &mut mix, 0.0..=100.0, 0) {
+                edits.push(Edit::Mix { id, value: mix / 100.0 });
+            }
+            mask(ui, doc, n.inputs[1]);
+        });
+    }
+    for (i, value) in n.params.iter().enumerate() {
+        let p = n.param(i);
+        if n.kind == Kind::Blend && i % 2 == 0 {
+            let row = i / 2;
+            ui.separator();
+            ui.horizontal(|ui| {
+                let from = n.inputs[row * 2 + 1].and_then(|f| doc.nodes.get(&f));
+                ui.label(small(format!("ROW {}", row + 1)));
+                ui.label(quiet(from.map_or("not connected", |f| &f.name)));
+                if ui.add_enabled(n.rows() > 1, egui::Button::new("REMOVE")).clicked() {
+                    edits.push(Edit::RemoveRow { id, row });
+                }
+            });
+            mask(ui, doc, n.inputs[row * 2 + 2]);
+        }
+        let mut set = |value| edits.push(Edit::Set { id, param: i, value });
+        match (&p.kind, value) {
+            (ParamKind::Float { min, max, decimals, .. }, Value::Float(v)) => {
+                let mut v = *v;
+                if slider(ui, p.name, &mut v, *min..=*max, *decimals) {
+                    set(Value::Float(v));
+                }
+            }
+            (ParamKind::Choice(options), Value::Choice(v)) => {
+                ui.horizontal(|ui| {
+                    ui.label(quiet(format!("{:<9}", p.name)));
+                    let mut pick = *v;
+                    egui::ComboBox::from_id_salt((id, i)).width(150.0).selected_text(options[*v]).show_ui(ui, |ui| {
+                        for (k, o) in options.iter().enumerate() {
+                            ui.selectable_value(&mut pick, k, *o);
+                        }
+                    });
+                    if pick != *v {
+                        set(Value::Choice(pick));
+                    }
+                });
+            }
+            (ParamKind::Open | ParamKind::Save, Value::Path(path)) => {
+                let save = matches!(p.kind, ParamKind::Save);
+                let text =
+                    if path.as_os_str().is_empty() { "no file chosen".into() } else { path.display().to_string() };
+                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                if ui.button(if save { "CHOOSE FILE…" } else { "OPEN FILE…" }).clicked() {
+                    ask = Some(if save { Ask::Save(id) } else { Ask::Open(id) });
+                }
+            }
+            (ParamKind::Curve, Value::Curve(points)) => {
+                if let Some(points) = curve(ui, points) {
+                    set(Value::Curve(points));
+                }
+            }
+            _ => {}
+        }
+    }
+    if n.kind == Kind::Blend && ui.add_enabled(n.rows() < MAX_ROWS, egui::Button::new("ADD ROW")).clicked() {
+        edits.push(Edit::AddRow(id));
+    }
+    if n.kind == Kind::Write && ui.button("EXPORT").clicked() {
+        ask = Some(Ask::Export(id));
+    }
+    ask
+}
+
+fn mask(ui: &mut Ui, doc: &Doc, input: Option<NodeId>) {
+    ui.horizontal(|ui| {
+        ui.label("MASK");
+        match input.and_then(|i| doc.nodes.get(&i)) {
+            Some(n) => legend(ui, Glyph::HalfCircle, theme::MASK, &n.name),
+            None => _ = ui.label(quiet("none")),
+        }
+    });
+}
+
+fn slider(ui: &mut Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(quiet(format!("{name:<9}")));
+        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(60.0);
+        let speed = (range.end() - range.start()) / 2000.0;
+        let a = ui.add(Slider::new(v, range.clone()).show_value(false));
+        let number = DragValue::new(v).range(range).speed(speed).fixed_decimals(decimals).update_while_editing(false);
+        let b = ui.add(number);
+        a.changed() || b.changed()
+    })
+    .inner
+}
+
+/// Curve editor. Click or drag to add and move points; right-click removes one.
+fn curve(ui: &mut Ui, points: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, w * 0.7), Sense::click_and_drag());
+    let p = ui.painter().with_clip_rect(r);
+    p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    for f in [0.25, 0.5, 0.75] {
+        p.vline(r.left() + r.width() * f, r.y_range(), Stroke::new(1.0, CHIP));
+        p.hline(r.x_range(), r.top() + r.height() * f, Stroke::new(1.0, CHIP));
+    }
+    let at = |[x, y]: [f32; 2]| pos2(r.left() + r.width() * x, r.bottom() - r.height() * y);
+    let value =
+        |q: egui::Pos2| [(q.x - r.left()) / r.width(), (r.bottom() - q.y) / r.height()].map(|v| v.clamp(0.0, 1.0));
+    let m = slopes(points);
+    let line = (0..=120).map(|i| i as f32 / 120.0).map(|x| at([x, curve_at(points, &m, x)])).collect();
+    p.line(line, Stroke::new(1.5, TEXT));
+    for q in points {
+        p.rect_filled(Rect::from_center_size(at(*q), Vec2::splat(7.0)), 0.0, TEXT);
+    }
+
+    let grabbed = resp.id.with("point");
+    let near = |q: egui::Pos2| {
+        let d = |i: usize| at(points[i]).distance(q);
+        (0..points.len()).min_by(|a, b| d(*a).total_cmp(&d(*b))).filter(|i| d(*i) < 12.0)
+    };
+    let mut new = points.to_vec();
+    let pointer = resp.interact_pointer_pos();
+    if resp.secondary_clicked() {
+        let i = pointer.and_then(near).filter(|_| points.len() > 2)?;
+        new.remove(i);
+        return Some(new);
+    }
+    let press = ui.input(|i| i.pointer.press_origin());
+    let started = resp.drag_started_by(egui::PointerButton::Primary);
+    if started || resp.clicked() {
+        let q = if started { press? } else { pointer? };
+        let i = near(q).or_else(|| {
+            let v = value(q);
+            let i = new.partition_point(|p| p[0] < v[0]);
+            let room = |p: Option<&[f32; 2]>| p.is_none_or(|p| (p[0] - v[0]).abs() > MIN_GAP);
+            let free = new.len() < MAX_POINTS && room(new.get(i)) && room(i.checked_sub(1).and_then(|j| new.get(j)));
+            free.then(|| new.insert(i, v)).map(|_| i)
+        });
+        ui.data_mut(|d| d.insert_temp(grabbed, i));
+    }
+    if resp.dragged_by(egui::PointerButton::Primary)
+        && let Some(i) = ui.data(|d| d.get_temp::<Option<usize>>(grabbed)).flatten().filter(|i| *i < new.len())
+    {
+        let [x, y] = value(pointer?);
+        let lo = if i > 0 { new[i - 1][0] + MIN_GAP } else { 0.0 };
+        let hi = new.get(i + 1).map_or(1.0, |n| n[0] - MIN_GAP);
+        new[i] = [x.clamp(lo.min(hi), hi), y];
+    }
+    (new != points).then_some(new)
+}
+const MIN_GAP: f32 = 0.005;
+
+pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
+    let Some(bins) = bins else {
+        ui.label(quiet("No image"));
+        return;
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
+    // Logarithmic height: linear astro data has nearly every pixel in the first few bins.
+    let log = |v: u32| (v as f32 + 1.0).ln();
+    let top = log(*bins.iter().max().unwrap_or(&1)).max(1.0);
+    let w = r.width() / bins.len() as f32;
+    for (i, &v) in bins.iter().enumerate() {
+        let [x, next] = [i, i + 1].map(|k| (r.left() + k as f32 * w).round()); // whole pixels, so bars touch
+        let bar = Rect::from_min_max(pos2(x, r.bottom() - r.height() * log(v) / top), pos2(next, r.bottom()));
+        ui.painter().rect_filled(bar, 0.0, BORDER_STRONG);
+    }
+}

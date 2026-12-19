@@ -4,9 +4,10 @@ use std::time::Instant;
 
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu;
-use egui::{Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Sense, Ui, Vec2, vec2};
 
-use crate::image_io::{LoadedImage, Stats};
+use crate::engine::Img;
+use crate::image_io::Stats;
 use crate::metrics::Latency;
 use crate::theme::*;
 
@@ -22,6 +23,8 @@ pub struct Stretch {
     pub linked: bool,
     pub lo: f32,
     pub hi: f32,
+    /// Statistics the stretch was set from. They stay put while parameters change, so an edit shows.
+    pub stats: Vec<Stats>,
 }
 
 const TARGET: f32 = 0.25; // where autostretch puts the background median
@@ -48,6 +51,7 @@ fn average(stats: &[Stats]) -> Stats {
 impl Stretch {
     /// Sets LO and HI to the mode's starting values for this image.
     pub fn reset(&mut self, stats: &[Stats]) {
+        self.stats = stats.to_vec();
         let all = average(stats);
         self.hi = all.max.max(1.0);
         self.lo = match self.mode {
@@ -57,7 +61,8 @@ impl Stretch {
     }
 
     /// Per-channel [lo, hi, midtones] for the shader.
-    fn params(&self, stats: &[Stats]) -> [[f32; 4]; 3] {
+    fn params(&self) -> [[f32; 4]; 3] {
+        let stats = if self.stats.is_empty() { &[Stats::default()][..] } else { &self.stats };
         let all = average(stats);
         let mut out = [[0.0; 4], [1.0; 4], [0.5; 4]];
         for ch in 0..4 {
@@ -93,22 +98,23 @@ impl View {
 pub fn ui(
     ui: &mut Ui,
     view: &mut View,
-    image: Option<&LoadedImage>,
+    image: Result<&Img, &str>,
     stretch: &Stretch,
-    aoi: bool,
     input_at: Option<Instant>,
     latency: &Arc<Latency>,
 ) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let p = ui.painter().with_clip_rect(rect);
-    let Some(img) = image else {
-        p.rect_filled(rect, 0.0, SURROUND);
-        let hint = "Drop a TIFF here, or press Ctrl+O";
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, regular(14.0), QUIET);
-        return;
+    let img = match image {
+        Ok(img) => img,
+        Err(hint) => {
+            p.rect_filled(rect, 0.0, SURROUND);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, regular(14.0), QUIET);
+            return;
+        }
     };
     let ppp = ui.pixels_per_point();
-    let size = vec2(img.size[0] as f32, img.size[1] as f32);
+    let size = vec2(img.full[0] as f32, img.full[1] as f32);
     let area = rect.size() * ppp;
     if view.fit {
         view.zoom = (area.x / size.x).min(area.y / size.y) * 0.96;
@@ -128,8 +134,9 @@ pub fn ui(
     }
     // Whole-pixel origin, so 1:1 shows exact data pixels.
     let origin = (rect.center().to_vec2() * ppp + view.center - size * view.zoom * 0.5).round();
-    let level = if view.zoom >= 1.0 { 0 } else { ((1.0 / view.zoom).log2().floor() as u32).min(img.levels - 1) };
-    let [lo, hi, mid] = stretch.params(&img.stats);
+    let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
+    let level = level.saturating_sub(img.reduced).min(img.levels - 1);
+    let [lo, hi, mid] = stretch.params();
     p.add(egui_wgpu::Callback::new_paint_callback(
         rect,
         Paint {
@@ -142,23 +149,12 @@ pub fn ui(
                 zoom: view.zoom,
                 level,
                 channels: img.channels,
-                pad: 0,
+                exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
             },
             input_at,
             latency: latency.clone(),
         },
     ));
-
-    if aoi {
-        // Fixed region in image space. Placeholder until nodes cook (M2).
-        let corner = |u: f32, v: f32| ((origin + size * view.zoom * vec2(u, v)) / ppp).to_pos2();
-        let r = Rect::from_min_max(corner(0.44, 0.22), corner(0.78, 0.60));
-        p.rect_stroke(r, 0.0, Stroke::new(1.0, FOCUS), StrokeKind::Inside);
-        let g = p.layout_no_wrap("AOI · curves1 / input".into(), semibold(13.0), BG);
-        let tab = Rect::from_min_size(r.min - vec2(0.0, 18.0), vec2(g.size().x + 12.0, 18.0));
-        p.rect_filled(tab, 0.0, FOCUS);
-        p.galley(tab.min + vec2(6.0, 0.0), g, BG);
-    }
 }
 
 #[repr(C)]
@@ -172,7 +168,7 @@ struct Uniforms {
     zoom: f32,
     level: u32,
     channels: u32,
-    pad: u32,
+    exact: u32,
 }
 
 /// GPU objects kept by egui's renderer between frames.
@@ -307,9 +303,9 @@ mod tests {
             Stats { median: 0.012, madn: 0.0009, max: 0.8 },
         ];
         for linked in [true, false] {
-            let mut s = Stretch { mode: Mode::Autostretch, linked, lo: 0.0, hi: 1.0 };
+            let mut s = Stretch { mode: Mode::Autostretch, linked, lo: 0.0, hi: 1.0, stats: vec![] };
             s.reset(&stats);
-            let [lo, hi, mid] = s.params(&stats);
+            let [lo, hi, mid] = s.params();
             for ch in 0..3 {
                 let median = if linked { 0.012 } else { stats[ch].median };
                 let shown = mtf(mid[ch], (median - lo[ch]) / (hi[ch] - lo[ch]));
@@ -321,9 +317,9 @@ mod tests {
     #[test]
     fn linear_is_the_identity() {
         let stats = [Stats { median: 0.1, madn: 0.01, max: 0.7 }];
-        let mut s = Stretch { mode: Mode::Linear, linked: true, lo: 0.3, hi: 0.4 };
+        let mut s = Stretch { mode: Mode::Linear, linked: true, lo: 0.3, hi: 0.4, stats: vec![] };
         s.reset(&stats);
-        let [lo, hi, mid] = s.params(&stats);
+        let [lo, hi, mid] = s.params();
         assert_eq!((lo[0], hi[0], mid[0]), (0.0, 1.0, 0.5));
         assert!((mtf(0.5, 0.37) - 0.37).abs() < 1e-6);
     }
