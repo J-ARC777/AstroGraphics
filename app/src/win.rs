@@ -1,4 +1,4 @@
-//! The two Win32 calls the status bar and console need.
+//! The few Win32 calls the app needs.
 #[repr(C)]
 #[derive(Default)]
 struct MemoryStatusEx {
@@ -13,6 +13,19 @@ struct MemoryStatusEx {
 unsafe extern "system" {
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     fn GetLocalTime(time: *mut [u16; 8]);
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetClientRect(window: isize, rect: *mut [i32; 4]) -> i32;
+}
+
+/// Size of a window's content in pixels. Zero while it is minimized. Works from any thread.
+pub fn client_size(window: isize) -> Option<[u32; 2]> {
+    let mut r = [0; 4];
+    // SAFETY: RECT is four consecutive i32 values, and a stale handle only makes the call fail.
+    let ok = unsafe { GetClientRect(window, &mut r) } != 0;
+    ok.then(|| [(r[2] - r[0]) as u32, (r[3] - r[1]) as u32])
 }
 
 /// System memory in GB: (used, total).

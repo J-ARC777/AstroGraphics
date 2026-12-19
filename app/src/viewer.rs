@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu;
-use egui::{Sense, Ui, Vec2, vec2};
+use egui::{Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::engine::Img;
 use crate::image_io::Stats;
@@ -95,18 +95,101 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Compare {
+    Off,
+    /// Reference left of a line, image right of it.
+    Wipe,
+    /// Both whole, side by side.
+    Halves,
+    /// The image inside a region, the reference around it.
+    Region,
+}
+
+/// How the viewer shows an image and its reference.
+pub struct Layout {
+    pub compare: Compare,
+    /// Position of the wipe line, from 0 to 1 across the viewer.
+    pub split: f32,
+    /// As fractions of the image, so it keeps its place when another image loads.
+    pub region: Rect,
+    /// Bring the region into view if it is out of sight.
+    pub find_region: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        let region = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(0.35));
+        Self { compare: Compare::Off, split: 0.5, region, find_region: false }
+    }
+}
+
+/// What a drag in the viewer holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Grab {
+    Split,
+    Region,
+    /// An edge or corner: -1, 0 or 1 in each direction.
+    Edge(i8, i8),
+}
+
+const REACH: f32 = 6.0;
+
+impl Layout {
+    /// `region` and `tab` are where the region and its label are on the screen.
+    fn grab(&self, compare: Compare, p: Pos2, split: f32, region: Rect, tab: Rect) -> Option<Grab> {
+        match compare {
+            Compare::Wipe => ((p.x - split).abs() < REACH).then_some(Grab::Split),
+            Compare::Region if tab.contains(p) => Some(Grab::Region),
+            Compare::Region if region.expand(REACH).contains(p) => {
+                let side = |v: f32, lo: f32, hi: f32| ((v - hi).abs() < REACH) as i8 - ((v - lo).abs() < REACH) as i8;
+                let edge = (side(p.x, region.left(), region.right()), side(p.y, region.top(), region.bottom()));
+                (edge != (0, 0)).then_some(Grab::Edge(edge.0, edge.1))
+            }
+            _ => None,
+        }
+    }
+
+    /// `delta` is a fraction of the image.
+    fn pull(&mut self, grab: Grab, delta: Vec2) {
+        const MIN: f32 = 0.02;
+        let r = &mut self.region;
+        match grab {
+            Grab::Split => {}
+            Grab::Region => {
+                let x = delta.x.clamp(-r.min.x, (1.0 - r.max.x).max(-r.min.x));
+                let y = delta.y.clamp(-r.min.y, (1.0 - r.max.y).max(-r.min.y));
+                *r = r.translate(vec2(x, y));
+            }
+            Grab::Edge(x, y) => {
+                for (side, d, i) in [(x, delta.x, 0), (y, delta.y, 1)] {
+                    match side {
+                        -1 => r.min[i] = (r.min[i] + d).clamp(0.0, r.max[i] - MIN),
+                        1 => r.max[i] = (r.max[i] + d).clamp(r.min[i] + MIN, 1.0),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `image` is the image and its reference; `names` are the labels for the two.
+#[expect(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut Ui,
     view: &mut View,
-    image: Result<&Img, &str>,
+    layout: &mut Layout,
+    image: Result<(&Img, Option<&Img>), &str>,
+    names: [String; 2],
     stretch: &Stretch,
     input_at: Option<Instant>,
     latency: &Arc<Latency>,
 ) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let p = ui.painter().with_clip_rect(rect);
-    let img = match image {
-        Ok(img) => img,
+    let (img, reference) = match image {
+        Ok(both) => both,
         Err(hint) => {
             p.rect_filled(rect, 0.0, SURROUND);
             p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, regular(14.0), QUIET);
@@ -115,46 +198,152 @@ pub fn ui(
     };
     let ppp = ui.pixels_per_point();
     let size = vec2(img.full[0] as f32, img.full[1] as f32);
-    let area = rect.size() * ppp;
+    let compare = if reference.is_some() { layout.compare } else { Compare::Off };
+    // The part of the viewer each image is centered in.
+    let [pane, ref_pane] = match compare {
+        Compare::Halves => {
+            let (left, right) = rect.split_left_right_at_fraction(0.5);
+            [right, left]
+        }
+        _ => [rect, rect],
+    };
+    let area = pane.size() * ppp;
     if view.fit {
         view.zoom = (area.x / size.x).min(area.y / size.y) * 0.96;
         view.center = Vec2::ZERO;
     }
+    // Whole-pixel origin, so 1:1 shows exact data pixels.
+    let origin =
+        |view: &View, pane: Rect| (pane.center().to_vec2() * ppp + view.center - size * view.zoom * 0.5).round();
+    let on_screen = |view: &View, region: Rect| {
+        let at = |p: Pos2| ((origin(view, pane) + p.to_vec2() * size * view.zoom) / ppp).to_pos2();
+        Rect::from_min_max(at(region.min), at(region.max))
+    };
+    if compare == Compare::Region && std::mem::take(&mut layout.find_region) {
+        let whole = on_screen(view, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+        let seen = whole.intersect(rect);
+        if seen.is_positive() && !seen.shrink(20.0).intersects(on_screen(view, layout.region)) {
+            let part = Rect::from_center_size(seen.center(), seen.size() * 0.4);
+            let back = |p: Pos2| ((p - whole.min) / whole.size()).to_pos2();
+            layout.region = Rect::from_min_max(back(part.min), back(part.max));
+        }
+    }
+    let split = |layout: &Layout| ((rect.left() + rect.width() * layout.split) * ppp).round() / ppp;
+    let label = |text: &str, ink| p.layout_no_wrap(text.to_owned(), regular(13.0), ink);
+    let tab_text = label(&format!("AOI · {}", names[0]), BG);
+    // Above the region, or inside it when there is no room above.
+    let tab = |region: Rect| {
+        let height = tab_text.size().y + 2.0;
+        let top = if region.top() - height < rect.top() { region.top().max(rect.top()) } else { region.top() - height };
+        Rect::from_min_size(pos2(region.left().max(rect.left()), top), tab_text.size() + vec2(12.0, 2.0))
+    };
+    let held = resp.id.with("held");
+    let hit = |layout: &Layout, view: &View, at: Pos2| {
+        let region = on_screen(view, layout.region);
+        layout.grab(compare, at, split(layout), region, tab(region))
+    };
+    if resp.drag_started() {
+        let grab = ui.input(|i| i.pointer.press_origin()).and_then(|at| hit(layout, view, at));
+        ui.data_mut(|d| d.insert_temp(held, grab));
+    }
+    let grab = if resp.dragged() {
+        ui.data(|d| d.get_temp::<Option<Grab>>(held)).flatten()
+    } else {
+        resp.hover_pos().and_then(|at| hit(layout, view, at))
+    };
+    if let Some(g) = grab {
+        ui.ctx().set_cursor_icon(match g {
+            Grab::Split | Grab::Edge(_, 0) => CursorIcon::ResizeHorizontal,
+            Grab::Edge(0, _) => CursorIcon::ResizeVertical,
+            Grab::Edge(x, y) if x == y => CursorIcon::ResizeNwSe,
+            Grab::Edge(..) => CursorIcon::ResizeNeSw,
+            Grab::Region => CursorIcon::Move,
+        });
+    }
     if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
-        view.center += resp.drag_delta() * ppp;
-        view.fit = false;
+        match (grab, resp.interact_pointer_pos()) {
+            (Some(Grab::Split), Some(at)) => {
+                layout.split = ((at.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
+            }
+            (Some(g), _) => layout.pull(g, resp.drag_delta() * ppp / (size * view.zoom)),
+            _ => {
+                view.center += resp.drag_delta() * ppp;
+                view.fit = false;
+            }
+        }
     }
     if resp.contains_pointer()
         && let Some(at) = resp.hover_pos()
     {
         let wheel = ui.input(|i| i.smooth_scroll_delta().y + i.zoom_delta().ln() * 300.0);
         if wheel != 0.0 {
-            view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - rect.center()) * ppp);
+            let over = if ref_pane.contains(at) { ref_pane } else { pane };
+            view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - over.center()) * ppp);
         }
     }
-    // Whole-pixel origin, so 1:1 shows exact data pixels.
-    let origin = (rect.center().to_vec2() * ppp + view.center - size * view.zoom * 0.5).round();
-    let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
-    let level = level.saturating_sub(img.reduced).min(img.levels - 1);
     let [lo, hi, mid] = stretch.params();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        rect,
-        Paint {
-            uniforms: Uniforms {
-                origin: origin.into(),
-                size: size.into(),
-                lo,
-                hi,
-                mid,
-                zoom: view.zoom,
-                level,
-                channels: img.channels,
-                exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
-            },
-            input_at,
-            latency: latency.clone(),
-        },
-    ));
+    let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
+        let clip = clip.intersect(rect);
+        if !clip.is_positive() {
+            return;
+        }
+        let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
+        let uniforms = Uniforms {
+            origin: origin(view, pane).into(),
+            size: size.into(),
+            lo,
+            hi,
+            mid,
+            zoom: view.zoom,
+            level: level.saturating_sub(img.reduced).min(img.levels - 1),
+            channels: img.channels,
+            exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
+        };
+        // Only the image itself answers an input.
+        let input_at = input_at.filter(|_| slot == 0);
+        let paint = Paint { slot, uniforms, input_at, latency: latency.clone() };
+        p.with_clip_rect(clip).add(egui_wgpu::Callback::new_paint_callback(rect, paint));
+    };
+    let x = split(layout);
+    let region = on_screen(view, layout.region);
+    match (compare, reference) {
+        (Compare::Wipe, Some(r)) => {
+            paint(1, r, rect, rect.with_max_x(x));
+            paint(0, img, rect, rect.with_min_x(x));
+        }
+        (Compare::Halves, Some(r)) => {
+            paint(1, r, ref_pane, ref_pane);
+            paint(0, img, pane, pane);
+        }
+        (Compare::Region, Some(r)) => {
+            paint(1, r, rect, rect);
+            paint(0, img, rect, region);
+        }
+        _ => paint(0, img, rect, rect),
+    }
+    match compare {
+        Compare::Off => {}
+        Compare::Region => {
+            let outline = region.expand(1.0 / ppp);
+            p.rect_stroke(outline, 0.0, Stroke::new(1.0, FOCUS), StrokeKind::Outside);
+            if region.intersects(rect) {
+                let tab = tab(region);
+                p.rect_filled(tab, 0.0, FOCUS);
+                p.galley(tab.min + vec2(6.0, 1.0), tab_text, BG);
+            }
+        }
+        Compare::Wipe | Compare::Halves => {
+            let x = if compare == Compare::Wipe { x } else { pane.left() };
+            p.vline(x, rect.y_range(), Stroke::new(1.0, TEXT));
+            // Each label sits next to the line, on its own side.
+            for (side, align, name) in [(-8.0, Align2::RIGHT_TOP, &names[1]), (8.0, Align2::LEFT_TOP, &names[0])] {
+                let text = label(&format!("{} · {name}", if side < 0.0 { "A" } else { "B" }), TEXT);
+                let r = align.anchor_size(pos2(x + side, rect.top() + 8.0), text.size() + vec2(12.0, 2.0));
+                p.rect_filled(r, 0.0, CHIP);
+                p.galley(r.min + vec2(6.0, 1.0), text, TEXT);
+            }
+        }
+    }
 }
 
 #[repr(C)]
@@ -175,8 +364,9 @@ struct Uniforms {
 pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
-    bind: Option<wgpu::BindGroup>,
+    /// For the image and its reference.
+    uniforms: [wgpu::Buffer; 2],
+    bind: [Option<wgpu::BindGroup>; 2],
 }
 
 impl Gpu {
@@ -235,21 +425,24 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("viewer"),
-            size: size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let uniforms = [0, 1].map(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("viewer"),
+                size: size_of::<Uniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        Self { pipeline, layout, uniforms, bind: None }
+        Self { pipeline, layout, uniforms, bind: [None, None] }
     }
 
-    pub fn set_image(&mut self, device: &wgpu::Device, texture: &wgpu::TextureView) {
-        self.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+    /// Slot 0 is the image, slot 1 its reference.
+    pub fn set_image(&mut self, device: &wgpu::Device, slot: usize, texture: &wgpu::TextureView) {
+        self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viewer"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms[slot].as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(texture) },
             ],
         }));
@@ -257,6 +450,7 @@ impl Gpu {
 }
 
 struct Paint {
+    slot: usize,
     uniforms: Uniforms,
     input_at: Option<Instant>,
     latency: Arc<Latency>,
@@ -272,7 +466,7 @@ impl CallbackTrait for Paint {
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(gpu) = resources.get::<Gpu>() {
-            queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&self.uniforms));
+            queue.write_buffer(&gpu.uniforms[self.slot], 0, bytemuck::bytes_of(&self.uniforms));
         }
         if let Some(t) = self.input_at {
             self.latency.track(encoder, t);
@@ -282,7 +476,7 @@ impl CallbackTrait for Paint {
 
     fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         if let Some(gpu) = resources.get::<Gpu>()
-            && let Some(bind) = &gpu.bind
+            && let Some(bind) = &gpu.bind[self.slot]
         {
             pass.set_pipeline(&gpu.pipeline);
             pass.set_bind_group(0, bind, &[]);
@@ -312,6 +506,31 @@ mod tests {
                 assert!((shown - TARGET).abs() < 1e-3, "linked {linked}, channel {ch}: {shown}");
             }
         }
+    }
+
+    #[test]
+    fn the_region_moves_and_resizes_inside_the_image() {
+        let mut l = Layout { region: Rect::from_min_max(pos2(0.2, 0.2), pos2(0.6, 0.5)), ..Default::default() };
+        let near = |l: &Layout, a: [f32; 4]| {
+            let r = l.region;
+            [r.min.x, r.min.y, r.max.x, r.max.y].iter().zip(a).all(|(x, y)| (x - y).abs() < 1e-5)
+        };
+        l.pull(Grab::Region, vec2(9.0, -0.1));
+        assert!(near(&l, [0.6, 0.1, 1.0, 0.4]), "{:?}", l.region);
+        l.pull(Grab::Edge(-1, 1), vec2(-0.1, 0.2));
+        assert!(near(&l, [0.5, 0.1, 1.0, 0.6]), "{:?}", l.region);
+        l.pull(Grab::Edge(1, 0), vec2(-5.0, 1.0));
+        assert!(near(&l, [0.5, 0.1, 0.52, 0.6]), "{:?}", l.region);
+
+        let region = Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 200.0));
+        let tab = Rect::from_min_max(pos2(100.0, 80.0), pos2(180.0, 98.0));
+        let grab = |c, x, y| l.grab(c, pos2(x, y), 50.0, region, tab);
+        assert_eq!(grab(Compare::Region, 299.0, 198.0), Some(Grab::Edge(1, 1)));
+        assert_eq!(grab(Compare::Region, 200.0, 101.0), Some(Grab::Edge(0, -1)));
+        assert_eq!(grab(Compare::Region, 120.0, 90.0), Some(Grab::Region));
+        assert_eq!(grab(Compare::Region, 200.0, 150.0), None, "inside, a drag pans the image");
+        assert_eq!(grab(Compare::Wipe, 53.0, 400.0), Some(Grab::Split));
+        assert_eq!(grab(Compare::Off, 50.0, 400.0), None);
     }
 
     #[test]

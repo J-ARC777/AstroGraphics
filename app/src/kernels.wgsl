@@ -9,6 +9,7 @@ struct Host {
     mix: f32,
     has_mask: u32,
     x0: u32,          // first column, when a strip is split
+    third_channels: u32,
 };
 @group(0) @binding(0) var<uniform> host: Host;
 @group(0) @binding(1) var<storage, read> args: array<f32>;
@@ -16,6 +17,7 @@ struct Host {
 @group(0) @binding(3) var src: texture_2d_array<f32>;
 @group(0) @binding(4) var other: texture_2d_array<f32>;
 @group(0) @binding(5) var mask: texture_2d_array<f32>;
+@group(0) @binding(6) var third: texture_2d_array<f32>;
 
 // Mono images read as grey.
 fn load_src(p: vec2u) -> vec3f {
@@ -27,6 +29,11 @@ fn load_other(p: vec2u) -> vec3f {
     let r = textureLoad(other, p, 0u, 0).r;
     if (host.other_channels < 3u) { return vec3f(r); }
     return vec3f(r, textureLoad(other, p, 1u, 0).r, textureLoad(other, p, 2u, 0).r);
+}
+fn load_third(p: vec2u) -> vec3f {
+    let r = textureLoad(third, p, 0u, 0).r;
+    if (host.third_channels < 3u) { return vec3f(r); }
+    return vec3f(r, textureLoad(third, p, 1u, 0).r, textureLoad(third, p, 2u, 0).r);
 }
 fn store(p: vec2u, v: vec3f) {
     for (var c = 0u; c < host.channels; c++) {

@@ -1,7 +1,8 @@
 //! `--play script.txt`: feeds scripted mouse and key input to the real app, for checking the UI.
 //!
-//! One step per line, in points: `click x y`, `rclick x y`, `drag x0 y0 x1 y1`, `key Z [ctrl]`,
-//! `shot file.tif`. Every step waits until the engine is idle. The app closes at the end.
+//! One step per line, in points: `click x y`, `rclick x y`, `drag x0 y0 x1 y1`, `move x y`,
+//! `key Z [ctrl] [shift]`, `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
+//! is idle, unless it begins with `!`. The app closes at the end.
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -10,6 +11,7 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 pub enum Act {
     Input(Vec<Event>),
     Shot(PathBuf),
+    Size(egui::Vec2),
     /// Wait for cooks, and a few frames for the layout.
     Settle(u32),
 }
@@ -22,7 +24,11 @@ impl Play {
     pub fn new(script: &str) -> Self {
         let mut acts = VecDeque::new();
         for line in script.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            acts.push_back(Act::Settle(8));
+            let now = line.strip_prefix('!');
+            if now.is_none() {
+                acts.push_back(Act::Settle(8));
+            }
+            let line = now.unwrap_or(line);
             let words: Vec<&str> = line.split_whitespace().collect();
             let at = |i: usize| -> Pos2 { pos2(words[i].parse().unwrap(), words[i + 1].parse().unwrap()) };
             let moved = |p| Act::Input(vec![Event::PointerMoved(p)]);
@@ -40,13 +46,22 @@ impl Play {
                     acts.extend((1..=20).map(|i| moved(a.lerp(b, i as f32 / 20.0))));
                     acts.push_back(button(b, PointerButton::Primary, false));
                 }
+                "move" => acts.push_back(moved(at(1))),
+                "type" => acts.push_back(Act::Input(vec![Event::Text(line[4..].trim().into())])),
                 "key" => {
                     let key = Key::from_name(words[1]).expect("unknown key");
-                    let modifiers =
-                        if words.len() > 2 { Modifiers::CTRL | Modifiers::COMMAND } else { Modifiers::NONE };
+                    let mut modifiers = Modifiers::NONE;
+                    for w in &words[2..] {
+                        modifiers |= match *w {
+                            "ctrl" => Modifiers::CTRL | Modifiers::COMMAND,
+                            "shift" => Modifiers::SHIFT,
+                            other => panic!("unknown key {other}"),
+                        };
+                    }
                     let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
                     acts.extend([Act::Input(vec![event(true)]), Act::Input(vec![event(false)])]);
                 }
+                "size" => acts.push_back(Act::Size(at(1).to_vec2())),
                 "shot" => acts.push_back(Act::Shot(words[1].into())),
                 other => panic!("unknown step {other}"),
             }

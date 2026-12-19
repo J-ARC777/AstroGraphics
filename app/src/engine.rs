@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::doc::{DEPTHS, Doc, Keys, Kind, Node, NodeId, Value, resolve, sources};
+use crate::expr::Program;
 use crate::image_io::{self, Planes, Stats};
 
 const PREVIEW_SIZE: u32 = 2048; // longest side of the preview cook
@@ -164,7 +165,7 @@ struct Host {
     mix: f32,
     has_mask: u32,
     x0: u32,
-    pad: u32,
+    third_channels: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -177,11 +178,67 @@ enum Kernel {
     Mip,
 }
 
+/// Holds back the engine's GPU work while the window changes size.
+///
+/// wgpu waits for the GPU to finish before it resizes the window's surface, and fails if another
+/// thread submits work during that wait. There is no event before that wait, so the engine compares
+/// the window's real size with the size of the last frame.
+#[derive(Default)]
+pub struct Gate {
+    /// The window handle, or 0 to never wait.
+    window: isize,
+    painted: Mutex<[u32; 2]>,
+    /// Set when a resize failed anyway, so the next try succeeds.
+    hold: Mutex<Option<Instant>>,
+}
+
+impl Gate {
+    /// Longest wait for the GUI to paint at a new size.
+    const PATIENCE: Duration = Duration::from_secs(1);
+
+    pub fn new(window: isize) -> Self {
+        Self { window, ..Default::default() }
+    }
+
+    /// The window has finished a frame at this size.
+    pub fn painted(&self, size: [u32; 2]) {
+        *self.painted.lock().unwrap() = size;
+    }
+
+    pub fn hold(&self) {
+        *self.hold.lock().unwrap() = Some(Instant::now() + Duration::from_millis(300));
+    }
+
+    fn pass(&self) {
+        if self.window == 0 {
+            return;
+        }
+        let started = Instant::now();
+        loop {
+            let held = self.hold.lock().unwrap().is_some_and(|until| Instant::now() < until);
+            let size = crate::win::client_size(self.window).filter(|s| s[0] > 0 && s[1] > 0);
+            let changed = size.filter(|s| *s != *self.painted.lock().unwrap());
+            if !held && changed.is_none() {
+                return;
+            }
+            if started.elapsed() > Self::PATIENCE {
+                changed.into_iter().for_each(|s| self.painted(s)); // do not wait again for this size
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 struct Gpu {
+    gate: Arc<Gate>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     kernels: Vec<wgpu::ComputePipeline>,
+    kernel_layout: wgpu::PipelineLayout,
+    /// Pixel Math kernels by their shader code.
+    math: Mutex<HashMap<String, wgpu::ComputePipeline>>,
     stats_layout: wgpu::BindGroupLayout,
     stats: wgpu::ComputePipeline,
     /// Bound where a kernel has no image to read.
@@ -189,7 +246,7 @@ struct Gpu {
 }
 
 impl Gpu {
-    fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+    fn new(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Self {
         use wgpu::{BindingType as B, BufferBindingType as Buf};
         let buffer = |ty, dynamic| B::Buffer { ty, has_dynamic_offset: dynamic, min_binding_size: None };
         let sampled = B::Texture {
@@ -215,38 +272,87 @@ impl Gpu {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
         };
         let read = buffer(Buf::Storage { read_only: true }, false);
-        let kernel_layout = layout(&[buffer(Buf::Uniform, true), read, target, sampled, sampled, sampled]);
+        let kernel_layout = layout(&[buffer(Buf::Uniform, true), read, target, sampled, sampled, sampled, sampled]);
         let stats_layout =
             layout(&[buffer(Buf::Uniform, true), buffer(Buf::Storage { read_only: false }, false), sampled]);
-        let pipeline = |layout: &wgpu::BindGroupLayout, module: &wgpu::ShaderModule, entry: &str| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = |layout: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&layout),
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
             })
         };
+        let for_kernels = pipeline_layout(&kernel_layout);
         let module = device.create_shader_module(wgpu::include_wgsl!("kernels.wgsl"));
         let stats_module = device.create_shader_module(wgpu::include_wgsl!("stats.wgsl"));
         let names = ["exposure_main", "curves_main", "blur_h_main", "blur_v_main", "blend_main", "mip_main"];
         let none = device.create_texture(&texture([1, 1, 1], 1));
         Self {
-            kernels: names.iter().map(|n| pipeline(&kernel_layout, &module, n)).collect(),
-            stats: pipeline(&stats_layout, &stats_module, "main"),
+            kernels: names.iter().map(|n| pipeline(&device, &for_kernels, &module, n)).collect(),
+            stats: pipeline(&device, &pipeline_layout(&stats_layout), &stats_module, "main"),
+            kernel_layout: for_kernels,
+            math: Mutex::default(),
             none: Tex { texture: none, levels: 1 }.view(0, 1),
             layout: kernel_layout,
             stats_layout,
+            gate,
             device,
             queue,
         }
     }
+}
+
+impl Gpu {
+    fn submit(&self, work: wgpu::CommandEncoder) {
+        let work = work.finish();
+        self.gate.pass();
+        self.queue.submit([work]);
+    }
+
+    fn kernel(&self, k: Kernel) -> &wgpu::ComputePipeline {
+        &self.kernels[k as usize]
+    }
+
+    /// The kernel for a Pixel Math shader, compiled at its first use.
+    fn math(&self, code: String) -> Result<wgpu::ComputePipeline, String> {
+        if let Some(p) = self.math.lock().unwrap().get(&code) {
+            return Ok(p.clone());
+        }
+        let source = format!("{}{code}", include_str!("kernels.wgsl"));
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("pixel math"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let p = pipeline(&self.device, &self.kernel_layout, &module, "math_main");
+        let mut failed = std::pin::pin!(scope.pop());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        if let std::task::Poll::Ready(Some(e)) = failed.as_mut().poll(&mut cx) {
+            return Err(format!("the expression could not be compiled: {e}"));
+        }
+        let mut kept = self.math.lock().unwrap();
+        if kept.len() >= 200 {
+            kept.clear(); // typing makes many that are never used again
+        }
+        kept.insert(code, p.clone());
+        Ok(p)
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 fn texture(shape: [u32; 3], levels: u32) -> wgpu::TextureDescriptor<'static> {
@@ -334,7 +440,7 @@ impl<'a> Cooker<'a> {
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
             encoder.on_submitted_work_done(move || flag.store(true, SeqCst));
-            self.shared.gpu.queue.submit([encoder.finish()]);
+            self.shared.gpu.submit(encoder);
             self.running.push_back(done);
             self.cost = 0.0;
         }
@@ -394,13 +500,12 @@ impl<'a> Cooker<'a> {
     fn run(
         &mut self,
         id: NodeId,
-        kernel: Kernel,
+        kernel: &wgpu::ComputePipeline,
         args: &[f32],
         host: Host,
         dst: &wgpu::TextureView,
         src: &wgpu::TextureView,
-        other: Option<&wgpu::TextureView>,
-        mask: Option<&wgpu::TextureView>,
+        [other, mask, third]: [Option<&wgpu::TextureView>; 3],
         cost: f32,
     ) -> Cook<()> {
         let gpu = &self.shared.gpu;
@@ -431,6 +536,7 @@ impl<'a> Cooker<'a> {
                 wgpu::BindGroupEntry { binding: 3, resource: image(src) },
                 wgpu::BindGroupEntry { binding: 4, resource: image(other.unwrap_or(&gpu.none)) },
                 wgpu::BindGroupEntry { binding: 5, resource: image(mask.unwrap_or(&gpu.none)) },
+                wgpu::BindGroupEntry { binding: 6, resource: image(third.unwrap_or(&gpu.none)) },
             ],
         });
         for (i, [x0, y0]) in strips.iter().enumerate() {
@@ -448,7 +554,7 @@ impl<'a> Cooker<'a> {
             }
             let encoder = self.encoder.get_or_insert_with(|| gpu.device.create_command_encoder(&Default::default()));
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&gpu.kernels[kernel as usize]);
+            pass.set_pipeline(kernel);
             pass.set_bind_group(0, &bind, &[i as u32 * 256]);
             pass.dispatch_workgroups(m.div_ceil(8), n.div_ceil(8), 1);
             drop(pass);
@@ -514,6 +620,7 @@ impl<'a> Cooker<'a> {
         let result = |t: Tex| Arc::new(Img::new(Arc::new(t), 0, src.full, src.reduced, "32F", false));
         let mask = input(1);
         let c = src.channels;
+        let gpu = &self.shared.gpu;
         let mut host = Host {
             channels: c,
             src_channels: c,
@@ -529,13 +636,15 @@ impl<'a> Cooker<'a> {
             Kind::Exposure => {
                 let args = [node.float(0).exp2(), node.float(1), 1.0 / node.float(2)];
                 let out = self.alloc(src.size, c, id)?;
-                self.run(id, Kernel::Exposure, &args, host, &out.view(0, 1), &src.view, None, mask, cost)?;
+                let kernel = gpu.kernel(Kernel::Exposure);
+                self.run(id, kernel, &args, host, &out.view(0, 1), &src.view, [None, mask, None], cost)?;
                 Ok(result(out))
             }
             Kind::Curves => {
                 let out = self.alloc(src.size, c, id)?;
                 let args = curve_args(node);
-                self.run(id, Kernel::Curves, &args, host, &out.view(0, 1), &src.view, None, mask, cost)?;
+                let kernel = gpu.kernel(Kernel::Curves);
+                self.run(id, kernel, &args, host, &out.view(0, 1), &src.view, [None, mask, None], cost)?;
                 Ok(result(out))
             }
             Kind::Blur => {
@@ -543,9 +652,10 @@ impl<'a> Cooker<'a> {
                 let taps = (c as usize * (args.len() * 2 + 1)) as f32;
                 let (tmp, out) = (self.alloc(src.size, c, id)?, self.alloc(src.size, c, id)?);
                 let mid = tmp.view(0, 1);
-                self.run(id, Kernel::BlurH, &args, host, &mid, &src.view, None, None, taps)?;
+                self.run(id, gpu.kernel(Kernel::BlurH), &args, host, &mid, &src.view, [None; 3], taps)?;
                 let view = out.view(0, 1);
-                self.run(id, Kernel::BlurV, &args, host, &view, &mid, Some(&src.view), mask, taps + cost)?;
+                let extra = [Some(&src.view), mask, None];
+                self.run(id, gpu.kernel(Kernel::BlurV), &args, host, &view, &mid, extra, taps + cost)?;
                 self.temps.push(tmp);
                 Ok(result(out))
             }
@@ -562,10 +672,34 @@ impl<'a> Cooker<'a> {
                     let out = self.alloc(src.size, host.channels, id)?;
                     let base = acc.as_ref().map_or(src.view.clone(), |a| a.view(0, 1));
                     let (view, mask) = (out.view(0, 1), mask.map(|m| &m.view));
-                    self.run(id, Kernel::Blend, &args, host, &view, &base, Some(&layer.view), mask, cost + 3.0)?;
+                    let extra = [Some(&layer.view), mask, None];
+                    self.run(id, gpu.kernel(Kernel::Blend), &args, host, &view, &base, extra, cost + 3.0)?;
                     self.temps.extend(acc.replace(out));
                 }
                 Ok(acc.map_or(src.clone(), result))
+            }
+            Kind::Math => {
+                let fail = |text: String| Fail::Node(id, text);
+                let program = Program::parse(node.expr()).map_err(fail)?;
+                let extra = [input(2), input(3)];
+                for (i, img) in extra.iter().enumerate() {
+                    if img.is_none() && program.uses(i + 1) {
+                        return Err(fail(format!("the expression uses in{}, which is not connected", i + 2)));
+                    }
+                }
+                let used = |i: usize| extra[i].filter(|_| program.uses(i + 1));
+                let channels = |i: usize| used(i).map_or(1, |m| m.channels);
+                (host.other_channels, host.third_channels) = (channels(0), channels(1));
+                host.channels = program.channels(c.max(channels(0)).max(channels(1)));
+                let scale = (1u32 << src.reduced) as f32;
+                let mut args = vec![scale, src.full[0] as f32, src.full[1] as f32];
+                let kernel = gpu.math(program.shader(&mut args)).map_err(fail)?;
+                let out = self.alloc(src.size, host.channels, id)?;
+                let images = [used(0).map(|m| &m.view), mask, used(1).map(|m| &m.view)];
+                let reads = c + host.channels + host.has_mask + channels(0) + channels(1);
+                let cost = reads as f32 + program.len() as f32 * 0.2;
+                self.run(id, &kernel, &args, host, &out.view(0, 1), &src.view, images, cost)?;
+                Ok(result(out))
             }
             Kind::Read | Kind::Write => unreachable!("handled before"),
         }
@@ -592,7 +726,11 @@ impl<'a> Cooker<'a> {
         let gpu = &self.shared.gpu;
         for (c, plane) in planes.data.iter().enumerate() {
             let at = |f: f32| step(0.7 + 0.3 * (c as f32 + f) / n as f32);
-            image_io::upload(&gpu.queue, &gpu.device, &tex.texture, c as u32, plane, &at).map_err(fail)?;
+            let submit = || {
+                gpu.gate.pass();
+                gpu.queue.submit([]);
+            };
+            image_io::upload(&gpu.queue, &gpu.device, &tex.texture, c as u32, plane, &submit, &at).map_err(fail)?;
         }
         let img = Arc::new(Img::new(Arc::new(tex), 0, planes.size, 0, planes.depth, false));
         // The file is in: a newer request must not throw it away now.
@@ -613,7 +751,8 @@ impl<'a> Cooker<'a> {
                 let size = [(w >> level).max(1), (h >> level).max(1)];
                 let host = Host { channels, src_channels: channels, size, ..Default::default() };
                 let (src, dst) = (img.tex.view(level - 1, 1), img.tex.view(level, 1));
-                self.run(id, Kernel::Mip, &[0.0], host, &dst, &src, None, None, channels as f32 * 5.0)?;
+                let kernel = self.shared.gpu.kernel(Kernel::Mip);
+                self.run(id, kernel, &[0.0], host, &dst, &src, [None; 3], channels as f32 * 5.0)?;
             }
         }
         self.held.push(img.clone());
@@ -681,7 +820,7 @@ impl<'a> Cooker<'a> {
                     },
                     wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
                 );
-                gpu.queue.submit([encoder.finish()]);
+                gpu.submit(encoder);
                 self.fetch(&buffer, |b| {
                     for row in b.chunks_exact(stride as usize) {
                         plane.extend_from_slice(bytemuck::cast_slice(&row[..w as usize * 4]));
@@ -742,7 +881,7 @@ impl<'a> Cooker<'a> {
         let buffer = self.staging(size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&out, 0, &buffer, 0, size);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         let mut all: Vec<f32> = vec![];
         self.fetch(&buffer, |b| all.extend_from_slice(bytemuck::cast_slice(b)))?;
         let (top, all) = all.split_at(4);
@@ -843,12 +982,19 @@ pub struct Summary {
 pub enum Msg {
     /// The viewed node's image. `at` is the time of the input it answers.
     Image {
+        /// The number `Engine::view` gave.
+        id: u64,
         img: Arc<Img>,
+        /// The image to compare with, at the same size.
+        reference: Option<Arc<Img>>,
         at: Option<Instant>,
         summary: Option<Summary>,
     },
     /// Statistics for the image sent before.
-    Summary(Summary),
+    Summary {
+        id: u64,
+        summary: Summary,
+    },
     Failed {
         node: NodeId,
         text: String,
@@ -884,6 +1030,8 @@ pub struct Status {
 struct Request {
     doc: Arc<Doc>,
     target: NodeId,
+    /// A node to compare the target with.
+    reference: Option<NodeId>,
     at: Option<Instant>,
     /// Nothing comparable is on screen: skip the preview and send statistics with the image.
     fresh: bool,
@@ -1003,24 +1151,22 @@ impl Worker {
         if !cached && !req.fresh {
             k.level = self.preview_level(&mut k, &req.doc, req.target)?;
             k.timed = k.level == 0; // a small image needs no reduced version
-            let img = k.cook(&req.doc, req.target)?;
-            k.mips(req.target, &img)?;
-            self.post(Msg::Image { img, at: at.take(), summary: None });
+            let (img, reference) = k.pair(req)?;
+            self.post(Msg::Image { id, img, reference, at: at.take(), summary: None });
             if k.level > 0 {
                 let waiting = mail.waiting.lock().unwrap();
                 let _ = mail.wake.wait_timeout_while(waiting, SETTLE, |_| !newer()).unwrap();
             }
         }
         let mut k = cooker(&newer);
-        let img = k.cook(&req.doc, req.target)?;
-        k.mips(req.target, &img)?;
+        let (img, reference) = k.pair(req)?;
         if req.fresh {
             let summary = Some(k.stats(&img)?);
-            self.post(Msg::Image { img, at, summary });
+            self.post(Msg::Image { id, img, reference, at, summary });
         } else {
-            self.post(Msg::Image { img: img.clone(), at, summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, at, summary: None });
             let s = k.stats(&img)?;
-            self.post(Msg::Summary(s));
+            self.post(Msg::Summary { id, summary: s });
         }
         Ok(())
     }
@@ -1087,6 +1233,17 @@ impl Worker {
 }
 
 impl Cooker<'_> {
+    /// The requested image and its reference, ready for the viewer. The reference is usually
+    /// upstream, so by then it is in the cache.
+    fn pair(&mut self, req: &Request) -> Cook<(Arc<Img>, Option<Arc<Img>>)> {
+        let img = self.cook(&req.doc, req.target)?;
+        self.mips(req.target, &img)?;
+        let Some(id) = req.reference else { return Ok((img, None)) };
+        let reference = self.cook(&req.doc, id)?;
+        self.mips(id, &reference)?;
+        Ok((img, Some(reference)))
+    }
+
     /// Full-size pixels of a node. Exports use this, never a preview.
     fn render(&mut self, doc: &Doc, id: NodeId) -> Cook<Planes> {
         let img = self.cook(doc, id)?;
@@ -1096,9 +1253,9 @@ impl Cooker<'_> {
 
 impl Engine {
     /// `budget` is the cache size in bytes.
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget: u64, wake: Wake) -> Self {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget: u64, wake: Wake, gate: Arc<Gate>) -> Self {
         let cache = Mutex::new(Cache { budget, ..Default::default() });
-        let shared = Arc::new(Shared { gpu: Gpu::new(device, queue), cache });
+        let shared = Arc::new(Shared { gpu: Gpu::new(device, queue, gate), cache });
         let (send, messages) = mpsc::channel();
         let (exports, jobs) = mpsc::channel();
         let (mail, status): (Arc<Mailbox>, Arc<Mutex<Status>>) = Default::default();
@@ -1122,13 +1279,22 @@ impl Engine {
     }
 
     /// Asks for a node's image. Replaces any request still waiting and interrupts the running cook.
-    pub fn view(&self, doc: Arc<Doc>, target: NodeId, at: Option<Instant>, fresh: bool) {
+    /// `reference` is a node to compare it with. Returns the request's number.
+    pub fn view(
+        &self,
+        doc: Arc<Doc>,
+        target: NodeId,
+        reference: Option<NodeId>,
+        at: Option<Instant>,
+        fresh: bool,
+    ) -> u64 {
         let mut w = self.mail.waiting.lock().unwrap();
         // Time from the oldest input not shown yet, and stay fresh if the replaced request was.
         let (old_at, old_fresh) = w.take().map_or((None, false), |r| (r.at, r.fresh));
-        *w = Some(Request { doc, target, at: old_at.or(at), fresh: fresh || old_fresh });
-        self.mail.latest.fetch_add(1, SeqCst);
+        *w = Some(Request { doc, target, reference, at: old_at.or(at), fresh: fresh || old_fresh });
+        let id = self.mail.latest.fetch_add(1, SeqCst) + 1;
         self.mail.wake.notify_all();
+        id
     }
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
@@ -1154,6 +1320,11 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Forgets cook times, for when another project opens.
+    pub fn forget(&self) {
+        self.status.lock().unwrap().cooked.clear();
     }
 
     /// Cache use and budget in bytes.

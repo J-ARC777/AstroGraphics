@@ -357,6 +357,11 @@ impl Graph {
         }
     }
 
+    /// The graph position under a point on the screen.
+    pub fn under(&self, canvas: Rect, p: Pos2) -> Pos2 {
+        ((p - canvas.min - self.pan) / self.zoom).to_pos2()
+    }
+
     /// Center of the canvas in graph units, for nodes added from a menu.
     pub fn center(&self, size: Vec2) -> Pos2 {
         ((size * 0.5 - self.pan) / self.zoom - vec2(W, H) * 0.5).to_pos2()

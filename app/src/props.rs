@@ -3,6 +3,7 @@ use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, StrokeKind, Ui, Vec2, 
 
 use crate::doc::{Doc, Edit, Kind, MAX_POINTS, MAX_ROWS, NodeId, ParamKind, Value};
 use crate::engine::{curve_at, slopes};
+use crate::expr::{self, Program};
 use crate::theme::{self, *};
 
 /// Things a control asks for that are not graph commands.
@@ -76,6 +77,19 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Opti
                     set(Value::Curve(points));
                 }
             }
+            (ParamKind::Expr, Value::Expr(text)) => {
+                if let Some(text) = expression(ui, (id, i), text) {
+                    set(Value::Expr(text));
+                }
+                for (name, input) in [("in1", 0), ("in2", 2), ("in3", 3)] {
+                    let from = n.inputs[input].and_then(|f| doc.nodes.get(&f));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        ui.label(small(name));
+                        ui.label(quiet(from.map_or("not connected", |f| &f.name)));
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -109,6 +123,30 @@ fn slider(ui: &mut Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<
         a.changed() || b.changed()
     })
     .inner
+}
+
+/// The text being typed, and the last valid text from the graph.
+type Typed = (String, String);
+
+/// Expression field. Every valid change takes effect at once; mistakes are explained below the field.
+fn expression(ui: &mut Ui, key: (NodeId, usize), text: &str) -> Option<String> {
+    let id = egui::Id::unique(("expression", key));
+    let mut typed = ui.data(|d| d.get_temp::<Typed>(id)).filter(|t| t.1 == text);
+    let (mut now, _) = typed.take().unwrap_or((text.to_owned(), String::new()));
+    let field = egui::TextEdit::multiline(&mut now).desired_rows(3).desired_width(f32::INFINITY);
+    ui.label(quiet("expression"));
+    ui.add(field).on_hover_text(expr::syntax().join("\n"));
+    now = now.replace(['\n', '\r', '\t'], " ");
+    let new = match Program::parse(&now) {
+        Ok(_) => (now != text).then(|| now.clone()),
+        Err(e) => {
+            ui.label(small(e).color(ERROR));
+            None
+        }
+    };
+    let valid = new.clone().unwrap_or(text.to_owned());
+    ui.data_mut(|d| d.insert_temp::<Typed>(id, (now, valid)));
+    new
 }
 
 /// Curve editor. Click or drag to add and move points; right-click removes one.

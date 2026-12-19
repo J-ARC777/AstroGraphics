@@ -1,0 +1,231 @@
+//! The command line: the same commands as the menus and the mouse, typed. It reads what the console shows.
+use std::path::PathBuf;
+
+use egui::{Pos2, pos2};
+
+use crate::doc::{Doc, Edit, KINDS, Kind, NodeId};
+use crate::expr;
+use crate::menus::{Cmd, NAMES};
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Line {
+    Edit(Edit),
+    Cmd(Cmd),
+    /// An image or a project.
+    Open(PathBuf),
+    SaveAs(PathBuf),
+    Export(NodeId),
+    /// Sets the selected Pixel Math node, or adds one after the selected node.
+    Math(String),
+}
+
+/// Graph commands, for `help`.
+const USAGE: &[&str] = &[
+    "add <kind> [x y]",
+    "insert <kind> <node>",
+    "delete | duplicate | view | bypass | freeze <node>",
+    "move <node> <x> <y>",
+    "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
+    "connect <node> <node>[:input]",
+    "disconnect <node>[:input]",
+    "add_row <node>     remove_row <node> <row>",
+    "pm \"<expression>\"     Pixel Math on the selected node",
+    "open <file>     save <file>     export [node]",
+];
+
+pub fn help() -> Vec<String> {
+    let kinds: Vec<_> = KINDS.iter().map(|k| k.id()).collect();
+    let names: Vec<_> = NAMES.iter().map(|n| n.0).collect();
+    let mut out: Vec<String> = USAGE.iter().map(|s| s.to_string()).collect();
+    out.push(format!("Kinds: {}", kinds.join(" ")));
+    out.push(format!("Without values: {}", names.join(" ")));
+    out
+}
+
+fn unquote(s: &str) -> &str {
+    s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(s)
+}
+
+/// `middle` is where a new node goes when no position is given.
+pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
+    let line = line.trim();
+    let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let (verb, rest) = (verb.to_lowercase(), rest.trim());
+    if rest.is_empty()
+        && let Some((_, cmd)) = NAMES.iter().find(|n| n.0 == verb)
+    {
+        return Ok(Line::Cmd(*cmd));
+    }
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let usage = || {
+        let line = USAGE.iter().find(|u| u.split_whitespace().any(|w| w == verb));
+        line.map_or(format!("\"{verb}\" is not a command; try help"), |u| format!("usage: {u}"))
+    };
+    let count = |range: std::ops::RangeInclusive<usize>| {
+        if range.contains(&words.len()) { Ok(()) } else { Err(usage()) }
+    };
+    let number = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(usage);
+    let kind = |s: &str| Kind::from_id(s).ok_or_else(|| format!("there is no kind of node \"{s}\"; try help"));
+    // `blend_1:2` is the second input of that node. Without a number it is the first.
+    let socket = |s: &str| -> Result<(NodeId, usize), String> {
+        let (name, input) = s.split_once(':').unwrap_or((s, "1"));
+        let input: usize = input.parse().ok().filter(|i| *i > 0).ok_or_else(usage)?;
+        Ok((doc.find(name)?, input - 1))
+    };
+    let one = || count(1..=1).and_then(|_| doc.find(words[0]));
+    Ok(Line::Edit(match verb.as_str() {
+        "add" => {
+            count(1..=3)?;
+            let pos = match words[1..] {
+                [] => middle,
+                [x, y] => pos2(number(x)?, number(y)?),
+                _ => return Err(usage()),
+            };
+            Edit::Add { kind: kind(words[0])?, pos }
+        }
+        "insert" => {
+            count(2..=2)?;
+            Edit::Insert { kind: kind(words[0])?, after: doc.find(words[1])? }
+        }
+        "delete" => Edit::Delete(one()?),
+        "duplicate" => Edit::Duplicate(one()?),
+        "view" => Edit::View(one()?),
+        "bypass" => Edit::Bypass(one()?),
+        "freeze" => Edit::Freeze(one()?),
+        "add_row" => Edit::AddRow(one()?),
+        "remove_row" => {
+            count(2..=2)?;
+            let row: usize = words[1].parse().ok().filter(|r| *r > 0).ok_or_else(usage)?;
+            Edit::RemoveRow { id: doc.find(words[0])?, row: row - 1 }
+        }
+        "move" => {
+            count(3..=3)?;
+            Edit::Move { id: doc.find(words[0])?, pos: pos2(number(words[1])?, number(words[2])?) }
+        }
+        "connect" => {
+            count(2..=2)?;
+            let (to, input) = socket(words[1])?;
+            Edit::Connect { from: doc.find(words[0])?, to, input }
+        }
+        "disconnect" => {
+            count(1..=1)?;
+            let (to, input) = socket(words[0])?;
+            Edit::Disconnect { to, input }
+        }
+        "set" => {
+            let (target, value) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
+            let (node, param) = target.split_once('.').ok_or_else(usage)?;
+            set(doc, doc.find(node)?, &param.to_lowercase(), value.trim())?
+        }
+        "pm" if !rest.is_empty() => return Ok(Line::Math(unquote(rest).into())),
+        "open" if !rest.is_empty() => return Ok(Line::Open(unquote(rest).into())),
+        "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
+        "export" => return one().map(Line::Export),
+        _ => return Err(usage()),
+    }))
+}
+
+fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
+    let n = &doc.nodes[&id];
+    if param == "mix" && n.kind.has_strip() {
+        let value = expr::number(text, n.mix)?;
+        return if (0.0..=1.0).contains(&value) {
+            Ok(Edit::Mix { id, value })
+        } else {
+            Err("mix goes from 0 to 1".into())
+        };
+    }
+    let name = |i: usize| {
+        let row = if n.kind == Kind::Blend { format!("{}", i / 2 + 1) } else { String::new() };
+        format!("{}{row}", n.param(i).name)
+    };
+    let names: Vec<String> = (0..n.params.len()).map(name).collect();
+    // `opacity` alone means row 1.
+    let found = names.iter().position(|p| p == param).or_else(|| names.iter().position(|p| *p == format!("{param}1")));
+    let i = found.ok_or_else(|| {
+        let mix = if n.kind.has_strip() { ", mix" } else { "" };
+        format!("{} has no \"{param}\", only {}{mix}", n.name, names.join(", "))
+    })?;
+    let value = n.param(i).read(text, &|t| expr::number(t, n.float(i)))?;
+    Ok(Edit::Set { id, param: i, value })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{History, Value};
+
+    fn doc() -> Doc {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Add { kind: Kind::Math, pos: Pos2::ZERO }).unwrap();
+        d
+    }
+    fn line(s: &str) -> Result<Line, String> {
+        parse(&doc(), s, pos2(7.0, 8.0))
+    }
+
+    #[test]
+    fn the_console_text_of_every_edit_can_be_typed() {
+        let d = doc();
+        for e in [
+            Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 8.0) },
+            Edit::Insert { kind: Kind::Math, after: 1 },
+            Edit::Delete(3),
+            Edit::Duplicate(4),
+            Edit::Move { id: 1, pos: pos2(-40.0, 12.0) },
+            Edit::Set { id: 0, param: 0, value: Value::Path(r"D:\my images\m 42.tif".into()) },
+            Edit::Set { id: 1, param: 1, value: Value::Float(-0.25) },
+            Edit::Set { id: 2, param: 0, value: Value::Choice(2) },
+            Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [0.5, 0.75], [1.0, 1.0]]) },
+            Edit::Set { id: 4, param: 0, value: Value::Choice(3) },
+            Edit::Set { id: 4, param: 1, value: Value::Float(0.5) },
+            Edit::Set { id: 5, param: 1, value: Value::Choice(1) },
+            Edit::Set { id: 6, param: 0, value: Value::Expr("G = min(G, (R + B) / 2)".into()) },
+            Edit::Mix { id: 3, value: 0.75 },
+            Edit::Connect { from: 0, to: 4, input: 1 },
+            Edit::Disconnect { to: 4, input: 1 },
+            Edit::View(2),
+            Edit::Bypass(2),
+            Edit::Freeze(2),
+            Edit::AddRow(4),
+            Edit::RemoveRow { id: 4, row: 1 },
+        ] {
+            let text = e.text(&d);
+            assert_eq!(line(&text), Ok(Line::Edit(e)), "{text}");
+        }
+    }
+
+    #[test]
+    fn short_forms_work() {
+        assert_eq!(line("UNDO"), Ok(Line::Cmd(Cmd::Undo)));
+        assert_eq!(line("delete"), Ok(Line::Cmd(Cmd::Delete)));
+        assert_eq!(line("connect read_1 write_1"), Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0 })));
+        let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
+        assert_eq!(line("set layer_blend_1.opacity v * 2"), Ok(Line::Edit(opacity)));
+        assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
+        assert_eq!(line("open a b.tif"), Ok(Line::Open("a b.tif".into())));
+        assert_eq!(line("export write_1"), Ok(Line::Export(5)));
+    }
+
+    #[test]
+    fn mistakes_are_explained() {
+        for (s, part) in [
+            ("frobnicate 3", "not a command"),
+            ("add teapot", "no kind of node"),
+            ("view nothing_1", "there is no node"),
+            ("set exposure_1.expo 1", "only exposure, offset, gamma, mix"),
+            ("set exposure_1.exposure 99", "goes from -10 to 10"),
+            ("set exposure_1.exposure", "usage: set"),
+            ("set layer_blend_1.mode1 glow", "one of: normal"),
+            ("set pixel_math_1.expression v +", "not finished"),
+            ("set curves_1.curve 0,0 1", "list of points"),
+            ("set exposure_1.mix 3", "from 0 to 1"),
+            ("connect read_1 write_1:0", "usage: connect"),
+            ("move read_1 1", "usage: move"),
+            ("move read_1 inf 0", "usage: move"),
+        ] {
+            let e = line(s).unwrap_err();
+            assert!(e.contains(part), "{s}: {e}");
+        }
+    }
+}

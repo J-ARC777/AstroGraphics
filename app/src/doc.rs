@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use egui::{Pos2, pos2, vec2};
 
+use crate::expr::Program;
 use crate::graph::{Class, Ty};
 
 pub type NodeId = u32;
@@ -18,9 +19,12 @@ pub enum Kind {
     Blur,
     Blend,
     Write,
+    Math,
 }
 
-pub const KINDS: [Kind; 6] = [Kind::Read, Kind::Exposure, Kind::Curves, Kind::Blur, Kind::Blend, Kind::Write];
+/// In menu order.
+pub const KINDS: [Kind; 7] =
+    [Kind::Read, Kind::Write, Kind::Exposure, Kind::Curves, Kind::Blur, Kind::Blend, Kind::Math];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
@@ -29,6 +33,8 @@ pub enum Value {
     Path(PathBuf),
     /// Control points, sorted by x.
     Curve(Vec<[f32; 2]>),
+    /// A Pixel Math program.
+    Expr(String),
 }
 
 pub enum ParamKind {
@@ -37,6 +43,7 @@ pub enum ParamKind {
     Open,
     Save,
     Curve,
+    Expr,
 }
 
 pub struct Param {
@@ -51,12 +58,19 @@ impl Param {
             ParamKind::Choice(_) => Value::Choice(0),
             ParamKind::Open | ParamKind::Save => Value::Path(PathBuf::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
+            ParamKind::Expr => Value::Expr("v".into()),
         }
     }
 
-    fn accepts(&self, v: &Value) -> bool {
-        match (&self.kind, v) {
-            (ParamKind::Float { min, max, .. }, Value::Float(v)) => (min..=max).contains(&v),
+    fn check(&self, v: &Value) -> Result<(), String> {
+        let ok = match (&self.kind, v) {
+            (ParamKind::Float { min, max, .. }, Value::Float(v)) => {
+                return if (min..=max).contains(&v) {
+                    Ok(())
+                } else {
+                    Err(format!("{} goes from {min} to {max}", self.name))
+                };
+            }
             (ParamKind::Choice(o), Value::Choice(i)) => *i < o.len(),
             (ParamKind::Open | ParamKind::Save, Value::Path(_)) => true,
             (ParamKind::Curve, Value::Curve(p)) => {
@@ -64,8 +78,48 @@ impl Param {
                     && p.iter().flatten().all(|v| v.is_finite())
                     && p.windows(2).all(|q| q[1][0] > q[0][0])
             }
+            (ParamKind::Expr, Value::Expr(s)) => return Program::parse(s).map(|_| ()),
             _ => false,
+        };
+        if ok { Ok(()) } else { Err(format!("that value is not valid for {}", self.name)) }
+    }
+
+    /// The value as the console and project files show it.
+    pub fn show(&self, v: &Value) -> String {
+        match (v, &self.kind) {
+            (Value::Float(v), _) => format!("{v}"),
+            (Value::Choice(i), ParamKind::Choice(o)) => o[*i].to_lowercase(),
+            (Value::Choice(i), _) => format!("{i}"),
+            (Value::Path(p), _) => format!("\"{}\"", p.display()),
+            (Value::Curve(c), _) => c.iter().map(|[x, y]| format!("{x},{y}")).collect::<Vec<_>>().join(" "),
+            (Value::Expr(s), _) => format!("\"{s}\""),
         }
+    }
+
+    /// Reads what [`Param::show`] writes. `number` reads a number.
+    pub fn read(&self, text: &str, number: &dyn Fn(&str) -> Result<f32, String>) -> Result<Value, String> {
+        let text = text.trim();
+        let bare = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
+        let value = match self.kind {
+            ParamKind::Float { .. } => Value::Float(number(text)?),
+            ParamKind::Choice(o) => Value::Choice(
+                o.iter()
+                    .position(|n| n.eq_ignore_ascii_case(bare))
+                    .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
+            ),
+            ParamKind::Open | ParamKind::Save => Value::Path(bare.into()),
+            ParamKind::Expr => Value::Expr(bare.into()),
+            ParamKind::Curve => {
+                let point = |p: &str| {
+                    let (x, y) = p.split_once(',')?;
+                    Some([x.parse().ok()?, y.parse().ok()?])
+                };
+                let points: Option<Vec<_>> = bare.split_whitespace().map(point).collect();
+                Value::Curve(points.ok_or("a curve is a list of points, such as 0,0 0.5,0.6 1,1")?)
+            }
+        };
+        self.check(&value)?;
+        Ok(value)
     }
 }
 
@@ -88,7 +142,53 @@ impl Kind {
             Kind::Blur => "GAUSS BLUR",
             Kind::Blend => "LAYER BLEND",
             Kind::Write => "WRITE",
+            Kind::Math => "PIXEL MATH",
         }
+    }
+
+    /// The name in commands and project files.
+    pub fn id(self) -> String {
+        plain(self.name())
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        KINDS.into_iter().find(|k| k.id() == id.to_lowercase())
+    }
+
+    /// Category in the search dialog. These are the groups of the node shelf.
+    pub fn group(self) -> &'static str {
+        match self {
+            Kind::Read | Kind::Write => "INPUT / OUTPUT",
+            Kind::Exposure | Kind::Curves => "TONE",
+            Kind::Blur => "BLUR",
+            Kind::Blend => "COMPOSITING",
+            Kind::Math => "HELPERS",
+        }
+    }
+
+    /// What the node does, and other words people may search for.
+    pub fn about(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Read => ("Loads a TIFF or FITS image.", "open load import input file"),
+            Kind::Write => ("Saves its input as TIFF or FITS when you press EXPORT.", "save export output file"),
+            Kind::Exposure => {
+                ("Brightens or darkens in stops, shifts the black level, and sets gamma.", "gain brightness levels")
+            }
+            Kind::Curves => ("Maps values through a smooth curve, for all channels or one.", "contrast tone levels"),
+            Kind::Blur => ("Smooths the image with a bell-shaped kernel.", "gaussian smooth soften"),
+            Kind::Blend => (
+                "Stacks layers on a base image. Each row has a blend mode, opacity and mask.",
+                "merge composite screen add multiply layers",
+            ),
+            Kind::Math => (
+                "Computes each pixel from a formula that can read up to three images.",
+                "expression formula combine channels mask",
+            ),
+        }
+    }
+
+    /// Can show its effect inside a region, over its own input.
+    pub fn previews(self) -> bool {
+        self.class() == Class::Live
     }
 
     pub fn class(self) -> Class {
@@ -101,7 +201,7 @@ impl Kind {
     /// Pixel ops that get the host's mix and mask strip. Layer Blend has an opacity and a mask
     /// in each row, which do the same job.
     pub fn has_strip(self) -> bool {
-        matches!(self, Kind::Exposure | Kind::Curves | Kind::Blur)
+        matches!(self, Kind::Exposure | Kind::Curves | Kind::Blur | Kind::Math)
     }
 
     /// Parameters of the node. For Layer Blend, the parameters of one row.
@@ -128,8 +228,14 @@ impl Kind {
             Kind::Blur => BLUR,
             Kind::Blend => BLEND,
             Kind::Write => WRITE,
+            Kind::Math => &[Param { name: "expression", kind: ParamKind::Expr }],
         }
     }
+}
+
+/// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
+pub fn plain(name: &str) -> String {
+    name.to_lowercase().replace(' ', "_")
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -147,7 +253,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn new(kind: Kind, name: String, pos: Pos2) -> Self {
+    pub fn new(kind: Kind, name: String, pos: Pos2) -> Self {
         let params = kind.params().iter().map(Param::default).collect();
         let mut n = Self { kind, name, pos, params, mix: 1.0, inputs: vec![], bypass: false, frozen: None };
         n.inputs = vec![None; n.sockets().len()];
@@ -173,6 +279,7 @@ impl Node {
                 (0..self.rows()).for_each(|_| v.extend([Ty::Image, Ty::Mask]));
                 v
             }
+            Kind::Math => vec![Ty::Image, Ty::Mask, Ty::Image, Ty::Image],
             _ => vec![Ty::Image, Ty::Mask],
         }
     }
@@ -186,6 +293,9 @@ impl Node {
     }
     pub fn choice(&self, i: usize) -> usize {
         if let Value::Choice(v) = self.params[i] { v } else { 0 }
+    }
+    pub fn expr(&self) -> &str {
+        if let Some(Value::Expr(s)) = self.params.first() { s } else { "" }
     }
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
@@ -204,6 +314,7 @@ impl Node {
                 format!("{} points", p.len())
             }
             Kind::Blur => format!("radius {:.1}", self.float(0)),
+            Kind::Math => self.expr().to_owned(),
             Kind::Blend => {
                 let n = self.rows();
                 format!("{n} row{} · {}", if n == 1 { "" } else { "s" }, MODES[self.choice(0)].to_lowercase())
@@ -226,19 +337,47 @@ pub struct Doc {
 /// A graph command. Every change to the graph is one of these.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Edit {
-    Add { kind: Kind, pos: Pos2 },
+    Add {
+        kind: Kind,
+        pos: Pos2,
+    },
+    /// Adds a node after another one. What that one fed now takes the new node's output.
+    Insert {
+        kind: Kind,
+        after: NodeId,
+    },
     Delete(NodeId),
     Duplicate(NodeId),
-    Move { id: NodeId, pos: Pos2 },
-    Set { id: NodeId, param: usize, value: Value },
-    Mix { id: NodeId, value: f32 },
-    Connect { from: NodeId, to: NodeId, input: usize },
-    Disconnect { to: NodeId, input: usize },
+    Move {
+        id: NodeId,
+        pos: Pos2,
+    },
+    Set {
+        id: NodeId,
+        param: usize,
+        value: Value,
+    },
+    Mix {
+        id: NodeId,
+        value: f32,
+    },
+    Connect {
+        from: NodeId,
+        to: NodeId,
+        input: usize,
+    },
+    Disconnect {
+        to: NodeId,
+        input: usize,
+    },
     View(NodeId),
     Bypass(NodeId),
     Freeze(NodeId),
     AddRow(NodeId),
-    RemoveRow { id: NodeId, row: usize },
+    RemoveRow {
+        id: NodeId,
+        row: usize,
+    },
 }
 
 impl Edit {
@@ -254,26 +393,23 @@ impl Edit {
 
     /// The command as the console shows it.
     pub fn text(&self, doc: &Doc) -> String {
-        let name = |id: &NodeId| doc.nodes.get(id).map_or("?".into(), |n| n.name.to_lowercase().replace(' ', "_"));
+        let name = |id: &NodeId| doc.nodes.get(id).map_or("?".into(), |n| plain(&n.name));
         match self {
-            Edit::Add { kind, .. } => format!("add {}", kind.name().to_lowercase().replace(' ', "_")),
+            Edit::Add { kind, .. } => format!("add {}", kind.id()),
+            Edit::Insert { kind, after } => format!("insert {} {}", kind.id(), name(after)),
             Edit::Delete(id) => format!("delete {}", name(id)),
             Edit::Duplicate(id) => format!("duplicate {}", name(id)),
             Edit::Move { id, pos } => format!("move {} {:.0} {:.0}", name(id), pos.x, pos.y),
             Edit::Set { id, param, value } => {
-                let n = &doc.nodes.get(id);
-                let p = n.map_or("?", |n| n.param(*param).name);
-                let row = n.filter(|n| n.kind == Kind::Blend).map_or(String::new(), |_| format!("{}", param / 2 + 1));
-                let v = match (value, n.map(|n| &n.param(*param).kind)) {
-                    (Value::Float(v), _) => format!("{v}"),
-                    (Value::Choice(i), Some(ParamKind::Choice(o))) => o[*i].to_lowercase(),
-                    (Value::Choice(i), _) => format!("{i}"),
-                    (Value::Path(p), _) => format!("\"{}\"", p.display()),
-                    (Value::Curve(c), _) => {
-                        c.iter().map(|[x, y]| format!("{x:.3},{y:.3}")).collect::<Vec<_>>().join(" ")
-                    }
+                let Some(n) = doc.nodes.get(id) else { return "set ?".into() };
+                let p = n.param(*param);
+                let row = if n.kind == Kind::Blend { format!("{}", param / 2 + 1) } else { String::new() };
+                // Points dragged with the mouse have many digits that say nothing.
+                let v = match value {
+                    Value::Curve(c) => c.iter().map(|[x, y]| format!("{x:.3},{y:.3}")).collect::<Vec<_>>().join(" "),
+                    v => p.show(v),
                 };
-                format!("set {}.{p}{row} {v}", name(id))
+                format!("set {}.{}{row} {v}", name(id), p.name)
             }
             Edit::Mix { id, value } => format!("set {}.mix {value:.2}", name(id)),
             Edit::Connect { from, to, input } => format!("connect {} {}:{}", name(from), name(to), input + 1),
@@ -297,8 +433,14 @@ impl Doc {
     /// One of each node, wired up. The view starts on Exposure.
     pub fn starter() -> Self {
         let mut d = Self::default();
-        let xs = [(0, 80), (1, 80), (2, 80), (3, 230), (4, 80), (5, 80)];
-        for (kind, (x, y)) in KINDS.into_iter().zip(xs) {
+        for (kind, x, y) in [
+            (Kind::Read, 0, 80),
+            (Kind::Exposure, 1, 80),
+            (Kind::Curves, 2, 80),
+            (Kind::Blur, 3, 230),
+            (Kind::Blend, 4, 80),
+            (Kind::Write, 5, 80),
+        ] {
             d.add(kind, pos2(24.0 + 360.0 * x as f32, y as f32));
         }
         for (from, to, input) in [(0, 1, 0), (1, 2, 0), (2, 3, 0), (2, 4, 0), (3, 4, 1), (4, 5, 0)] {
@@ -336,6 +478,61 @@ impl Doc {
         self.nodes.get_mut(&id).map(Arc::make_mut).ok_or_else(|| "that node no longer exists".into())
     }
 
+    /// A graph read from a file. Checks everything the commands would have checked.
+    pub fn build(nodes: BTreeMap<NodeId, Arc<Node>>, viewed: Option<NodeId>) -> Result<Self, String> {
+        let next_id =
+            nodes.keys().next_back().map_or(Some(0), |i| i.checked_add(1)).ok_or("a node number is too large")?;
+        let d = Self { nodes, viewed, next_id };
+        if d.viewed.is_some_and(|v| !d.nodes.contains_key(&v)) {
+            return Err("the viewed node does not exist".into());
+        }
+        for (id, n) in &d.nodes {
+            let wrong = |what: &str| format!("{}: {what}", n.name);
+            let per = n.kind.params().len();
+            let most = if n.kind == Kind::Blend { MAX_ROWS } else { 1 };
+            let rows = n.params.len().is_multiple_of(per) && (1..=most).contains(&(n.params.len() / per));
+            if !rows || n.inputs.len() != n.sockets().len() {
+                return Err(wrong("wrong number of rows or inputs"));
+            }
+            for (i, v) in n.params.iter().enumerate() {
+                n.param(i).check(v).map_err(|e| wrong(&e))?;
+            }
+            if !(0.0..=1.0).contains(&n.mix) || !n.pos.is_finite() {
+                return Err(wrong("the mix or position is not valid"));
+            }
+            for (from, socket) in n.inputs.iter().zip(n.sockets()) {
+                let Some(from) = from else { continue };
+                if !d.nodes.get(from).and_then(|f| f.output()).is_some_and(|o| accepts(o, socket)) {
+                    return Err(wrong("an input comes from a node that cannot feed it"));
+                }
+                if d.is_upstream(*id, *from) {
+                    return Err(wrong("the wires make a loop"));
+                }
+            }
+        }
+        Ok(d)
+    }
+
+    /// Whether both hold the very same nodes. Undo brings back the same ones.
+    pub fn same_nodes(&self, other: &Self) -> bool {
+        let pairs = self.nodes.iter().zip(&other.nodes);
+        self.nodes.len() == other.nodes.len() && pairs.into_iter().all(|(a, b)| a.0 == b.0 && Arc::ptr_eq(a.1, b.1))
+    }
+
+    /// Finds a node by its name in commands.
+    pub fn find(&self, name: &str) -> Result<NodeId, String> {
+        let name = plain(name);
+        let found = self.nodes.iter().find(|(_, n)| plain(&n.name) == name);
+        found.map(|(id, _)| *id).ok_or_else(|| format!("there is no node \"{name}\""))
+    }
+
+    /// The node and everything above it, following the first input up to the source.
+    pub fn chain(&self, id: NodeId) -> Vec<NodeId> {
+        std::iter::successors(Some(id), |i| self.nodes.get(i)?.inputs.first().copied().flatten())
+            .filter(|i| self.nodes.contains_key(i))
+            .collect()
+    }
+
     pub fn last_added(&self) -> Option<NodeId> {
         self.nodes.keys().next_back().copied()
     }
@@ -366,6 +563,37 @@ impl Doc {
             Edit::Add { kind, pos } => {
                 self.add(*kind, *pos);
             }
+            Edit::Insert { kind, after } => {
+                let from = self.nodes.get(after).ok_or("that node no longer exists")?.clone();
+                let fresh = Node::new(*kind, String::new(), from.pos);
+                let fits = |o: Option<Ty>, i: Option<&Ty>| o.zip(i).is_some_and(|(o, i)| accepts(o, *i));
+                if !fits(from.output(), fresh.sockets().first()) {
+                    return Err(format!("{} cannot follow {}", kind.name(), from.name));
+                }
+                let pos = from.pos + vec2(360.0, 0.0);
+                let fed: Vec<(NodeId, usize)> = (self.nodes.iter())
+                    .flat_map(|(i, n)| (0..n.inputs.len()).filter(|k| n.inputs[*k] == Some(*after)).map(|k| (*i, k)))
+                    .collect();
+                // Make room if the place is taken.
+                let near = |n: &Node| (n.pos.x - pos.x).abs() < 330.0 && (n.pos.y - pos.y).abs() < 130.0;
+                if self.nodes.iter().any(|(i, n)| i != after && near(n)) {
+                    let below: Vec<_> =
+                        self.nodes.keys().copied().filter(|i| i != after && self.is_upstream(*after, *i)).collect();
+                    for i in below {
+                        self.node_mut(i)?.pos.x += 360.0;
+                    }
+                }
+                let new = self.add(*kind, pos);
+                self.node_mut(new)?.inputs[0] = Some(*after);
+                if fresh.output().is_some() {
+                    for (i, k) in fed {
+                        self.node_mut(i)?.inputs[k] = Some(new);
+                    }
+                    if self.viewed == Some(*after) {
+                        self.viewed = Some(new);
+                    }
+                }
+            }
             Edit::Delete(id) => {
                 let gone = self.nodes.remove(id).ok_or("that node no longer exists")?;
                 // Nodes fed by the deleted one take its first input, so a chain stays connected.
@@ -390,9 +618,10 @@ impl Doc {
             Edit::Move { id, pos } => self.node_mut(*id)?.pos = *pos,
             Edit::Set { id, param, value } => {
                 let n = self.node_mut(*id)?;
-                if *param >= n.params.len() || !n.param(*param).accepts(value) {
-                    return Err(format!("{}: that value is not valid here", n.name));
+                if *param >= n.params.len() {
+                    return Err(format!("{} has no such parameter", n.name));
                 }
+                n.param(*param).check(value).map_err(|e| format!("{}: {e}", n.name))?;
                 n.params[*param] = value.clone();
             }
             Edit::Mix { id, value } => self.node_mut(*id)?.mix = value.clamp(0.0, 1.0),
@@ -511,6 +740,7 @@ impl<'a> Keys<'a> {
                 Value::Float(v) => v.to_bits().hash(&mut h),
                 Value::Choice(v) => v.hash(&mut h),
                 Value::Path(p) => (p, (self.stat)(p)).hash(&mut h),
+                Value::Expr(s) => s.hash(&mut h),
                 Value::Curve(c) => c.iter().flatten().for_each(|v| v.to_bits().hash(&mut h)),
             }
         }
@@ -669,6 +899,8 @@ mod tests {
             Edit::Disconnect { to: 5, input: 0 },
             Edit::View(6),
             Edit::Delete(6),
+            Edit::Insert { kind: Kind::Math, after: 1 },
+            Edit::Insert { kind: Kind::Write, after: 0 },
             Edit::Delete(2),
         ];
         let (mut d, mut h) = (Doc::starter(), History::default());
@@ -720,11 +952,28 @@ mod tests {
             Edit::Freeze(5),
             Edit::RemoveRow { id: 4, row: 0 },
             Edit::Delete(99),
+            Edit::Insert { kind: Kind::Read, after: 1 },
+            Edit::Insert { kind: Kind::Blur, after: 5 },
         ] {
             assert!(h.run(&mut d, e.clone()).is_err(), "{e:?} was accepted");
         }
         assert_eq!(d, before);
         assert!(h.undo(&mut d).is_none());
+    }
+
+    #[test]
+    fn insert_goes_between_a_node_and_all_it_feeds() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        run(&mut d, &mut h, Edit::Insert { kind: Kind::Math, after: 2 });
+        assert_eq!(d.nodes[&6].inputs[0], Some(2));
+        assert_eq!((d.nodes[&3].inputs[0], d.nodes[&4].inputs[0]), (Some(6), Some(6)));
+        assert_eq!(d.nodes[&4].inputs[1], Some(3), "other wires stay");
+        let pos: Vec<_> = d.nodes.values().map(|n| n.pos).collect();
+        for (i, a) in pos.iter().enumerate() {
+            let apart = |b: &Pos2| (a.x - b.x).abs() >= 330.0 || (a.y - b.y).abs() >= 130.0;
+            assert!(pos[i + 1..].iter().all(apart), "nodes overlap");
+        }
+        assert_eq!(d.chain(5), [5, 4, 6, 2, 1, 0]);
     }
 
     #[test]

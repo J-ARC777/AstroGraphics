@@ -5,19 +5,23 @@ use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use eframe::{egui_wgpu, wgpu};
-use egui::{Color32, Frame, Margin, Panel, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use crate::bench::Bench;
+use crate::cli::{self, Line};
 use crate::doc::{DEPTHS, Doc, Edit, History, Keys, Kind, NodeId, Ran, Value, sources};
-use crate::engine::{Engine, Img, Msg, Status, Summary};
+use crate::engine::{Engine, Gate, Img, Msg, Status, Summary};
+use crate::expr::{self, Program};
 use crate::graph::{Class, Graph, Node, State, Wire};
 use crate::image_io::{self, is_image};
 use crate::menus::{Cmd, MENUS, SHORTCUTS};
 use crate::metrics::{FrameClock, Latency};
 use crate::play::{Act, Play};
+use crate::project::{self, is_project};
 use crate::props::{self, Ask};
+use crate::search::{Did, Search};
 use crate::theme::{self, *};
-use crate::viewer::{self, Mode, Stretch, View};
+use crate::viewer::{self, Compare, Layout, Mode, Stretch, View};
 use crate::{Args, win};
 
 pub struct App {
@@ -26,14 +30,28 @@ pub struct App {
     doc: Doc,
     history: History,
     engine: Engine,
+    gate: Arc<Gate>,
+    /// Window size of the last frame, in pixels.
+    size: [u32; 2],
     status: Status,
     /// What the viewer shows.
     shown: Option<Arc<Img>>,
+    /// What it is compared with.
+    reference: Option<Arc<Img>>,
+    layout: Layout,
+    /// Split used when A/B is turned on.
+    split: Compare,
+    /// The reference node for A/B. None is the source.
+    against: Option<NodeId>,
     summary: Option<Summary>,
     /// Text in place of the image.
     hint: String,
     /// The last request, to send a new one only when the pixels can differ.
-    asked: Option<(NodeId, u64)>,
+    asked: Option<Want>,
+    /// Answers to requests before this one are about another image.
+    since: u64,
+    /// The last request, until its full image, its failure or a cancel arrives.
+    waiting: Option<u64>,
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
@@ -42,10 +60,22 @@ pub struct App {
     written: HashMap<NodeId, u64>,
     /// The last log line is an edit that the current gesture may still change.
     log_open: bool,
-    picked: Option<mpsc::Receiver<(Pick, PathBuf)>>,
+    /// Results of dialogs and file work on other threads, and how many are open.
+    done: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
+    busy: usize,
     /// The open file and the images next to it.
     folder: (PathBuf, Vec<PathBuf>),
-    listing: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    /// The project file, and the graph as it was last saved or opened.
+    project: Option<PathBuf>,
+    saved: Doc,
+    /// Waits for an answer about unsaved changes.
+    asking: Option<Leave>,
+    /// Goes on once the project is saved.
+    after_save: Option<Leave>,
+    quitting: bool,
+    search: Option<Search>,
+    tab: bool,
+    cli: Cli,
     view: View,
     stretch: Stretch,
     graph: Graph,
@@ -58,7 +88,7 @@ pub struct App {
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
     show: [bool; 3], // filmstrip, properties, console
-    graph_size: Vec2,
+    graph_rect: Rect,
     bench: Option<Bench>,
     play: Option<Play>,
     args: Args,
@@ -74,6 +104,39 @@ enum Pick {
         node: NodeId,
         export: bool,
     },
+    Project,
+    SaveProject,
+}
+
+/// What other threads report back.
+enum Done {
+    Picked(Pick, PathBuf),
+    Dismissed,
+    Listed(Vec<PathBuf>),
+    Saved(PathBuf, Doc),
+    Loaded(PathBuf, Doc),
+    Failed(String),
+}
+
+/// Things that drop the current graph.
+#[derive(Clone)]
+enum Leave {
+    New,
+    Open(Option<PathBuf>),
+    Exit,
+}
+
+/// A node, its key, and the same for its reference.
+type Want = (NodeId, u64, Option<(NodeId, u64)>);
+
+/// The command prompt.
+#[derive(Default)]
+struct Cli {
+    text: String,
+    past: Vec<String>,
+    /// How far back in `past` the prompt is.
+    back: usize,
+    focus: bool,
 }
 
 const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O";
@@ -89,28 +152,59 @@ impl App {
         let memory = win::memory_gb();
         // A quarter of the memory: the graphics chip shares it with everything else.
         let budget = (memory.map_or(16.0, |m| m.1) / 4.0).clamp(1.0, 8.0) as f64 * (1u64 << 30) as f64;
+        use wgpu::rwh::{HasWindowHandle as _, RawWindowHandle};
+        let window = match cc.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+            _ => 0,
+        };
+        let gate = Arc::new(Gate::new(window));
+        let held = gate.clone();
+        gpu.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            // The gate makes this rare. The surface stays as it was, and egui tries again.
+            if e.to_string().contains("before reconfiguring the Surface") {
+                held.hold();
+            } else {
+                panic!("{e}");
+            }
+        }));
         let ctx = cc.egui_ctx.clone();
         let wake = Arc::new(move || ctx.request_repaint());
         let mut app = Self {
-            engine: Engine::new(gpu.device.clone(), gpu.queue.clone(), budget as u64, wake),
+            engine: Engine::new(gpu.device.clone(), gpu.queue.clone(), budget as u64, wake, gate.clone()),
+            gate,
+            size: [0; 2],
             doc: if args.bench { Doc::fifty() } else { Doc::starter() },
             history: History::default(),
             status: Status::default(),
             shown: None,
+            reference: None,
+            layout: Layout::default(),
+            split: Compare::Wipe,
+            against: None,
             summary: None,
             hint: WELCOME.into(),
             asked: None,
+            since: 0,
+            waiting: None,
             subject: Default::default(),
             restretch: true,
             errors: HashMap::new(),
             written: HashMap::new(),
             log_open: false,
             folder: Default::default(),
-            listing: None,
+            project: None,
+            saved: Doc::default(),
+            asking: None,
+            after_save: None,
+            quitting: false,
+            search: None,
+            tab: false,
+            cli: Cli::default(),
             gpu_name: format!("{kind} · {}", format!("{:?}", info.backend).to_uppercase()),
             latency: Latency::new(gpu.device.clone(), cc.egui_ctx.clone()),
             gpu,
-            picked: None,
+            done: mpsc::channel(),
+            busy: 0,
             view: View { zoom: 1.0, center: Vec2::ZERO, fit: true },
             stretch: Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![] },
             graph: Graph::new(Some(1)),
@@ -121,15 +215,16 @@ impl App {
             memory_at: Instant::now(),
             log: vec![],
             show: [true; 3],
-            graph_size: Vec2::ZERO,
+            graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
             play: args.play.as_ref().map(|p| Play::new(&std::fs::read_to_string(p).expect("no script"))),
             args,
             frames_shown: 0,
         };
         app.log(format!("gpu   {} ({:?}, driver {})", info.name, info.backend, info.driver_info), TEXT);
+        app.saved = app.doc.clone();
         if let Some(f) = app.args.file.clone() {
-            app.open(&cc.egui_ctx, None, f);
+            app.open_any(&cc.egui_ctx, f);
         }
         app
     }
@@ -145,7 +240,7 @@ impl App {
     /// Runs a graph command. Everything that changes the graph goes through here.
     /// False if it was refused.
     fn edit(&mut self, edit: Edit) -> bool {
-        let added = matches!(edit, Edit::Add { .. } | Edit::Duplicate(_));
+        let added = matches!(edit, Edit::Add { .. } | Edit::Insert { .. } | Edit::Duplicate(_));
         match self.history.run(&mut self.doc, edit) {
             Ok(Ran::New(text)) => {
                 self.log(format!("> {text}"), TEXT);
@@ -167,6 +262,88 @@ impl App {
         true
     }
 
+    /// Runs `work` on another thread; the result comes back through `poll`.
+    fn background(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Done + Send + 'static) {
+        let (tx, ctx) = (self.done.0.clone(), ctx.clone());
+        self.busy += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+    }
+
+    /// A project or an image.
+    fn open_any(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if is_project(&path) {
+            self.leave(ctx, Leave::Open(Some(path)));
+        } else if is_image(&path) {
+            self.open(ctx, None, path);
+        } else {
+            self.log(format!("error {}: only projects, TIFF and FITS open for now", path.display()), ERROR);
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        !self.doc.same_nodes(&self.saved)
+    }
+
+    /// Leaves the current graph, after asking about unsaved changes.
+    fn leave(&mut self, ctx: &egui::Context, to: Leave) {
+        if self.dirty() {
+            self.asking = Some(to);
+        } else {
+            self.leave_now(ctx, to);
+        }
+        ctx.request_repaint();
+    }
+
+    fn leave_now(&mut self, ctx: &egui::Context, to: Leave) {
+        match to {
+            Leave::New => self.set_doc(ctx, Doc::starter(), None),
+            Leave::Open(None) => self.pick_file(ctx, Pick::Project),
+            Leave::Open(Some(path)) => self.background(ctx, move || match project::load(&path) {
+                Ok(doc) => Done::Loaded(path, doc),
+                Err(e) => Done::Failed(e),
+            }),
+            Leave::Exit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Replaces the whole graph. This cannot be undone.
+    fn set_doc(&mut self, ctx: &egui::Context, doc: Doc, path: Option<PathBuf>) {
+        let name = path.as_ref().map_or("new project".into(), |p| format!("project {}", p.display()));
+        self.log(name, TEXT);
+        self.engine.forget();
+        (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
+        self.history = History::default();
+        (self.shown, self.reference, self.summary) = (None, None, None);
+        (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
+        self.errors.clear();
+        self.written.clear();
+        (self.graph.selected, self.graph.fit) = (self.doc.viewed, true);
+        (self.against, self.search) = (None, None);
+        let first = self.doc.nodes.values().find(|n| n.kind == Kind::Read && !n.path().as_os_str().is_empty());
+        match first.map(|n| n.path().to_path_buf()) {
+            Some(p) => self.list_folder(ctx, p),
+            None => self.folder = Default::default(),
+        }
+    }
+
+    fn save(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+        let Some(path) = path else { return self.pick_file(ctx, Pick::SaveProject) };
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let path = if is_project(&path) { path } else { path.with_added_extension(project::EXTENSION) };
+        let doc = self.doc.clone();
+        self.background(ctx, move || match project::save(&doc, &path) {
+            Ok(()) => Done::Saved(path, doc),
+            Err(e) => Done::Failed(e),
+        });
+    }
+
     /// Puts a file into a Read node: the given one, the one that feeds the selected or viewed node,
     /// any other, or a new one.
     fn open(&mut self, ctx: &egui::Context, node: Option<NodeId>, path: PathBuf) {
@@ -175,7 +352,7 @@ impl App {
         let any = || self.doc.nodes.iter().find(|(_, n)| n.kind == Kind::Read).map(|(i, _)| *i);
         let node = node.or_else(|| near(self.graph.selected)).or_else(|| near(self.doc.viewed)).or_else(any);
         let id = node.or_else(|| {
-            self.edit(Edit::Add { kind: Kind::Read, pos: self.graph.center(self.graph_size) });
+            self.edit(Edit::Add { kind: Kind::Read, pos: self.middle() });
             self.doc.last_added()
         });
         let Some(id) = id else { return };
@@ -184,21 +361,23 @@ impl App {
         if self.doc.viewed.is_none() {
             self.edit(Edit::View(id));
         }
-        // List the folder elsewhere: a network drive can take its time.
-        let (tx, rx) = mpsc::channel();
-        let (p, ctx) = (path.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(image_io::list_folder(&p));
-            ctx.request_repaint();
-        });
-        self.folder.0 = path;
-        self.listing = Some(rx);
+        self.list_folder(ctx, path);
+    }
+
+    /// On another thread: a network drive can take its time.
+    fn list_folder(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.folder.0 = path.clone();
+        self.background(ctx, move || Done::Listed(image_io::list_folder(&path)));
+    }
+
+    /// Where a node goes when nothing says where.
+    fn middle(&self) -> egui::Pos2 {
+        self.graph.center(self.graph_rect.size())
     }
 
     fn pick_file(&mut self, ctx: &egui::Context, pick: Pick) {
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let name = self.project.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        self.background(ctx, move || {
             let both: Vec<&str> = image_io::TIFF.iter().chain(image_io::FITS).copied().collect();
             let dialog = rfd::FileDialog::new();
             let path = match pick {
@@ -208,13 +387,14 @@ impl App {
                     .add_filter("FITS image", image_io::FITS)
                     .set_file_name("output.tif")
                     .save_file(),
+                Pick::Project => dialog.add_filter("Projects", &[project::EXTENSION]).pick_file(),
+                Pick::SaveProject => dialog
+                    .add_filter("Projects", &[project::EXTENSION])
+                    .set_file_name(name.unwrap_or(format!("untitled.{}", project::EXTENSION)))
+                    .save_file(),
             };
-            if let Some(p) = path {
-                let _ = tx.send((pick, p));
-                ctx.request_repaint();
-            }
+            path.map_or(Done::Dismissed, |p| Done::Picked(pick, p))
         });
-        self.picked = Some(rx);
     }
 
     fn export(&mut self, ctx: &egui::Context, node: NodeId) {
@@ -230,6 +410,21 @@ impl App {
         self.history.end_gesture();
         let selected = self.graph.selected;
         match cmd {
+            Cmd::New => self.leave(ctx, Leave::New),
+            Cmd::OpenProject => self.leave(ctx, Leave::Open(None)),
+            Cmd::Save => self.save(ctx, self.project.clone()),
+            Cmd::SaveAs => self.save(ctx, None),
+            Cmd::CommandLine => (self.show[2], self.cli.focus) = (true, true),
+            Cmd::AddNode => {
+                let pointer = ctx.pointer_latest_pos().filter(|p| self.graph_rect.contains(*p));
+                let at = pointer.map_or(self.middle(), |p| self.graph.under(self.graph_rect, p));
+                self.search = Some(Search::new(at));
+            }
+            Cmd::Compare(to) => self.compare(to),
+            Cmd::StepBack => self.step(true),
+            Cmd::StepForward => self.step(false),
+            Cmd::Help => cli::help().into_iter().for_each(|l| self.log(l, QUIET)),
+            Cmd::Syntax => expr::syntax().into_iter().for_each(|l| self.log(l, QUIET)),
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::Export => {
                 let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
@@ -251,11 +446,11 @@ impl App {
             Cmd::Duplicate => selected.into_iter().for_each(|id| _ = self.edit(Edit::Duplicate(id))),
             Cmd::Delete => selected.into_iter().for_each(|id| _ = self.edit(Edit::Delete(id))),
             Cmd::Add(kind) => {
-                self.edit(Edit::Add { kind, pos: self.graph.center(self.graph_size) });
+                self.edit(Edit::Add { kind, pos: self.middle() });
             }
             Cmd::Cook => self.asked = None, // also notices files that changed on disk
             Cmd::Cancel => self.engine.cancel(),
-            Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Cmd::Exit => self.leave(ctx, Leave::Exit),
             Cmd::Linked => {
                 self.stretch.linked ^= true;
                 self.changed_at = Some(self.frame_start);
@@ -275,28 +470,173 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
-        if let Some((pick, path)) = self.picked.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.picked = None;
-            match pick {
-                Pick::Open(node) => self.open(ctx, node, path),
-                Pick::Save { node, export } => {
-                    self.edit(Edit::Set { id: node, param: 0, value: Value::Path(path) });
-                    if export && self.doc.nodes.contains_key(&node) {
-                        self.export(ctx, node);
-                    }
+    /// Turns a compare mode on, or off if it is on.
+    fn compare(&mut self, to: Compare) {
+        let ab = matches!(self.layout.compare, Compare::Wipe | Compare::Halves);
+        self.layout.compare = match to {
+            Compare::Region if self.layout.compare == to => Compare::Off,
+            Compare::Region => {
+                self.layout.find_region = true;
+                to
+            }
+            // The A key and button bring back the last split.
+            Compare::Wipe if !ab => self.split,
+            _ if self.layout.compare == to => Compare::Off,
+            _ => {
+                self.split = to;
+                to
+            }
+        };
+    }
+
+    /// The nodes A/B can compare the viewed node with, nearest first. The last one is the source.
+    fn references(&self) -> Vec<NodeId> {
+        self.doc.viewed.map_or(vec![], |v| self.doc.chain(v).split_off(1))
+    }
+
+    /// Moves the reference one node up or down the graph, and around at the ends.
+    fn step(&mut self, back: bool) {
+        let nodes = self.references();
+        if nodes.is_empty() || !matches!(self.layout.compare, Compare::Wipe | Compare::Halves) {
+            return;
+        }
+        let last = nodes.len() - 1;
+        let at = self.against.and_then(|a| nodes.iter().position(|n| *n == a)).unwrap_or(last);
+        let to = if back { (at + 1) % nodes.len() } else { at.checked_sub(1).unwrap_or(last) };
+        self.against = (to < last).then(|| nodes[to]);
+    }
+
+    /// The selected node and its input, if it can show a region.
+    fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
+        let id = self.graph.selected?;
+        let n = self.doc.nodes.get(&id).filter(|n| n.kind.previews())?;
+        Some((id, n.inputs[0]?))
+    }
+
+    /// The node to show, and the one to show it against.
+    fn target(&self) -> Option<(NodeId, Option<NodeId>)> {
+        let viewed = self.doc.viewed.filter(|id| self.doc.nodes.contains_key(id));
+        match self.layout.compare {
+            Compare::Off => viewed.map(|v| (v, None)),
+            Compare::Region => self.region_nodes().map(|(a, b)| (a, Some(b))).or(viewed.map(|v| (v, None))),
+            Compare::Wipe | Compare::Halves => {
+                let nodes = self.references();
+                let chosen = self.against.filter(|a| nodes.contains(a)).or(nodes.last().copied());
+                viewed.map(|v| (v, chosen))
+            }
+        }
+    }
+
+    /// Runs a typed command.
+    fn run_line(&mut self, ctx: &egui::Context, text: &str) {
+        self.history.end_gesture();
+        let line = cli::parse(&self.doc, text, self.middle());
+        // Graph commands write their own line.
+        if !matches!(line, Ok(Line::Edit(_) | Line::Cmd(Cmd::Undo | Cmd::Redo) | Line::Export(_))) {
+            self.log(format!("> {text}"), TEXT);
+        }
+        match line {
+            Ok(Line::Edit(e)) => self.run_edits(ctx, vec![e]),
+            Ok(Line::Cmd(c)) => self.run(ctx, c),
+            Ok(Line::Open(p)) => self.open_any(ctx, p),
+            Ok(Line::SaveAs(p)) => self.save(ctx, Some(p)),
+            Ok(Line::Export(id)) => self.export_node(ctx, id),
+            Ok(Line::Math(text)) => {
+                if let Err(e) = Program::parse(&text) {
+                    return self.log(format!("error {e}"), ERROR);
+                }
+                let math = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Math);
+                let id = self.graph.selected.filter(math).or_else(|| {
+                    let after = self.graph.selected.or(self.doc.viewed)?;
+                    self.edit(Edit::Insert { kind: Kind::Math, after }).then(|| self.doc.last_added()).flatten()
+                });
+                let set = id.map(|id| Edit::Set { id, param: 0, value: Value::Expr(text) });
+                self.run_edits(ctx, set.into_iter().collect());
+            }
+            Err(e) => self.log(format!("error {e}"), ERROR),
+        }
+        ctx.request_repaint();
+    }
+
+    fn export_node(&mut self, ctx: &egui::Context, id: NodeId) {
+        if self.doc.nodes[&id].kind == Kind::Write {
+            self.export(ctx, id);
+        } else {
+            self.log("error only Write nodes export".into(), ERROR);
+        }
+    }
+
+    fn finish(&mut self, ctx: &egui::Context, done: Done) {
+        self.busy -= 1;
+        match done {
+            Done::Picked(Pick::Open(node), path) => self.open(ctx, node, path),
+            Done::Picked(Pick::Save { node, export }, path) => {
+                self.edit(Edit::Set { id: node, param: 0, value: Value::Path(path) });
+                if export && self.doc.nodes.contains_key(&node) {
+                    self.export(ctx, node);
                 }
             }
-        }
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            if is_image(&p) {
-                self.open(ctx, None, p);
-            } else {
-                self.log(format!("error {}: only TIFF and FITS load for now", p.display()), ERROR);
+            Done::Picked(Pick::Project, path) => self.leave_now(ctx, Leave::Open(Some(path))),
+            Done::Picked(Pick::SaveProject, path) => self.save(ctx, Some(path)),
+            Done::Dismissed => self.after_save = None,
+            Done::Listed(files) => self.folder.1 = files,
+            Done::Saved(path, doc) => {
+                self.log(format!("saved {}", path.display()), TEXT);
+                (self.project, self.saved) = (Some(path), doc);
+                if let Some(to) = self.after_save.take() {
+                    self.leave(ctx, to);
+                }
+            }
+            Done::Loaded(path, doc) => self.set_doc(ctx, doc, Some(path)),
+            Done::Failed(e) => {
+                self.after_save = None;
+                self.log(format!("error {e}"), ERROR);
             }
         }
-        if let Some(files) = self.listing.as_ref().and_then(|r| r.try_recv().ok()) {
-            (self.folder.1, self.listing) = (files, None);
+    }
+
+    /// Asks what to do with unsaved changes.
+    fn ask_about_changes(&mut self, ctx: &egui::Context) {
+        let Some(to) = self.asking.clone() else { return };
+        let name = self.project_name();
+        let frame = Frame::NONE.fill(PANEL).stroke(Stroke::new(1.0, TEXT)).inner_margin(16);
+        let modal = egui::Modal::new(egui::Id::unique("unsaved")).frame(frame).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("UNSAVED CHANGES").font(semibold(14.0)));
+            ui.add_space(4.0);
+            ui.label(format!("Save the changes to {name}?"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("SAVE").clicked() {
+                    self.asking = None;
+                    self.after_save = Some(to.clone());
+                    self.save(ctx, self.project.clone());
+                }
+                if ui.button("DON'T SAVE").clicked() {
+                    self.asking = None;
+                    self.leave_now(ctx, to.clone());
+                }
+                if ui.button("CANCEL").clicked() {
+                    self.asking = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.asking = None;
+        }
+    }
+
+    fn project_name(&self) -> String {
+        let name = self.project.as_ref().and_then(|p| p.file_name());
+        name.map_or("untitled".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(done) = self.done.1.try_recv() {
+            self.finish(ctx, done);
+        }
+        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            self.open_any(ctx, p);
         }
         while let Some(m) = self.engine.poll() {
             self.receive(m);
@@ -305,23 +645,31 @@ impl App {
     }
 
     fn receive(&mut self, m: Msg) {
+        match &m {
+            Msg::Image { id, img, .. } if img.reduced == 0 => self.waiting = self.waiting.filter(|w| w != id),
+            Msg::Failed { export: false, .. } | Msg::Cancelled("cook") => self.waiting = None,
+            _ => {}
+        }
         match m {
             // An answer to a request that no longer stands.
-            Msg::Image { .. } | Msg::Summary(_) if self.asked.is_none() => {}
-            Msg::Image { img, at, summary } => {
+            Msg::Image { id, .. } | Msg::Summary { id, .. } if self.asked.is_none() || id < self.since => {}
+            Msg::Image { id, img, reference, at, summary } => {
                 if let Some(v) = self.gpu.renderer.write().callback_resources.get_mut::<viewer::Gpu>() {
-                    v.set_image(&self.gpu.device, &img.view);
+                    v.set_image(&self.gpu.device, 0, &img.view);
+                    if let Some(r) = &reference {
+                        v.set_image(&self.gpu.device, 1, &r.view);
+                    }
                 }
                 if self.shown.as_ref().is_none_or(|s| s.full != img.full) {
                     let [w, h] = img.full;
                     self.log(format!("image {w} × {h} × {} · {}", img.channels, img.depth), TEXT);
                     self.view.fit = true;
                 }
-                self.shown = Some(img);
+                (self.shown, self.reference) = (Some(img), reference);
                 self.changed_at = at.or(self.changed_at);
-                summary.into_iter().for_each(|s| self.receive(Msg::Summary(s)));
+                summary.into_iter().for_each(|summary| self.receive(Msg::Summary { id, summary }));
             }
-            Msg::Summary(s) => {
+            Msg::Summary { summary: s, .. } => {
                 if std::mem::take(&mut self.restretch) {
                     self.stretch.reset(&s.stats);
                 }
@@ -331,7 +679,7 @@ impl App {
                 let name = self.doc.nodes.get(&node).map_or("node", |n| &n.name).to_owned();
                 self.log(format!("error {name}: {text}"), ERROR);
                 if !export {
-                    (self.shown, self.summary) = (None, None);
+                    (self.shown, self.reference, self.summary) = (None, None, None);
                     self.hint = format!("{name}: {text}");
                 }
                 self.errors.insert(node, text);
@@ -346,12 +694,13 @@ impl App {
 
     /// Asks the engine for the viewed node when its pixels can have changed.
     fn request(&mut self) {
-        let Some(id) = self.doc.viewed.filter(|id| self.doc.nodes.contains_key(id)) else {
+        let Some((id, reference)) = self.target() else {
             (self.shown, self.summary, self.asked) = (None, None, None);
             self.hint = "Click V on a node to view it".into();
             return;
         };
-        let want = (id, Keys::of(&self.doc, id));
+        let key = |id| Keys::of(&self.doc, id);
+        let want = (id, key(id), reference.map(|r| (r, key(r))));
         if self.asked == Some(want) {
             return;
         }
@@ -369,7 +718,11 @@ impl App {
         self.subject = subject;
         // Opening a file or another node is no slider move.
         let at = (!fresh).then_some(self.frame_start);
-        self.engine.view(Arc::new(self.doc.clone()), id, at, fresh);
+        let number = self.engine.view(Arc::new(self.doc.clone()), id, reference, at, fresh);
+        self.waiting = Some(number);
+        if fresh {
+            self.since = number;
+        }
     }
 
     /// Fills the canvas from the graph and the engine's progress.
@@ -429,12 +782,17 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if std::mem::take(&mut self.tab) {
+            self.run(ctx, Cmd::AddNode);
+        }
+        if self.search.is_some() || self.asking.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         for &(m, k, cmd) in SHORTCUTS {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
                 self.run(ctx, cmd);
+                // The key must not also be typed into a field that just got the keyboard.
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
             }
         }
     }
@@ -498,9 +856,12 @@ impl App {
         // The real mouse must not disturb the script.
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
         raw.focused = true;
-        match play.next(self.status.jobs.iter().all(|j| j.is_none()) && self.status.exports_waiting == 0) {
+        let jobs = self.status.jobs.iter().flatten().count() + self.status.exports_waiting;
+        let idle = self.waiting.is_none() && self.busy == 0 && jobs == 0;
+        match play.next(idle) {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
             Ok(Some(Act::Shot(path))) => save_screen(ctx, path, false),
+            Ok(Some(Act::Size(s))) => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s)),
             Ok(_) => {}
             Err(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -525,15 +886,36 @@ fn save_screen(ctx: &egui::Context, path: PathBuf, close: bool) {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.run_play(ctx, raw);
+        // Take Tab before egui uses it to move between buttons.
+        let is_tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Tab, modifiers: Modifiers::NONE, .. });
+        if self.search.is_some() || self.asking.is_none() && !ctx.egui_wants_keyboard_input() {
+            self.tab |= self.search.is_none()
+                && raw.events.iter().any(|e| is_tab(e) && matches!(e, egui::Event::Key { pressed: true, .. }));
+            raw.events.retain(|e| !is_tab(e));
+        }
         self.frame_start = Instant::now();
+        // The frame before this one is out, so its size is safe for the engine.
+        self.gate.painted(self.size);
+        let ppp = ctx.pixels_per_point();
+        let size = raw.screen_rect.map_or(self.size, |r| [r.width(), r.height()].map(|v| (v * ppp).round() as u32));
+        if size != self.size {
+            self.size = size;
+            ctx.request_repaint(); // the next frame reports this size
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let dt = self.clock.tick();
         self.changed_at = None;
-        if !ctx.input(|i| i.pointer.any_down()) && !self.args.bench {
+        // Typing in one field is one step too, as a drag is.
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() && !self.args.bench {
             self.history.end_gesture();
+        }
+        let scripted = self.args.bench || self.args.screenshot.is_some() || self.play.is_some();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && !scripted && self.dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.asking = Some(Leave::Exit);
         }
         self.poll(&ctx);
         self.shortcuts(&ctx);
@@ -555,8 +937,8 @@ impl eframe::App for App {
         if self.show[2] {
             Panel::bottom("console")
                 .resizable(true)
-                .default_size(152.0 * scale)
-                .min_size(70.0)
+                .default_size(184.0 * scale)
+                .min_size(100.0)
                 .frame(plain(BG))
                 .show(ui, |ui| self.console(ui));
         }
@@ -583,7 +965,7 @@ impl eframe::App for App {
                 ui,
                 |ui| {
                     self.graph_bar(ui);
-                    self.graph_size = ui.available_size();
+                    self.graph_rect = ui.available_rect_before_wrap();
                     let edits = self.graph.ui(ui);
                     self.run_edits(ui.ctx(), edits);
                 },
@@ -592,14 +974,50 @@ impl eframe::App for App {
                 .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 6)))
                 .show(ui, |ui| self.stretch_strip(ui));
             egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-                let image = self.shown.as_deref().ok_or(self.hint.as_str());
-                viewer::ui(ui, &mut self.view, image, &self.stretch, self.changed_at, &self.latency);
+                let (names, waiting) = self.names();
+                // A reference that is no longer wanted must not stay on screen until the next image.
+                let reference = self.reference.as_deref().filter(|_| !waiting);
+                let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
+                let (view, layout) = (&mut self.view, &mut self.layout);
+                viewer::ui(ui, view, layout, image, names, &self.stretch, self.changed_at, &self.latency);
             });
         });
+        self.add_dialog(&ctx);
+        self.ask_about_changes(&ctx);
     }
 }
 
 impl App {
+    /// Labels for the image and its reference, and whether there should be no reference.
+    fn names(&self) -> ([String; 2], bool) {
+        let name = |id: NodeId| self.doc.nodes.get(&id).map_or("?", |n| &n.name).to_owned();
+        match self.target() {
+            Some((a, Some(b))) if self.layout.compare == Compare::Region => {
+                ([format!("{} / input", crate::doc::plain(&name(a))), name(b)], false)
+            }
+            Some((a, Some(b))) => ([name(a), name(b)], false),
+            _ => (Default::default(), true),
+        }
+    }
+
+    fn add_dialog(&mut self, ctx: &egui::Context) {
+        let Some(search) = &mut self.search else { return };
+        let selected = self.graph.selected.and_then(|i| self.doc.nodes.get(&i)).filter(|n| n.output().is_some());
+        match search.ui(ctx, self.graph_rect, selected.map(|n| n.name.as_str())) {
+            Did::Nothing => {}
+            Did::Close => self.search = None,
+            Did::Add(kind, after) => {
+                let pos = search.at;
+                let after = self.graph.selected.filter(|_| after);
+                self.search = None;
+                self.history.end_gesture();
+                self.graph.fit &= after.is_some(); // keep the view still around the cursor
+                let edit = after.map_or(Edit::Add { kind, pos }, |after| Edit::Insert { kind, after });
+                self.run_edits(ctx, vec![edit]);
+            }
+        }
+    }
+
     /// Edits made while drawing. The request goes out at once; the image follows in a later frame.
     fn run_edits(&mut self, ctx: &egui::Context, edits: Vec<Edit>) {
         if edits.is_empty() {
@@ -635,6 +1053,7 @@ impl App {
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
+                            Some(Cmd::Compare(c)) if label != "A/B compare" => Some(self.layout.compare == c),
                             _ => None,
                         };
                         let label = match on {
@@ -661,8 +1080,8 @@ impl App {
                 });
             }
             ui.with_layout(rtl(), |ui| {
-                let name = self.folder.0.file_name().map(|n| n.to_string_lossy().into_owned());
-                ui.label(quiet(name.unwrap_or("untitled".into())));
+                let mark = if self.dirty() { " *" } else { "" };
+                ui.label(quiet(self.project_name() + mark)).on_hover_text("The project. * means unsaved changes.");
             });
         });
     }
@@ -725,6 +1144,9 @@ impl App {
 
     fn console(&mut self, ui: &mut Ui) {
         header(ui, "CONSOLE", |_| ());
+        Panel::bottom("prompt")
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 2)))
+            .show(ui, |ui| self.prompt(ui));
         Frame::NONE.inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -737,6 +1159,53 @@ impl App {
                 }
             });
         });
+    }
+
+    fn prompt(&mut self, ui: &mut Ui) {
+        let id = egui::Id::unique("prompt");
+        let ctx = ui.ctx().clone();
+        let cli = &mut self.cli;
+        if std::mem::take(&mut cli.focus) {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        if ctx.memory(|m| m.has_focus(id)) {
+            let [up, down] =
+                [Key::ArrowUp, Key::ArrowDown].map(|k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k)));
+            let back = if up { (cli.back + 1).min(cli.past.len()) } else { cli.back - (down && cli.back > 0) as usize };
+            if back != cli.back {
+                cli.back = back;
+                let n = cli.past.len();
+                cli.text = if back == 0 { String::new() } else { cli.past[n - back].clone() };
+                let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                let end = egui::text::CCursor::new(cli.text.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(&ctx, id);
+            }
+        }
+        let line = ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.label(small(">"));
+            let hint = "Type a command, or help. The ` key comes here.";
+            let field = egui::TextEdit::singleline(&mut cli.text)
+                .id(id)
+                .hint_text(hint)
+                .frame(Frame::NONE)
+                .margin(Margin::ZERO)
+                .align(egui::Align2::LEFT_CENTER)
+                .min_size(vec2(0.0, 22.0));
+            ui.add(field.desired_width(f32::INFINITY))
+        });
+        if line.inner.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            let text = std::mem::take(&mut cli.text).trim().to_owned();
+            (cli.back, cli.focus) = (0, true);
+            if !text.is_empty() {
+                if cli.past.last() != Some(&text) {
+                    cli.past.push(text.clone());
+                }
+                self.run_line(&ctx, &text);
+            }
+            ctx.request_repaint();
+        }
     }
 
     fn filmstrip(&mut self, ui: &mut Ui) {
@@ -841,8 +1310,39 @@ impl App {
                 if ui.button("FIT").clicked() {
                     self.run(&ctx, Cmd::Fit);
                 }
-                ui.add_enabled(false, egui::Button::new("AOI"));
-                ui.add_enabled(false, egui::Button::new("A/B"));
+                let compare = self.layout.compare;
+                let ab = matches!(compare, Compare::Wipe | Compare::Halves);
+                let references = self.references();
+                if ab && !references.is_empty() {
+                    // Right to left, so listed in reverse.
+                    for (label, cmd, tip) in [
+                        (">", Cmd::StepForward, "Reference one node closer (Right)"),
+                        ("<", Cmd::StepBack, "Reference one node back (Left)"),
+                    ] {
+                        if ui.button(label).on_hover_text(tip).clicked() {
+                            self.run(&ctx, cmd);
+                        }
+                    }
+                    let against = self.against.filter(|a| references.contains(a));
+                    let name = against.map_or("SOURCE", |a| &self.doc.nodes[&a].name);
+                    ui.label(quiet(format!("REF: {name}")));
+                }
+                let region = compare == Compare::Region;
+                for (on, possible, label, cmd, tip) in [
+                    (
+                        region,
+                        region || self.region_nodes().is_some(),
+                        "AOI",
+                        Compare::Region,
+                        "Shows the selected node inside a region, over its input (Q)",
+                    ),
+                    (ab, ab || !references.is_empty(), "A/B", Compare::Wipe, "Compares with an earlier node (A)"),
+                ] {
+                    let button = ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner;
+                    if button.on_hover_text(tip).clicked() {
+                        self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
+                    }
+                }
             });
         });
     }

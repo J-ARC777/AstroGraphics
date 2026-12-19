@@ -41,7 +41,7 @@ fn engine(budget: u64) -> Test {
     static TURN: Mutex<()> = Mutex::new(());
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (d, q) = gpu();
-    Test(Engine::new(d, q, budget, Arc::new(|| ())), turn)
+    Test(Engine::new(d, q, budget, Arc::new(|| ()), Arc::default()), turn)
 }
 
 fn render_with(e: &Engine, doc: &Doc, id: NodeId, batch: f32) -> Result<Planes, String> {
@@ -236,6 +236,134 @@ fn every_blend_mode_and_mono_layers_work() {
     close(&got, want, 2e-6);
 }
 
+/// Starter graph plus a Pixel Math node (6) after the file.
+fn math(f: &File, text: &str) -> Doc {
+    let add = Edit::Add { kind: Kind::Math, pos: Default::default() };
+    let wire = Edit::Connect { from: 0, to: 6, input: 0 };
+    with(&open(f), &[add, wire, set(6, 0, Value::Expr(text.into()))])
+}
+
+#[test]
+fn pixel_math_matches_the_cpu() {
+    use crate::expr::{Expr, Var};
+    let size = [101, 67];
+    let (f, img) = image("math", size, 3);
+    let e = engine(1 << 30);
+    for text in [
+        "v",
+        "v * 1.5 - 0.01",
+        "min(G, (R + B) / 2)",
+        "v / (v > 0.5 ? R : 0)",
+        "(v - 0.5) ^ 3 + v ^ 2 - abs(v) ^ 0.45",
+        "(-1) ^ floor(v * 8) * v",
+        "sqrt(v) + ln(v) * 0.1 + log10(v + 1) + exp(-v)",
+        "mtf(0.2, v) + asinh(v * 10) / 3",
+        "x / w + y / h * 0.5",
+        "sin(v * 3) * cos(x / 20) + sign(v) * round(v * 4) % 3",
+        "(v >= 0.5 && R < G) || !(B != 0) ? 1 : mix(v, 0.5, 0.25)",
+        "clamp(v, 0.1, 0.9) + max(R, G, B, 0.3) + iif(v == v, ceil(v), pi)",
+    ] {
+        let expr = Expr::parse(text).unwrap();
+        let want = |c: usize, i: usize| {
+            let at = |v| match v {
+                Var::Same(_) => Some(img.data[c][i]),
+                Var::Channel(_, k) => Some(img.data[k][i]),
+                Var::Place(n) => {
+                    let w = size[0] as usize;
+                    Some([(i % w) as f32, (i / w) as f32, size[0] as f32, size[1] as f32][n])
+                }
+            };
+            expr.eval(&at).unwrap()
+        };
+        let got = render(&e, &math(&f, text), 6).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(got.data.len(), 3);
+        for (c, p) in got.data.iter().enumerate() {
+            for (i, g) in p.iter().enumerate() {
+                let w = want(c, i);
+                assert!((g - w).abs() <= 3e-4 * w.abs().max(1.0), "{text}: channel {c} pixel {i}: {g}, not {w}");
+            }
+        }
+    }
+    assert_eq!(render(&e, &math(&f, "v"), 6).unwrap().data, img.data, "v changes no bit");
+}
+
+#[test]
+fn pixel_math_combines_images_and_makes_masks() {
+    let (f, img) = image("math-a", [60, 40], 3);
+    let (m, mono) = image("math-b", [60, 40], 1);
+    let e = engine(1 << 30);
+    let more = [
+        Edit::Add { kind: Kind::Read, pos: Default::default() },
+        set(7, 0, Value::Path(m.0.clone())),
+        Edit::Connect { from: 7, to: 6, input: 2 },
+        Edit::Connect { from: 0, to: 6, input: 3 },
+    ];
+    let d = with(&math(&f, "G = in2 * 0.5 + in3.r"), &more);
+    let got = render(&e, &d, 6).unwrap();
+    assert_eq!((&got.data[0], &got.data[2]), (&img.data[0], &img.data[2]), "channels that are not set stay");
+    close(&got, |c, i| if c == 1 { mono.data[0][i] * 0.5 + img.data[0][i] } else { img.data[c][i] }, 1e-6);
+
+    // Three mono images become one in color.
+    let d = with(
+        &d,
+        &[Edit::Connect { from: 7, to: 6, input: 0 }, set(6, 0, Value::Expr("R = in1; G = in2; B = 0".into()))],
+    );
+    let got = render(&e, &d, 6).unwrap();
+    assert_eq!(got.data.len(), 3);
+    assert_eq!((&got.data[0], &got.data[1]), (&mono.data[0], &mono.data[0]));
+    assert!(got.data[2].iter().all(|v| *v == 0.0));
+
+    // K gives a mono image that works as a mask.
+    let d =
+        with(&math(&f, "K = R > 0.5"), &[Edit::Connect { from: 6, to: 1, input: 1 }, set(1, 1, Value::Float(0.25))]);
+    assert_eq!(render(&e, &d, 6).unwrap().data.len(), 1);
+    let offset = |i: usize| if img.data[0][i] > 0.5 { 0.25 } else { 0.0 };
+    close(&render(&e, &d, 1).unwrap(), |c, i| img.data[c][i] + offset(i), 1e-6);
+
+    let missing = render(&e, &math(&f, "v + in3"), 6).unwrap_err();
+    assert!(missing.contains("in3, which is not connected"), "{missing}");
+}
+
+#[test]
+fn the_longest_expressions_compile() {
+    let (f, _) = image("math-long", [16, 16], 3);
+    let e = engine(1 << 30);
+    for text in ["v+".repeat(990) + "1", "(".repeat(20) + "v" + &"^2)".repeat(20)] {
+        render(&e, &math(&f, &text), 6).unwrap();
+    }
+    assert_eq!(e.shared.gpu.math.lock().unwrap().len(), 2);
+    render(&e, &math(&f, &("v+".repeat(990) + "2")), 6).unwrap();
+    assert_eq!(e.shared.gpu.math.lock().unwrap().len(), 2, "another number needs no new shader");
+}
+
+#[test]
+fn a_reference_comes_with_every_image() {
+    let (f, _) = image("reference", [3000, 400], 3);
+    let e = engine(1 << 30);
+    let d = open(&f);
+    for (i, fresh) in [(0, true), (1, false)] {
+        let d = with(&d, &[set(1, 0, Value::Float(i as f32 + 0.5))]);
+        e.view(Arc::new(d), 4, Some(1), None, fresh);
+        let mut images = 0;
+        loop {
+            match next(&e, Duration::from_secs(20)) {
+                Msg::Image { img, reference, .. } => {
+                    let r = reference.expect("a reference");
+                    assert_eq!((r.size, r.reduced, r.full), (img.size, img.reduced, img.full));
+                    assert!(!Arc::ptr_eq(&r, &img));
+                    images += 1;
+                    if img.reduced == 0 {
+                        break;
+                    }
+                }
+                Msg::Failed { text, .. } => panic!("{text}"),
+                _ => {}
+            }
+        }
+        assert_eq!(images, if fresh { 1 } else { 2 });
+    }
+}
+
 #[test]
 fn errors_name_the_node_and_the_cause() {
     let (f, _) = image("err-a", [40, 24], 3);
@@ -324,7 +452,7 @@ fn a_drag_keeps_updating_and_ends_on_the_last_value() {
     let (f, img) = image("drag", [3000, 2000], 3);
     let e = engine(1 << 30);
     let d = open(&f);
-    e.view(Arc::new(d.clone()), 1, None, true);
+    e.view(Arc::new(d.clone()), 1, None, None, true);
     let Msg::Image { img: first, summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
     assert_eq!((first.reduced, first.size), (0, [3000, 2000]));
     let max = img.data[0].iter().copied().fold(0.0, f32::max);
@@ -335,7 +463,7 @@ fn a_drag_keeps_updating_and_ends_on_the_last_value() {
     let (mut previews, mut answered) = (0, 0);
     for i in 1..=100 {
         let doc = with(&d, &[set(1, 0, Value::Float(i as f32 * 0.01))]);
-        e.view(Arc::new(doc), 1, Some(Instant::now()), false);
+        e.view(Arc::new(doc), 1, None, Some(Instant::now()), false);
         std::thread::sleep(Duration::from_millis(8));
         while let Some(m) = e.poll() {
             if let Msg::Image { img, at, .. } = m {
@@ -369,18 +497,18 @@ fn cancel_and_newer_requests_interrupt_a_slow_cook() {
         d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0 }, set(i, 0, Value::Float(99.0))]);
     }
     let d = Arc::new(d);
-    e.view(d.clone(), 0, None, true);
+    e.view(d.clone(), 0, None, None, true);
     let Msg::Image { .. } = next(&e, LONG) else { panic!("expected the source") };
 
-    e.view(d.clone(), 10, None, true);
+    e.view(d.clone(), 10, None, None, true);
     std::thread::sleep(Duration::from_millis(150));
     assert!(e.poll().is_none(), "the cook was meant to be slow");
     let start = Instant::now();
-    e.view(d.clone(), 0, None, true);
+    e.view(d.clone(), 0, None, None, true);
     let Msg::Image { .. } = next(&e, LONG) else { panic!("expected the source again") };
     let newer = start.elapsed();
 
-    e.view(d.clone(), 10, None, true);
+    e.view(d.clone(), 10, None, None, true);
     std::thread::sleep(Duration::from_millis(150));
     let start = Instant::now();
     e.cancel();

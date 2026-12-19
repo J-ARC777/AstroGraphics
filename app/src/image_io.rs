@@ -30,6 +30,7 @@ pub fn upload(
     texture: &wgpu::Texture,
     layer: u32,
     plane: &[f32],
+    submit: &dyn Fn(),
     report: Report,
 ) -> Result<(), String> {
     let (w, h) = (texture.width(), texture.height());
@@ -48,7 +49,7 @@ pub fn upload(
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
             wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
         );
-        queue.submit([]);
+        submit();
         let _ = device.poll(wgpu::PollType::Poll);
         report((y + n) as f32 / h as f32)?;
     }
