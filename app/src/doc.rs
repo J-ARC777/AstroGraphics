@@ -641,7 +641,9 @@ impl Doc {
                 *self.node_mut(*to)?.inputs.get_mut(*input).ok_or("that input does not exist")? = None;
             }
             Edit::View(id) => {
-                self.node_mut(*id)?;
+                if !self.nodes.contains_key(id) {
+                    return Err("that node no longer exists".into());
+                }
                 self.viewed = Some(*id);
             }
             Edit::Bypass(id) => {

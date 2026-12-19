@@ -303,10 +303,18 @@ impl Gpu {
 }
 
 impl Gpu {
-    fn submit(&self, work: wgpu::CommandEncoder) {
+    fn submit(&self, work: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
         let work = work.finish();
         self.gate.pass();
-        self.queue.submit([work]);
+        self.queue.submit([work])
+    }
+
+    /// Whether the GPU has finished a submission. Asks the GPU itself: when wgpu 30 fails to resize the
+    /// window's surface, it loses the callbacks for work that finished meanwhile, and waiting for one hangs.
+    fn finished(&self, work: &wgpu::SubmissionIndex) -> bool {
+        // No waiting here: that would hold up the GUI's own submissions.
+        let now = wgpu::PollType::Wait { submission_index: Some(work.clone()), timeout: Some(Duration::ZERO) };
+        self.device.poll(now).is_ok()
     }
 
     fn kernel(&self, k: Kernel) -> &wgpu::ComputePipeline {
@@ -403,7 +411,7 @@ struct Cooker<'a> {
     encoder: Option<wgpu::CommandEncoder>,
     cost: f32,
     batch: f32,
-    running: VecDeque<Arc<AtomicBool>>,
+    running: VecDeque<wgpu::SubmissionIndex>,
     /// Finished nodes whose GPU work is not submitted yet. Other threads must not see them before.
     ready: Vec<(u64, Arc<Img>, Owner)>,
     /// Images the unsubmitted work reads, kept so their textures are not reused under it.
@@ -437,11 +445,7 @@ impl<'a> Cooker<'a> {
     /// Hands recorded work to the GPU, then waits until at most `pending` submissions are unfinished.
     fn flush(&mut self, pending: usize) -> Cook<()> {
         if let Some(encoder) = self.encoder.take() {
-            let done = Arc::new(AtomicBool::new(false));
-            let flag = done.clone();
-            encoder.on_submitted_work_done(move || flag.store(true, SeqCst));
-            self.shared.gpu.submit(encoder);
-            self.running.push_back(done);
+            self.running.push_back(self.shared.gpu.submit(encoder));
             self.cost = 0.0;
         }
         {
@@ -451,9 +455,7 @@ impl<'a> Cooker<'a> {
         }
         self.held.clear();
         while self.running.len() > pending {
-            // Polling briefly instead of blocking: a blocking wait would hold up the GUI's own submissions.
-            let _ = self.shared.gpu.device.poll(wgpu::PollType::Poll);
-            while self.running.front().is_some_and(|d| d.load(SeqCst)) {
+            while self.running.front().is_some_and(|w| self.shared.gpu.finished(w)) {
                 self.running.pop_front();
             }
             if self.running.len() > pending {
@@ -762,15 +764,17 @@ impl<'a> Cooker<'a> {
     }
 
     /// Copies a GPU buffer back, without blocking the device for others.
-    fn fetch(&mut self, buffer: &wgpu::Buffer, use_it: impl FnOnce(&[u8])) -> Cook<()> {
+    fn fetch(&mut self, buffer: &wgpu::Buffer, work: &wgpu::SubmissionIndex, use_it: impl FnOnce(&[u8])) -> Cook<()> {
         let done = Arc::new(Mutex::new(None));
         let d = done.clone();
         buffer.map_async(wgpu::MapMode::Read, .., move |r| *d.lock().unwrap() = Some(r.is_ok()));
         loop {
-            let _ = self.shared.gpu.device.poll(wgpu::PollType::Poll);
+            let finished = self.shared.gpu.finished(work);
             let state = *done.lock().unwrap();
             match state {
                 Some(true) => break,
+                // The callback can get lost, see `finished`. The buffer is readable all the same.
+                None if finished && buffer.get_mapped_range(..).is_ok() => break,
                 Some(false) => return Err(Fail::Node(0, "the GPU result could not be read".into())),
                 None => {
                     self.check()?;
@@ -820,8 +824,8 @@ impl<'a> Cooker<'a> {
                     },
                     wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
                 );
-                gpu.submit(encoder);
-                self.fetch(&buffer, |b| {
+                let work = gpu.submit(encoder);
+                self.fetch(&buffer, &work, |b| {
                     for row in b.chunks_exact(stride as usize) {
                         plane.extend_from_slice(bytemuck::cast_slice(&row[..w as usize * 4]));
                     }
@@ -881,9 +885,9 @@ impl<'a> Cooker<'a> {
         let buffer = self.staging(size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&out, 0, &buffer, 0, size);
-        gpu.submit(encoder);
+        let work = gpu.submit(encoder);
         let mut all: Vec<f32> = vec![];
-        self.fetch(&buffer, |b| all.extend_from_slice(bytemuck::cast_slice(b)))?;
+        self.fetch(&buffer, &work, |b| all.extend_from_slice(bytemuck::cast_slice(b)))?;
         let (top, all) = all.split_at(4);
         let mut stats: Vec<Stats> = std::thread::scope(|s| {
             let jobs: Vec<_> = all.chunks_exact(samples as usize).map(|p| s.spawn(|| image_io::stats(p))).collect();
