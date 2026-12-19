@@ -1,0 +1,20 @@
+[package]
+name = "node-editor"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+rfd = { version = "0.18.0", default-features = false }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu"] }
+tiff = "0.11.3"
+egui = { version = "0.38.1", default-features = false }
+
+# Optimise dependencies in dev builds too, so dev timings stay usable.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"

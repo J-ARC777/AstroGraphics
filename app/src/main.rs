@@ -1,0 +1,87 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! M0 spike: panel layout, GPU viewer with a view stretch, a 50-node canvas and latency measurement.
+mod app;
+mod bench;
+mod canvas;
+mod graph;
+mod image_io;
+mod menus;
+mod metrics;
+mod theme;
+mod viewer;
+mod win;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui_wgpu::WgpuSetup;
+use eframe::wgpu;
+
+#[derive(Default)]
+pub struct Args {
+    pub file: Option<PathBuf>,
+    pub bench: bool,
+    pub vsync: bool,
+    pub report: Option<PathBuf>,
+    pub screenshot: Option<PathBuf>,
+    pub size: Option<[f32; 2]>,
+    pub graph_zoom: Option<f32>,
+}
+
+fn main() -> eframe::Result {
+    let mut args = Args::default();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--bench" => args.bench = true,
+            "--vsync" => args.vsync = true,
+            "--report" => args.report = it.next().map(Into::into),
+            "--screenshot" => args.screenshot = it.next().map(Into::into),
+            "--graph-zoom" => args.graph_zoom = it.next().and_then(|s| s.parse().ok()),
+            "--size" => {
+                args.size = it.next().and_then(|s| {
+                    let (w, h) = s.split_once('x')?;
+                    Some([w.parse().ok()?, h.parse().ok()?])
+                })
+            }
+            "--make-sample" => {
+                let path = PathBuf::from(it.next().expect("--make-sample needs a path"));
+                image_io::write_sample(&path, 6000, 4000).expect("could not write the sample");
+                return Ok(());
+            }
+            _ => args.file = Some(a.into()),
+        }
+    }
+    if args.bench || args.screenshot.is_some() {
+        args.size.get_or_insert([2560.0, 1440.0]);
+    }
+
+    let mut viewport = egui::ViewportBuilder::default().with_title("[APP NAME]").with_min_inner_size([1000.0, 640.0]);
+    viewport = match args.size {
+        // An explicit maximum lets Windows make the window larger than the screen.
+        Some(s) => viewport
+            .with_inner_size(s)
+            .with_max_inner_size(s)
+            .with_clamp_size_to_monitor_size(false)
+            .with_decorations(false)
+            .with_position([0.0, 0.0]),
+        None => viewport.with_inner_size([1600.0, 1000.0]).with_maximized(true),
+    };
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Vsync makes a fast slider drag wait about 20 ms longer (see README). Frames are drawn on demand only.
+    if !args.vsync {
+        options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        // The integrated GPU is the reference machine.
+        setup.power_preference = wgpu::PowerPreference::LowPower;
+        let default = setup.device_descriptor.clone();
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut d = default(adapter);
+            // Let large sensor images in, up to what the GPU supports.
+            d.required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
+            d
+        });
+    }
+    eframe::run_native("node-editor", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, args)))))
+}

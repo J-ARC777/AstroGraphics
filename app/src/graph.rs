@@ -1,0 +1,712 @@
+//! Node editor canvas. M0 shows placeholder nodes; nothing here cooks yet.
+use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
+
+use crate::canvas::{Canvas, outline, round_corners};
+use crate::theme::{
+    self,
+    Glyph::{self, *},
+    *,
+};
+
+const W: f32 = 300.0;
+const H: f32 = 108.0;
+const FLAG_H: f32 = 22.0;
+const PITCH: f32 = 360.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Class {
+    Buffer,
+    Live,
+    Analysis,
+    Mask,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum State {
+    Idle,
+    Merged,
+    Queued,
+    Running(f32),
+    Computing,
+    Stale,
+    DepthWarn,
+    Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ty {
+    Image,
+    Mask,
+    Data,
+    Points,
+}
+
+impl Ty {
+    fn socket(self) -> (Glyph, Color32) {
+        match self {
+            Ty::Image => (Square, TEXT),
+            Ty::Mask => (Circle, theme::MASK),
+            Ty::Data => (Diamond, ANALYSIS),
+            Ty::Points => (Triangle, TEXT),
+        }
+    }
+    /// Wire color, and dash and gap length when not solid.
+    fn wire(self) -> (Color32, Option<(f32, f32)>) {
+        match self {
+            Ty::Image => (WIRE, None),
+            Ty::Mask => (theme::MASK, None),
+            Ty::Data => (ANALYSIS, Some((3.0, 3.0))),
+            Ty::Points => (WIRE, Some((1.0, 3.0))),
+        }
+    }
+    /// How far right of the source the wire turns. Types turn in separate lanes.
+    fn lane(self) -> f32 {
+        match self {
+            Ty::Image => 50.0,
+            Ty::Mask => 36.0,
+            Ty::Data => 22.0,
+            Ty::Points => 14.0,
+        }
+    }
+}
+
+pub struct Node {
+    pub pos: Pos2,
+    pub name: &'static str,
+    pub detail: &'static str,
+    pub depth: &'static str,
+    pub class: Class,
+    pub state: State,
+    pub inputs: Vec<Ty>,
+    pub output: Option<Ty>,
+    pub bypass: bool,
+    pub freeze: bool,
+}
+
+impl Node {
+    fn rect(&self) -> Rect {
+        Rect::from_min_size(self.pos, vec2(W, H))
+    }
+    fn input(&self, i: usize) -> Pos2 {
+        self.pos + vec2(0.0, 53.0 + 28.0 * i as f32)
+    }
+    fn out(&self) -> Pos2 {
+        self.pos + vec2(W, 53.0)
+    }
+    pub fn glyph(&self) -> (Glyph, Color32) {
+        match (self.class, self.state) {
+            (Class::Buffer, State::Merged) => (Merged, BUFFER),
+            (Class::Buffer, _) => (Square, BUFFER),
+            (Class::Analysis, _) => (Diamond, ANALYSIS),
+            (Class::Mask, _) => (HalfCircle, theme::MASK),
+            (Class::Live, _) => (Open, QUIET),
+        }
+    }
+    pub fn class_name(&self) -> &'static str {
+        match self.class {
+            Class::Buffer => "BUFFER / I/O",
+            Class::Live => "PIXEL OP",
+            Class::Analysis => "ANALYSIS",
+            Class::Mask => "MASK",
+        }
+    }
+}
+
+pub struct Wire {
+    pub from: usize,
+    pub to: usize,
+    pub input: usize,
+}
+
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    pub wires: Vec<Wire>,
+    pub selected: usize,
+    pub viewed: usize,
+    pub zoom: f32,
+    pub pan: Vec2, // screen offset of the graph origin from the canvas corner
+    pub fit: bool,
+    drag: Option<usize>,
+}
+
+/// Name, detail, depth, class, state, inputs and output of a placeholder node.
+type Row = (&'static str, &'static str, &'static str, Class, State, &'static [Ty], Ty);
+
+impl Graph {
+    pub fn demo() -> Self {
+        use Class::*;
+        use State::*;
+        const I: Ty = Ty::Image;
+        const K: Ty = Ty::Mask;
+        const D: Ty = Ty::Data;
+        const P: Ty = Ty::Points;
+        let mut g = Self {
+            nodes: vec![],
+            wires: vec![],
+            selected: 8,
+            viewed: 8,
+            zoom: 0.55,
+            pan: vec2(14.0, 10.0),
+            fit: false,
+            drag: None,
+        };
+        let mut add = |col: usize, y: f32, name, detail, depth, class, state, inputs: &[Ty], output| {
+            g.nodes.push(Node {
+                pos: pos2(24.0 + PITCH * col as f32, y),
+                name,
+                detail,
+                depth,
+                class,
+                state,
+                inputs: inputs.to_vec(),
+                output,
+                bypass: false,
+                freeze: false,
+            });
+        };
+        // The graph from the Main window artboard.
+        let (t, m, b) = (24.0, 172.0, 320.0);
+        add(0, m, "READ", "stack_m42.fits", "32F", Buffer, Idle, &[], Some(I));
+        add(1, m, "BG EXTRACT", "MERGED · 3 ops", "32F", Buffer, Merged, &[I], Some(I));
+        add(2, b, "SPCC SOLVE", "coeffs → data", "", Analysis, Idle, &[I], Some(D));
+        add(3, m, "SPCC APPLY", "41.8 ms · mix 100%", "32F", Live, Idle, &[I, D], Some(I));
+        add(4, m, "GHS STRETCH", "LIN → NORM", "32F", Live, Idle, &[I], Some(I));
+        add(5, t, "LUM RANGE", "highlights · fz 0.20", "", Mask, Idle, &[I], Some(K));
+        add(5, m, "STARNET", "RUNNING 62% · 0:48", "32F", Live, Running(0.62), &[I], Some(I));
+        add(5, b, "FLOAT", "amount = 0.65", "", Analysis, Idle, &[], Some(D));
+        add(6, t, "CURVES 1", "mix 80% · mask lum_range1", "32F", Live, Idle, &[I, K], Some(I));
+        add(6, b, "STAR REDUCE", "min 3px · mix 65%", "32F", Live, Idle, &[I, D], Some(I));
+        add(7, m, "LAYER BLEND", "2 rows · screen", "32F", Live, Stale, &[I, I], Some(I));
+        add(8, m, "WRITE", "final.tif", "16", Buffer, Stale, &[I], None);
+        // Four more branches, so the canvas holds 50 nodes and every state.
+        let rows: [&[Row]; 4] = [
+            &[
+                ("READ", "ha_stack.tif", "32F", Buffer, Idle, &[], I),
+                ("GRADIENT", "MERGED · 2 ops", "32F", Buffer, Merged, &[I], I),
+                ("DECONVOLVE", "QUEUED #2", "32F", Live, Queued, &[I], I),
+                ("WAVELETS", "computing", "32F", Live, Computing, &[I], I),
+                ("MTF STRETCH", "m 0.012", "32F", Live, Idle, &[I], I),
+                ("CURVES 2", "mix 100%", "32F", Live, Idle, &[I, K], I),
+                ("CLAHE", "clip 2.0 · mix 40%", "32F", Live, Idle, &[I], I),
+                ("UNSHARP", "radius 2.0", "32F", Live, Idle, &[I], I),
+                ("LEVELS", "0.00 – 0.96", "32F", Live, Idle, &[I], I),
+                ("CACHE", "ha_final.cache", "32F", Buffer, Idle, &[I], I),
+            ],
+            &[
+                ("READ", "oiii_stack.tif", "32F", Buffer, Idle, &[], I),
+                ("STAR DETECT", "2 418 pts", "", Analysis, Idle, &[I], P),
+                ("STAR MASK", "grow 2 px", "", Mask, Idle, &[P], K),
+                ("MASK REFINE", "feather 3.0", "", Mask, Idle, &[K], K),
+                ("MASK MERGE", "max", "", Mask, Idle, &[K], K),
+                ("CHANNEL MIX", "o3 → g, b", "32F", Live, Idle, &[I, K], I),
+                ("HSL", "sat +12%", "32F", Live, Idle, &[I], I),
+                ("VIBRANCE", "+18%", "32F", Live, Idle, &[I], I),
+                ("GLOW", "radius 24 · mix 20%", "32F", Live, Idle, &[I], I),
+                ("WRITE", "oiii.tif", "16", Buffer, Idle, &[I], I),
+            ],
+            &[
+                ("READ SEQ", "lights · 120", "16", Buffer, Idle, &[], I),
+                ("CALIBRATE", "dark, flat, bias", "32F", Live, Idle, &[I], I),
+                ("DEBAYER", "RGGB · VNG", "32F", Live, Idle, &[I], I),
+                ("REGISTER", "homography", "32F", Live, Idle, &[I], I),
+                ("STACK", "sigma clip 3.0", "32F", Live, Queued, &[I], I),
+                ("CONVOLVE", "kernel not set", "32F", Live, Error, &[I], I),
+                ("MEDIAN", "radius 1", "32F", Live, Idle, &[I], I),
+                ("NOISE RED.", "luma 0.4", "32F", Live, Idle, &[I, K], I),
+                ("CROP", "5120 × 3400", "32F", Live, Idle, &[I], I),
+            ],
+            &[
+                ("STATISTICS", "median 0.0131", "", Analysis, Idle, &[], D),
+                ("EXPRESSION", "med * 2.8", "", Analysis, Idle, &[D], D),
+                ("EXPOSURE", "+1.20 EV", "32F", Live, Idle, &[I, D], I),
+                ("GAUSS BLUR", "radius 3.0", "32F", Live, Idle, &[I], I),
+                ("PIXEL MATH", "min(G, (R+B)/2)", "32F", Live, Idle, &[I], I),
+                ("STARNET 2", "depth round trip", "32F", Live, DepthWarn, &[I], I),
+                ("HIGH PASS", "radius 12", "32F", Live, Idle, &[I], I),
+                ("BIT DEPTH", "32F → 8 dither", "8", Live, Idle, &[I], I),
+                ("WRITE", "preview.tif", "8", Buffer, Idle, &[I], I),
+            ],
+        ];
+        for (r, row) in rows.iter().enumerate() {
+            for (c, &(name, detail, depth, class, state, inputs, out)) in row.iter().enumerate() {
+                let out = (name != "WRITE").then_some(out);
+                add(c, 520.0 + 150.0 * r as f32, name, detail, depth, class, state, inputs, out);
+            }
+        }
+        for (from, to, input) in [
+            (0, 1, 0),
+            (1, 2, 0),
+            (1, 3, 0),
+            (2, 3, 1),
+            (3, 4, 0),
+            (4, 5, 0),
+            (4, 6, 0),
+            (6, 9, 0),
+            (6, 8, 0),
+            (5, 8, 1),
+            (7, 9, 1),
+            (8, 10, 0),
+            (9, 10, 1),
+            (10, 11, 0),
+            // Cross links between the extra branches.
+            (26, 17, 1),
+            (16, 27, 0),
+            (26, 27, 1),
+            (33, 43, 0),
+            (42, 43, 1),
+            (25, 39, 1),
+        ] {
+            g.wires.push(Wire { from, to, input });
+        }
+        // Chains: each node feeds the next one unless a cross link already drives that input.
+        for (start, len) in [(12usize, 10usize), (22, 10), (32, 9), (41, 9)] {
+            for i in start..start + len - 1 {
+                let free = !g.wires.iter().any(|w| w.to == i + 1 && w.input == 0);
+                if free && g.nodes[i].output == g.nodes[i + 1].inputs.first().copied() {
+                    g.wires.push(Wire { from: i, to: i + 1, input: 0 });
+                }
+            }
+        }
+        g.nodes[19].freeze = true;
+        g.nodes[38].bypass = true;
+        g
+    }
+
+    pub fn bounds(&self) -> Rect {
+        self.nodes.iter().fold(Rect::NOTHING, |r, n| r.union(n.rect())).expand(24.0)
+    }
+
+    pub fn zoom_about(&mut self, zoom: f32, about: Vec2) {
+        let z = zoom.clamp(0.1, 2.0);
+        self.pan = about - (about - self.pan) * (z / self.zoom);
+        self.zoom = z;
+        self.fit = false;
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) {
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if self.fit {
+            let b = self.bounds();
+            self.zoom = (rect.width() / b.width()).min(rect.height() / b.height()).clamp(0.1, 1.0);
+            self.pan = (rect.size() - b.size() * self.zoom) * 0.5 - b.min.to_vec2() * self.zoom;
+        }
+        if resp.contains_pointer() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y + i.zoom_delta().ln() * 400.0);
+            if wheel != 0.0
+                && let Some(p) = resp.hover_pos()
+            {
+                self.zoom_about(self.zoom * (wheel / 400.0).exp(), p - rect.min);
+            }
+        }
+        let origin = rect.min + self.pan;
+        let to_graph = |p: Pos2| ((p - origin) / self.zoom).to_pos2();
+        let hit = |p: Pos2| self.nodes.iter().rposition(|n| n.rect().contains(to_graph(p)));
+        if resp.drag_started() {
+            let press = ui.input(|i| i.pointer.press_origin());
+            self.drag = press.filter(|_| resp.drag_started_by(PointerButton::Primary)).and_then(hit);
+        }
+        if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(i) = hit(p)
+        {
+            let local = to_graph(p) - self.nodes[i].pos;
+            self.selected = i;
+            if local.y < FLAG_H {
+                let n = &mut self.nodes[i];
+                match (local.x / W * 3.0) as i32 {
+                    0 => self.viewed = i,
+                    1 => n.bypass ^= true,
+                    _ => n.freeze ^= true,
+                }
+            }
+        }
+        if resp.dragged() {
+            match self.drag {
+                Some(i) => {
+                    self.selected = i;
+                    self.nodes[i].pos += resp.drag_delta() / self.zoom;
+                }
+                None => {
+                    self.pan += resp.drag_delta();
+                    self.fit = false;
+                }
+            }
+        }
+        self.paint(ui, rect);
+    }
+
+    fn paint(&self, ui: &Ui, rect: Rect) {
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.rect_filled(rect, 0.0, BG);
+        let mut origin = rect.min + self.pan;
+        if (self.zoom - 1.0).abs() < 1e-3 {
+            origin = origin.round(); // whole pixels at 1:1, so lines and text are crisp
+        }
+        // From here on everything is in graph units. Nothing below may depend on the zoom,
+        // except how much detail to show.
+        let c = Canvas::new(p, origin, self.zoom);
+        let readable = self.zoom >= 0.3;
+
+        self.paint_wires(&c);
+        if readable {
+            self.paint_depth_tags(&c);
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
+            if c.sees(n.rect().expand(12.0)) {
+                self.paint_node(&c, i, n, readable);
+            }
+        }
+    }
+
+    /// A depth tag at the source end of each image wire; amber when the next node needs another depth.
+    fn paint_depth_tags(&self, c: &Canvas) {
+        for (i, n) in self.nodes.iter().enumerate() {
+            let tag = Rect::from_min_size(n.out() + vec2(7.0, -8.0), vec2(36.0, 16.0));
+            if n.output != Some(Ty::Image) || n.depth.is_empty() || !c.sees(tag) {
+                continue;
+            }
+            let mut to = self.wires.iter().filter(|w| w.from == i).peekable();
+            if to.peek().is_none() {
+                continue;
+            }
+            let mismatch = to.any(|w| {
+                let t = &self.nodes[w.to];
+                !t.depth.is_empty() && (t.depth != n.depth || t.state == State::DepthWarn)
+            });
+            c.fill(tag, [0.0; 4], CHIP);
+            if mismatch {
+                c.frame(tag.shrink(0.5), [0.0; 4], 1.0, WARN);
+            }
+            let ink = if mismatch { WARN } else { TEXT };
+            c.text(tag.center(), Align2::CENTER_CENTER, n.depth, regular(13.0), ink);
+        }
+    }
+
+    fn paint_node(&self, c: &Canvas, i: usize, n: &Node, readable: bool) {
+        let r = n.rect();
+        let viewed = self.viewed == i;
+        let (fill, border) = match (viewed, n.class, n.state) {
+            (true, ..) => (TEXT, TEXT),
+            (_, _, State::Error) => (RAISED, ERROR),
+            (_, _, State::Running(_) | State::Queued) => (RAISED, FOCUS),
+            (_, Class::Buffer, _) => (BUFFER_FILL, BUFFER),
+            (_, Class::Analysis, _) => (RAISED, ANALYSIS),
+            (_, Class::Mask, _) => (RAISED, theme::MASK),
+            _ => (RAISED, if n.freeze { QUIET } else { BORDER_STRONG }),
+        };
+        let (ink, sub) = match (viewed, n.bypass) {
+            (true, _) => (BG, Color32::from_gray(0x33)),
+            (_, true) => (WIRE, WIRE),
+            _ => (TEXT, QUIET),
+        };
+        let rule = if viewed { Color32::from_rgb(0xb5, 0xad, 0x9f) } else { BORDER_STRONG };
+
+        c.fill(r.shrink(0.5), [5.5; 4], fill);
+        if let State::Running(f) = n.state {
+            let bar = Rect::from_min_size(pos2(r.left(), r.bottom() - 3.0), vec2(r.width() * f, 3.0));
+            c.fill(bar, [0.0, 0.0, 0.0, 3.0], FOCUS);
+        }
+
+        if readable {
+            let bar = r.top() + FLAG_H;
+            for (k, (label, on)) in [("V", viewed), ("B", n.bypass), ("F", n.freeze)].into_iter().enumerate() {
+                let cell = Rect::from_min_size(r.min + vec2(W / 3.0 * k as f32, 0.0), vec2(W / 3.0, FLAG_H));
+                if on {
+                    let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 2 { 5.0 } else { 0.0 }, 0.0, 0.0];
+                    c.fill(cell.shrink(1.0), radii, if viewed { BG } else { TEXT });
+                }
+                if k > 0 {
+                    let x = cell.left() - 0.5;
+                    c.line(&[pos2(x, r.top()), pos2(x, bar)], 1.0, rule);
+                }
+                let color = match (on, viewed) {
+                    (true, true) => TEXT,
+                    (true, false) => BG,
+                    (_, true) => sub,
+                    _ => QUIET,
+                };
+                c.text(cell.center(), Align2::CENTER_CENTER, label, semibold(13.0), color);
+            }
+            c.line(&[pos2(r.left(), bar + 0.5), pos2(r.right(), bar + 0.5)], 1.0, rule);
+
+            let mut x = r.left() + 14.0;
+            let y = r.top() + 41.0;
+            if !viewed {
+                let (g, color) = n.glyph();
+                c.glyph(g, pos2(x + 5.0, y), if n.bypass { WIRE } else { color });
+                x += 18.0;
+            }
+            let name = c.text(pos2(x, y), Align2::LEFT_CENTER, n.name, semibold(15.0), ink);
+            let mark = match n.state {
+                State::Stale => Some(("STALE", WARN, true)),
+                State::DepthWarn => Some(("32F→16", WARN, false)),
+                State::Error => Some(("ERR", ERROR, true)),
+                State::Running(_) if n.name == "STARNET" => Some(("32F→16", WARN, false)),
+                _ => None,
+            };
+            if let Some((label, color, solid)) = mark {
+                // 13 px Roboto Mono is 7.8 units wide per character.
+                let width = (label.chars().count() as f32 * 7.8).round() + 10.0;
+                let b = Rect::from_min_size(pos2(name.right().round() + 8.0, y - 9.0), vec2(width, 18.0));
+                if solid {
+                    c.fill(b, [2.0; 4], color);
+                } else {
+                    c.frame(b.shrink(0.5), [2.0; 4], 1.0, color);
+                }
+                let ink = if solid { BG } else { color };
+                c.text(b.center(), Align2::CENTER_CENTER, label, semibold(13.0), ink);
+            }
+            c.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, n.detail, regular(13.0), sub);
+            c.text(pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, n.depth, regular(13.0), sub);
+        } else {
+            c.text(r.center(), Align2::CENTER_CENTER, n.name, semibold(36.0), ink);
+        }
+
+        // Borders go last, over the ends of the rules and the progress line.
+        let edge = r.shrink(0.5);
+        if n.bypass || n.state == State::Queued {
+            c.dashed(&outline(edge, [5.5; 4]), 1.0, border, 5.0, 4.0);
+        } else {
+            c.frame(edge, [5.5; 4], 1.0, border);
+        }
+        if n.state == State::Merged {
+            c.frame(r.shrink(2.5), [3.5; 4], 1.0, border);
+        }
+        if self.selected == i {
+            c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
+        }
+        for (k, &ty) in n.inputs.iter().enumerate() {
+            let (g, color) = ty.socket();
+            c.glyph(g, n.input(k), color);
+        }
+        if let Some(ty) = n.output {
+            let (g, color) = ty.socket();
+            c.glyph(g, n.out(), color);
+        }
+    }
+
+    fn paint_wires(&self, c: &Canvas) {
+        let routes: Vec<(Ty, Vec<Pos2>)> = self
+            .wires
+            .iter()
+            .map(|w| {
+                let ty = self.nodes[w.from].output.unwrap_or(Ty::Image);
+                (ty, route(self.nodes[w.from].out(), self.nodes[w.to].input(w.input), ty.lane()))
+            })
+            .collect();
+        // Vertical runs, for the gap where another wire crosses.
+        let verticals: Vec<(usize, f32, f32, f32)> = routes
+            .iter()
+            .zip(&self.wires)
+            .flat_map(|((_, r), w)| {
+                r.windows(2)
+                    .filter(|q| q[0].x == q[1].x && q[0].y != q[1].y)
+                    .map(|q| (w.from, q[0].x, q[0].y.min(q[1].y), q[0].y.max(q[1].y)))
+            })
+            .collect();
+        for ((ty, pts), w) in routes.iter().zip(&self.wires) {
+            if !c.sees(Rect::from_points(pts).expand(4.0)) {
+                continue;
+            }
+            let (color, dash) = ty.wire();
+            for run in split_at_crossings(pts, w.from, &verticals) {
+                let line = round_corners(&run, 6.0);
+                match dash {
+                    Some((d, g)) => c.dashed(&line, 1.25, color, d, g),
+                    None => c.line(&line, 1.25, color),
+                }
+            }
+            let branches = self.wires.iter().filter(|o| o.from == w.from).count() > 1;
+            if branches && pts.len() > 2 {
+                c.dot(pts[1], 3.5, color);
+            }
+        }
+    }
+}
+
+/// Right-angle path from an output to an input, turning `lane` units after the source.
+fn route(a: Pos2, b: Pos2, lane: f32) -> Vec<Pos2> {
+    if (a.y - b.y).abs() < 0.5 && b.x > a.x {
+        vec![a, pos2(b.x, a.y)]
+    } else if b.x > a.x + lane {
+        vec![a, pos2(a.x + lane, a.y), pos2(a.x + lane, b.y), b]
+    } else {
+        // Target is behind the source: go around through the space between the two rows.
+        let (x0, x1) = (a.x + lane, b.x - 20.0);
+        let y = if (a.y - b.y).abs() > H { (a.y + b.y) * 0.5 } else { a.y.max(b.y) + H };
+        vec![a, pos2(x0, a.y), pos2(x0, y), pos2(x1, y), pos2(x1, b.y), b]
+    }
+}
+
+/// Breaks the horizontal parts of a path where a wire from another source crosses them.
+fn split_at_crossings(pts: &[Pos2], from: usize, verticals: &[(usize, f32, f32, f32)]) -> Vec<Vec<Pos2>> {
+    const GAP: f32 = 5.0;
+    let mut runs = vec![vec![pts[0]]];
+    for q in pts.windows(2) {
+        let (a, b) = (q[0], q[1]);
+        if a.y == b.y {
+            let (x0, x1) = (a.x.min(b.x) + 2.0 * GAP, a.x.max(b.x) - 2.0 * GAP);
+            let mut xs: Vec<f32> = verticals
+                .iter()
+                .filter(|v| v.0 != from && v.1 > x0 && v.1 < x1 && v.2 + 0.5 < a.y && a.y < v.3 - 0.5)
+                .map(|v| v.1)
+                .collect();
+            xs.sort_by(f32::total_cmp);
+            xs.dedup();
+            let dir = (b.x - a.x).signum();
+            if dir < 0.0 {
+                xs.reverse();
+            }
+            for x in xs {
+                runs.last_mut().unwrap().push(pos2(x - dir * GAP, a.y));
+                runs.push(vec![pos2(x + dir * GAP, a.y)]);
+            }
+        }
+        runs.last_mut().unwrap().push(b);
+    }
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_graph_is_valid() {
+        let g = Graph::demo();
+        assert_eq!(g.nodes.len(), 50);
+        let mut driven = std::collections::HashSet::new();
+        for w in &g.wires {
+            let (a, b) = (&g.nodes[w.from], &g.nodes[w.to]);
+            let (o, i) = (a.output.unwrap(), b.inputs[w.input]);
+            assert!(o == i, "{} -> {}: {o:?} into {i:?}", a.name, b.name);
+            assert!(driven.insert((w.to, w.input)), "{} input {} has two wires", b.name, w.input);
+            assert!(a.pos.x < b.pos.x, "{} -> {} runs backwards", a.name, b.name);
+        }
+        for (i, n) in g.nodes.iter().enumerate() {
+            for k in 0..n.inputs.len() {
+                assert!(driven.contains(&(i, k)), "{} #{i} input {k} is open", n.name);
+            }
+        }
+    }
+
+    #[test]
+    fn crossing_leaves_a_gap_but_not_for_the_same_source() {
+        let pts = [pos2(0.0, 10.0), pos2(100.0, 10.0)];
+        assert_eq!(
+            split_at_crossings(&pts, 1, &[(2, 50.0, 0.0, 20.0)]),
+            vec![vec![pts[0], pos2(45.0, 10.0)], vec![pos2(55.0, 10.0), pts[1]]]
+        );
+        assert_eq!(split_at_crossings(&pts, 2, &[(2, 50.0, 0.0, 20.0)]).len(), 1);
+    }
+
+    #[test]
+    fn fit_shows_every_node() {
+        let mut g = Graph::demo();
+        g.fit = true;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let size = vec2(1320.0, 290.0);
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+        let mut canvas = Rect::NOTHING;
+        let mut frames = 0;
+        while frames < 3 {
+            let _ = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                canvas = ui.available_rect_before_wrap();
+                g.ui(ui);
+            });
+            frames += 1;
+        }
+        let b = g.bounds();
+        let shown = Rect::from_min_max(
+            canvas.min + g.pan + b.min.to_vec2() * g.zoom,
+            canvas.min + g.pan + b.max.to_vec2() * g.zoom,
+        );
+        assert!(canvas.expand(1.0).contains_rect(shown), "{shown:?} outside {canvas:?}");
+        assert!((shown.center() - canvas.center()).length() < 1.0);
+    }
+
+    #[test]
+    fn nothing_moves_relative_to_its_node_while_zooming() {
+        // Draws the graph at many zoom levels, maps every path back to graph units and compares.
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut g = Graph::demo();
+        let mut draw = |zoom: f32| {
+            (g.zoom, g.pan) = (zoom, vec2(3.3, 7.7));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(6000.0, 3000.0))),
+                ..Default::default()
+            };
+            let mut origin = Pos2::ZERO;
+            let out = ctx.run_ui(input, |ui| {
+                origin = ui.available_rect_before_wrap().min + g.pan;
+                g.ui(ui);
+            });
+            let back = |p: Pos2| ((p - origin) / zoom).to_pos2();
+            let (mut lines, mut text) = (vec![], vec![]);
+            for s in out.shapes {
+                match s.shape {
+                    egui::Shape::Path(p) => lines.push(p.points.into_iter().map(back).collect::<Vec<_>>()),
+                    egui::Shape::Text(t) => {
+                        let at = t.pos + t.galley.rows[0].pos.to_vec2();
+                        text.push((back(at), t.galley.rect.width() / zoom));
+                    }
+                    egui::Shape::LineSegment { .. } => panic!("segments are snapped to pixels"),
+                    _ => {}
+                }
+            }
+            (lines, text)
+        };
+        draw(0.5); // the first pass only loads fonts
+        let (lines, text) = draw(0.5);
+        assert!(lines.len() > 500 && text.len() > 250, "{} lines, {} texts", lines.len(), text.len());
+        for step in 0..=60 {
+            let zoom = 0.305 + 0.02 * step as f32;
+            if (zoom - 1.0).abs() < 1e-3 {
+                continue; // the whole canvas moves to a whole pixel there
+            }
+            let (l, t) = draw(zoom);
+            assert_eq!((l.len(), t.len()), (lines.len(), text.len()), "shape count at {zoom}");
+            for (a, b) in lines.iter().flatten().zip(l.iter().flatten()) {
+                assert!(a.distance(*b) < 0.02, "line point moved {a:?} -> {b:?} at {zoom}");
+            }
+            for (a, b) in text.iter().zip(&t) {
+                assert!(a.0.distance(b.0) < 0.6 && (a.1 - b.1).abs() < 0.02, "text moved {a:?} -> {b:?} at {zoom}");
+            }
+        }
+    }
+
+    /// `cargo test --release -- --ignored --nocapture draw_cost`
+    #[test]
+    #[ignore = "measurement, not a check"]
+    fn draw_cost() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut g = Graph::demo();
+        let (mut draw, mut mesh) = (vec![], vec![]);
+        for i in 0..1000 {
+            g.zoom = 0.42 + 0.14 * (i as f32 * 0.013).sin();
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1960.0, 360.0)));
+            let t = std::time::Instant::now();
+            let out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| g.ui(ui));
+            draw.push(t.elapsed().as_secs_f32() * 1e3);
+            let t = std::time::Instant::now();
+            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            mesh.push(t.elapsed().as_secs_f32() * 1e3);
+        }
+        use crate::metrics::percentile;
+        for (name, v) in [("draw", &draw), ("tessellate", &mesh)] {
+            println!("{name}: p50 {:.2} ms, p95 {:.2} ms", percentile(v, 0.5), percentile(v, 0.95));
+        }
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_cursor() {
+        let mut g = Graph::demo();
+        let at = vec2(300.0, 120.0);
+        let before = (at - g.pan) / g.zoom;
+        g.zoom_about(1.1, at);
+        assert!(((at - g.pan) / g.zoom - before).length() < 1e-3);
+    }
+}
