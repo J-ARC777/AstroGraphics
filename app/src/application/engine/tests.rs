@@ -737,7 +737,7 @@ fn exports_are_identical_and_never_overwrite_a_source() {
     let mut files = vec![];
     for (i, ext) in ["tif", "tif", "fits", "fits"].into_iter().enumerate() {
         let out = File(f.0.with_extension(format!("{i}.{ext}")));
-        let d = with(&busy(&f), &[set(5, 0, Value::Path(out.0.clone())), set(5, 1, Value::Choice(1))]);
+        let d = with(&busy(&f), &[set(5, 0, Value::Path(out.0.clone())), set(5, 2, Value::Choice(1))]);
         e.export(Arc::new(d), 5);
         let Msg::Exported { node: 5, .. } = next(&e, LONG) else { panic!("expected an export") };
         files.push(std::fs::read(&out.0).unwrap());
@@ -745,8 +745,12 @@ fn exports_are_identical_and_never_overwrite_a_source() {
     assert!(files[0] == files[1] && files[2] == files[3]);
     let before = std::fs::read(&f.0).unwrap();
     e.export(Arc::new(with(&open(&f), &[set(5, 0, Value::Path(f.0.clone()))])), 5);
+    let Msg::Exported { node: 5, path, .. } = next(&e, LONG) else { panic!("expected an export") };
+    let path = File(path);
+    assert!(path.0 != f.0 && path.0.to_string_lossy().ends_with("export_2.tif"), "{}", path.0.display());
+    e.export(Arc::new(open(&f)), 5);
     let Msg::Failed { node: 5, text, export: true } = next(&e, LONG) else { panic!("expected a refusal") };
-    assert!(text.contains("not be overwritten"), "{text}");
+    assert!(text.contains("no folder"), "{text}");
     assert_eq!(std::fs::read(&f.0).unwrap(), before);
 }
 

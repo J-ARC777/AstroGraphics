@@ -55,8 +55,9 @@ pub struct Spec {
     /// For nodes that change small things only: how large those are, in pixels of the image. Where that is
     /// less than a pixel on the screen, nothing of the node can show, and the app says so.
     pub detail: Option<fn(&Node) -> f32>,
-    /// Turns the parameters of a project from before version 2 into those of today, as text.
-    pub old: Option<fn(Vec<String>) -> Vec<String>>,
+    /// Turns the parameters of an older project into those of today, as text. With the last version of
+    /// project files that needs it.
+    pub old: Option<(u32, Older)>,
 }
 
 /// A pixel op with the host's mix and mask. Other specs start from this one.
@@ -92,6 +93,7 @@ pub enum Channels {
     Most,
 }
 
+pub type Older = fn(Vec<String>) -> Vec<String>;
 /// The numbers of a pixel op, and a note for the user.
 pub type Numbers = fn(&Node, &Measured) -> (Vec<f32>, Option<String>);
 /// Draws a panel. Returns what its handles changed: which parameter, and its new value.

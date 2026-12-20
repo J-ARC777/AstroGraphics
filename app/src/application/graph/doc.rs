@@ -8,6 +8,7 @@ use egui::{Pos2, pos2, vec2};
 
 use crate::application::graph::expr::Program;
 use crate::application::graph::merge::Group;
+use crate::application::io::image_io::is_image;
 pub use crate::application::params::{Param, ParamKind, Value};
 pub use crate::application::spec::GROUPS;
 use crate::application::spec::Ty;
@@ -135,8 +136,12 @@ impl Node {
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
     }
+    /// Bit depth of the files that a Write node makes.
+    pub fn depth(&self) -> &'static str {
+        DEPTHS[self.choice(2)]
+    }
     pub fn file_name(&self) -> String {
-        self.path().file_name().map_or("no file".into(), |n| n.to_string_lossy().into_owned())
+        self.path().file_name().map_or("no file chosen".into(), |n| n.to_string_lossy().into_owned())
     }
 
     /// The canvas detail line: the file, the formula or the first slider, and the mix.
@@ -379,10 +384,13 @@ impl Kind {
 }
 
 impl Doc {
-    /// What a new project starts with. Images come in as subgraphs, and the first one is wired to Write.
+    /// What a new project starts with. The first image takes the place of the empty Read File node.
     pub fn blank() -> Self {
         let mut d = Self::default();
-        d.add(Kind::Write, pos2(384.0, 80.0));
+        let read = d.add(Kind::Read, pos2(24.0, 80.0));
+        let write = d.add(Kind::Write, pos2(384.0, 80.0));
+        d.node_mut(write).unwrap().inputs[0] = Some(read);
+        d.viewed = Some(read);
         d
     }
 
@@ -739,16 +747,28 @@ impl Doc {
                 let mut inner = Doc::default();
                 let out = inner.add(Kind::Read, pos2(24.0, 80.0));
                 inner.node_mut(out)?.params[0] = Value::Path(path.clone());
+                // One that nobody touched waits for an image.
+                let fresh = |n: &Node| n.kind == Kind::Read && *n == Node::new(n.kind, n.name.clone(), n.pos);
+                let empty = self.nodes.iter().find(|(_, n)| fresh(n)).map(|(i, n)| (*i, n.pos));
                 // Images go below each other at the left.
                 let near = |p: Pos2| {
                     self.nodes.values().any(|n| (n.pos.x - p.x).abs() < 330.0 && (n.pos.y - p.y).abs() < 130.0)
                 };
-                let pos = (0..).map(|k| pos2(24.0, 80.0 + 150.0 * k as f32)).find(|p| !near(*p)).unwrap();
+                let free = (0..).map(|k| pos2(24.0, 80.0 + 150.0 * k as f32)).find(|p| !near(*p)).unwrap();
+                let pos = empty.map_or(free, |e| e.1);
                 let id = self.add(Kind::Group, pos);
                 let n = self.node_mut(id)?;
                 (n.name, n.group) = (name, Some(Arc::new(Group { doc: Arc::new(inner), out, fixed: false })));
                 let write = self.nodes.iter().find(|(_, n)| n.kind == Kind::Write && n.inputs[0].is_none());
-                if let Some(w) = write.map(|(i, _)| *i) {
+                if let Some((read, _)) = empty {
+                    let fed: Vec<_> =
+                        self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(read))).map(|(i, _)| *i).collect();
+                    for i in fed {
+                        let inputs = &mut self.node_mut(i)?.inputs;
+                        inputs.iter_mut().filter(|s| **s == Some(read)).for_each(|s| *s = Some(id));
+                    }
+                    self.nodes.remove(&read);
+                } else if let Some(w) = write.map(|(i, _)| *i) {
                     self.node_mut(w)?.inputs[0] = Some(id);
                 }
                 self.viewed = Some(id);
@@ -859,6 +879,44 @@ pub fn resolve(mut doc: &Doc, mut id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
     }
 }
 
+/// The file that a Write node makes, if there is no such file yet. `None` without a folder. The whole path
+/// of a file does in place of the folder. Without a name the file is called after the image.
+pub fn target(doc: &Doc, id: NodeId) -> Option<PathBuf> {
+    let n = doc.nodes.get(&id)?;
+    let folder = n.path();
+    if folder.as_os_str().is_empty() || is_image(folder) {
+        return Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
+    }
+    let mut name = match &n.params[1] {
+        Value::Expr(s) if !s.trim().is_empty() => s.trim().to_owned(),
+        _ => default_name(doc, id),
+    };
+    if !is_image(Path::new(&name)) {
+        name += ".tif";
+    }
+    Some(folder.components().collect::<PathBuf>().join(name))
+}
+
+/// What a file is called when nobody names it: `m42_edit` for a graph that reads `m42.fits`.
+pub fn default_name(doc: &Doc, id: NodeId) -> String {
+    let from = sources(doc, id).into_iter().find_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()));
+    format!("{}_edit", from.unwrap_or("image".into()))
+}
+
+/// Whether the image of a node is linear, as it came from the camera, or was stretched to look right.
+/// `file` says it for a Read File node. `None` when nobody knows.
+pub fn is_linear(doc: &Doc, id: NodeId, file: &dyn Fn(&Node) -> Option<bool>) -> Option<bool> {
+    let (mut doc, mut id) = (doc, id);
+    loop {
+        let (d, _, n) = resolve(doc, id)?;
+        match n.kind {
+            Kind::Read => return file(n),
+            k if k.group() == "STRETCH" => return Some(false),
+            _ => (doc, id) = (d, n.inputs.first().copied().flatten()?),
+        }
+    }
+}
+
 /// Files read by everything upstream of a node.
 pub fn sources(doc: &Doc, id: NodeId) -> Vec<PathBuf> {
     let (mut out, mut seen, mut todo) = (vec![], std::collections::HashSet::new(), vec![(doc, id)]);
@@ -943,7 +1001,9 @@ impl<'a> Keys<'a> {
         }
         let mut h = DefaultHasher::new();
         n.kind.hash(&mut h);
-        for p in &n.params {
+        // Only the file of a Read node makes a difference.
+        let count = if n.kind == Kind::Read { 1 } else { n.params.len() };
+        for p in &n.params[..count] {
             match p {
                 Value::Float(v) => v.to_bits().hash(&mut h),
                 Value::Choice(v) => v.hash(&mut h),
@@ -1305,6 +1365,34 @@ mod tests {
         h.run(&mut d, reset()).unwrap();
         assert!(h.undo(&mut d).is_none());
         assert!(matches!(h.run(&mut d, reset()), Ok(Ran::Nothing)));
+    }
+
+    #[test]
+    fn files_get_a_place_and_a_name() {
+        let mut d = Doc::starter();
+        assert_eq!(target(&d, 5), None);
+        let mut set = |id, i, v| d.node_mut(id).unwrap().params[i] = v;
+        set(0, 0, Value::Path("in/m42.fits".into()));
+        set(5, 0, Value::Path("out".into()));
+        let mut name = |s: &str| {
+            d.node_mut(5).unwrap().params[1] = Value::Expr(s.into());
+            target(&d, 5).unwrap()
+        };
+        assert_eq!(name(""), Path::new("out").join("m42_edit.tif"));
+        assert_eq!(name("a v1.2"), Path::new("out").join("a v1.2.tif"));
+        assert_eq!(name("a.fits"), Path::new("out").join("a.fits"));
+        d.node_mut(5).unwrap().params[0] = Value::Path("out/whole.tif".into());
+        assert_eq!(target(&d, 5), Some("out/whole.tif".into()));
+        assert!(d.nodes[&5].param(1).check(&Value::Expr("a/b".into())).is_err());
+
+        // The type goes along the graph until something stretches the image. It changes no key.
+        let file = |n: &Node| [None, Some(true), Some(false)][n.choice(1)];
+        let key = Keys::of(&d, 4);
+        d.node_mut(0).unwrap().params[1] = Value::Choice(1);
+        assert_eq!((is_linear(&d, 5, &file), Keys::of(&d, 4)), (Some(true), key));
+        let mut h = History::default();
+        h.run(&mut d, Edit::Insert { kind: Kind::Mtf, after: 1 }).unwrap();
+        assert_eq!((is_linear(&d, 5, &file), is_linear(&d, 1, &file)), (Some(false), Some(true)));
     }
 
     #[test]

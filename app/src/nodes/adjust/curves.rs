@@ -13,7 +13,7 @@ pub const NODE: Spec = Spec {
         param("blue", ParamKind::Curve),
     ],
     work: Work::Pixel(Pixel { args, ..Pixel::of(CODE) }),
-    old: Some(old),
+    old: Some((1, old)),
     ..OP
 };
 

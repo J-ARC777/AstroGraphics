@@ -15,7 +15,7 @@ use crate::application::cli::{self, Line};
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::application::graph::doc::{
-    Channels, DEPTHS, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, sources,
+    Channels, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
 };
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
@@ -165,7 +165,8 @@ fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
 enum Pick {
     /// Into a Read File node, given by its path, or as a subgraph of its own.
     Open(Option<Vec<NodeId>>),
-    Save {
+    /// Where a Write node puts its files; then exports.
+    Folder {
         node: NodeId,
         export: bool,
     },
@@ -316,6 +317,11 @@ impl App {
         app.log(format!("gpu   {} ({:?}, driver {})", info.name, info.backend, info.driver_info), TEXT);
         app.saved = app.doc.clone();
         app.refresh();
+        if app.args.bench {
+            app.stretch.mode = Mode::Autostretch; // as it always was measured
+        } else {
+            app.graph.select(app.doc.viewed);
+        }
         match app.args.file.clone() {
             // The benchmark graphs have their own Read File node.
             Some(f) if app.args.bench => app.open(&cc.egui_ctx, Some(vec![0]), f),
@@ -960,6 +966,12 @@ impl App {
                 Some(note) => note.clone(),
                 None => n.summary(),
             };
+            if n.kind == Kind::Write {
+                detail = match target(&self.live.flat, id) {
+                    Some(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    None => "no folder chosen".into(),
+                };
+            }
             if n.is_merged() {
                 detail = format!("MERGED · {detail}");
             }
@@ -988,7 +1000,8 @@ impl App {
             if self.live.stale.contains(&path) {
                 state = State::Stale;
             }
-            if let Some(e) = error(&path) {
+            let empty = n.kind == Kind::Read && n.path().as_os_str().is_empty(); // it waits for a file
+            if let Some(e) = error(&path).filter(|_| !empty) {
                 tip = format!("{}\n{e}", n.name);
                 (state, detail) = (State::Error, e.clone());
             }
@@ -1007,7 +1020,7 @@ impl App {
                 detail,
                 depth: match n.kind {
                     Kind::Read => self.files.get(n.path()).copied().flatten().map_or("", |f| f.depth),
-                    Kind::Write => DEPTHS[n.choice(1)],
+                    Kind::Write => n.depth(),
                     _ if n.output() == Some(Ty::Image) => "32F",
                     _ => "",
                 },
@@ -1187,6 +1200,7 @@ impl eframe::App for App {
                 let room = ui.max_rect();
                 viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
                 self.small_note(ui, room);
+                self.viewer_help(ui, room);
             });
         });
         self.add_dialog(&ctx);

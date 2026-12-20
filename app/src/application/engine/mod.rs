@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::application::engine::stars::Stars;
-use crate::application::graph::doc::{DEPTHS, Doc, Keys, Kind, Node, NodeId, resolve, sources};
+use crate::application::graph::doc::{Doc, Keys, Kind, Node, NodeId, resolve, sources, target};
 use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Planes, Stats};
 use crate::application::math::{Mtf, median};
@@ -524,14 +524,7 @@ impl Worker {
         }
         let fail = |text: &str| Err(Fail::Node(job.node, text.into()));
         let Some(node) = job.doc.nodes.get(&job.node) else { return fail("that node no longer exists") };
-        let path = node.path();
-        if path.as_os_str().is_empty() {
-            return fail("no file chosen");
-        }
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
-        if job.doc.nodes.values().any(|n| n.kind == Kind::Read && real(n.path()) == real(path)) {
-            return fail("a Read node uses this file, so it will not be overwritten");
-        }
+        let Some(path) = target(&job.doc, job.node) else { return fail("no folder chosen") };
         let report = |n, p, _ms| self.report(1, "cook", n, p, None);
         let load = |_: &Path| stop();
         let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &report);
@@ -540,8 +533,15 @@ impl Worker {
             self.report(1, "write", job.node, Some(f), None);
             if stop() { Err("cancelled".into()) } else { Ok(()) }
         };
-        match image_io::write(path, &planes, DEPTHS[node.choice(1)], &save) {
-            Ok(()) => Ok((Keys::of(&job.doc, job.node), path.to_owned())),
+        if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty())
+            && let Err(e) = std::fs::create_dir_all(folder)
+        {
+            return fail(&format!("{}: {e}", folder.display()));
+        }
+        // No file is ever written over: not the sources, and not what was exported before.
+        let path = image_io::free(&path);
+        match image_io::write(&path, &planes, node.depth(), &save) {
+            Ok(()) => Ok((Keys::of(&job.doc, job.node), path)),
             Err(e) if e == "cancelled" => Err(Fail::Cancelled),
             Err(e) => fail(&e),
         }

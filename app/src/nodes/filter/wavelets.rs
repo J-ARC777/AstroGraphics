@@ -20,12 +20,12 @@ pub const NODE: Spec = Spec {
         let last = (0..LAYERS).rfind(|i| n.float(*i) != 1.0);
         last.map_or(f32::INFINITY, |i| (2 << i) as f32)
     }),
-    old: Some(|p| {
+    old: Some((1, |p| {
         // Version 1 counted from zero, and had no layer of 32 pixels.
         let up = |v: &String| v.parse::<f32>().map_or(v.clone(), |v| (v + 1.0).to_string());
         let Some((noise, layers)) = p.split_last() else { return p };
         layers.iter().map(up).chain(["1".into(), noise.clone()]).collect()
-    }),
+    })),
     panel: Some(Panel { shows_input: false, draw: panel, sliders: None }),
     ..OP
 };

@@ -343,6 +343,7 @@ impl App {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
             ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            self.about_file(ui, id, node);
             let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
             if let Some(g) = &node.group {
@@ -404,7 +405,7 @@ impl App {
         }
         match ask {
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
-            Some(Ask::Save(node)) => self.pick_file(&ctx, Pick::Save { node, export: false }),
+            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, export: false }),
             Some(Ask::Export(id)) => self.export(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
             Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
@@ -503,26 +504,73 @@ impl App {
     }
 
     /// Says over the image why nothing seems to happen.
+    /// What a file holds, or where one will go.
+    fn about_file(&self, ui: &mut Ui, id: NodeId, node: &crate::application::graph::doc::Node) {
+        if let (Kind::Read, Some(Some(f))) = (node.kind, self.files.get(node.path())) {
+            let colors = if f.channels == 1 { "MONO" } else { "RGB" };
+            ui.label(quiet(format!("{colors} · {} · {} × {}", f.depth, f.size[0], f.size[1])));
+            if node.choice(1) == 0 {
+                ui.label(quiet(match f.linear() {
+                    Some(true) => "Looks linear: it is nearly black",
+                    Some(false) => "Looks normalized: it is bright enough",
+                    None => "Cannot tell whether it is linear",
+                }));
+            }
+        }
+        if node.kind == Kind::Write {
+            let Some(path) = target(&self.live.flat, id) else {
+                ui.label(quiet("EXPORT asks for a folder first"));
+                return;
+            };
+            ui.add(egui::Label::new(small(format!("Writes {}", path.display()))).wrap());
+            ui.label(quiet("If there is such a file, the new one gets a number."));
+        }
+        let input = node.inputs.first().copied().flatten();
+        if node.kind == Kind::StarNet
+            && let Some(linear) = input.and_then(|i| self.linear(i))
+            && linear != (node.choice(0) == 1)
+        {
+            let is = if linear { "linear" } else { "stretched" };
+            ui.label(small(format!("The image seems to be {is}. Set input to match.")).color(WARN));
+        }
+    }
+
+    /// Whether the image of a node is linear, if somebody said so or it can be guessed.
+    pub(super) fn linear(&self, id: NodeId) -> Option<bool> {
+        is_linear(&self.live.seen, self.flat_id(id), &|n| match n.choice(1) {
+            0 => self.files.get(n.path()).copied().flatten()?.linear(),
+            c => Some(c == 1),
+        })
+    }
+
+    /// What helps when there is nothing to see: an image to open, or another way to look.
+    pub(super) fn viewer_help(&mut self, ui: &mut Ui, viewer: Rect) {
+        let ctx = ui.ctx().clone();
+        if self.shown.is_none() {
+            let at = Rect::from_center_size(viewer.center() + vec2(0.0, 40.0), vec2(160.0, 32.0));
+            if self.hint == WELCOME && ui.put(at, egui::Button::new("OPEN IMAGE…")).clicked() {
+                self.run(&ctx, Cmd::Open);
+            }
+            return;
+        }
+        let linear = self.level.viewed.and_then(|i| self.linear(i));
+        if self.stretch.dark()
+            && linear != Some(false)
+            && note(ui, viewer, viewer.top() + 8.0, "AUTOSTRETCH", "LINEAR DATA IS NEARLY BLACK")
+        {
+            self.stretch.mode = Mode::Autostretch;
+            if let Some(s) = &self.summary {
+                self.stretch.reset(&s.stats);
+            }
+            self.changed_at = Some(self.frame_start);
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn small_note(&mut self, ui: &mut Ui, viewer: Rect) {
         let Some((id, zoom)) = self.too_small() else { return };
         let text = format!("{} IS TOO FINE TO SEE AT {:.0}%", self.level.nodes[&id].name, zoom * 100.0);
-        let size = vec2(viewer.width().min(540.0), 40.0);
-        let at = Rect::from_min_size(pos2(viewer.center().x - size.x / 2.0, viewer.bottom() - 48.0), size);
-        let mut full = false;
-        ui.scope_builder(
-            egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::Center)),
-            |ui| {
-                let frame =
-                    Frame::NONE.fill(PANEL).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(8, 4));
-                frame.show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        full = ui.button("VIEW AT 100%").clicked();
-                        ui.add(egui::Label::new(small(text).color(WARN)).truncate());
-                    })
-                });
-            },
-        );
-        if full {
+        if note(ui, viewer, viewer.bottom() - 48.0, "VIEW AT 100%", &text) {
             self.run(&ui.ctx().clone(), Cmd::Actual);
         }
     }
@@ -689,4 +737,29 @@ pub(super) fn thumb(ui: &mut Ui, name: &str, current: bool) -> bool {
     let ink = if current { BG } else { TEXT };
     p.text(text.left_top() + vec2(2.0, 0.0), egui::Align2::LEFT_TOP, name, regular(13.0), ink);
     resp.on_hover_text(name).clicked()
+}
+
+/// A line of text over the viewer with a button that helps. True when that is pressed.
+fn note(ui: &mut Ui, viewer: Rect, top: f32, button: &str, text: &str) -> bool {
+    // In the middle, as wide as it was in the last frame.
+    let key = egui::Id::unique(("note", button));
+    let width: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(540f32).min(viewer.width());
+    let at = Rect::from_min_size(pos2(viewer.center().x - width / 2.0, top), vec2(width.max(540.0), 40.0));
+    let at = at.intersect(viewer);
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    let frame = Frame::NONE.fill(PANEL).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(8, 4));
+    let add = |ui: &mut Ui| {
+        ui.horizontal(|ui| {
+            let pressed = ui.button(button).clicked();
+            ui.add(egui::Label::new(small(text).color(WARN)).truncate());
+            pressed
+        })
+        .inner
+    };
+    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(layout), |ui| frame.show(ui, add)).inner;
+    if (shown.response.rect.width() - width).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(key, shown.response.rect.width()));
+        ui.ctx().request_repaint();
+    }
+    shown.inner
 }

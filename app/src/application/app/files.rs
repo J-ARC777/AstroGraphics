@@ -129,11 +129,7 @@ impl App {
             let dialog = rfd::FileDialog::new();
             let path = match pick {
                 Pick::Open(_) => dialog.add_filter("TIFF and FITS images", &both).pick_file(),
-                Pick::Save { .. } => dialog
-                    .add_filter("TIFF image", image_io::TIFF)
-                    .add_filter("FITS image", image_io::FITS)
-                    .set_file_name("output.tif")
-                    .save_file(),
+                Pick::Folder { .. } => dialog.pick_folder(),
                 Pick::Project => dialog.add_filter("Projects", &[project::EXTENSION]).pick_file(),
                 Pick::SaveProject => dialog
                     .add_filter("Projects", &[project::EXTENSION])
@@ -147,7 +143,7 @@ impl App {
 
     pub(super) fn export(&mut self, ctx: &egui::Context, node: NodeId) {
         if self.doc.nodes[&node].path().as_os_str().is_empty() {
-            return self.pick_file(ctx, Pick::Save { node, export: true });
+            return self.pick_file(ctx, Pick::Folder { node, export: true });
         }
         self.errors.remove(&vec![node]);
         self.log(format!("> export {}", self.doc.nodes[&node].name.to_lowercase()), TEXT);
@@ -235,7 +231,7 @@ impl App {
         self.busy -= 1;
         match done {
             Done::Picked(Pick::Open(node), path) => self.open(ctx, node, path),
-            Done::Picked(Pick::Save { node, export }, path) => {
+            Done::Picked(Pick::Folder { node, export }, path) => {
                 self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
                 if export && self.doc.nodes.contains_key(&node) {
                     self.export(ctx, node);

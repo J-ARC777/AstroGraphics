@@ -8,7 +8,8 @@ pub const NODE: Spec = Spec {
     words: "open load import file",
     class: Class::Buffer,
     inputs: &[],
-    params: &[param("file", ParamKind::Open)],
+    // The type says how to look at the image. It changes no pixel, so it is not in the cache key either.
+    params: &[param("file", ParamKind::Open), choice("data", &["Auto", "Linear", "Normalized"])],
     work: Work::Read,
     ..OP
 };

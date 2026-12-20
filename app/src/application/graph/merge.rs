@@ -586,10 +586,11 @@ mod tests {
         at(&mut d, &mut h, &[], file("D:/x/M 42 (final).tif"));
         let a = d.last_added().unwrap();
         assert_eq!((d.nodes[&a].name.as_str(), d.viewed), ("M 42 FINAL", Some(a)));
-        assert_eq!(d.nodes[&0].inputs, [Some(a)], "the first one goes to Write");
+        assert_eq!(d.nodes[&1].inputs, [Some(a)], "the first one goes to Write");
+        assert!(d.nodes.len() == 2 && d.nodes[&a].pos == Doc::blank().nodes[&0].pos, "in place of the empty Read");
         at(&mut d, &mut h, &[], file("D:/y/m 42 final.fits"));
         let b = d.last_added().unwrap();
-        assert_eq!((d.nodes[&b].name.as_str(), d.nodes[&0].inputs[0]), ("M 42 FINAL 2", Some(a)));
+        assert_eq!((d.nodes[&b].name.as_str(), d.nodes[&1].inputs[0]), ("M 42 FINAL 2", Some(a)));
         assert_ne!(d.nodes[&a].pos, d.nodes[&b].pos);
 
         let out = |d: &Doc| d.group_at(&[a]).map(|g| (g.out, g.fixed)).unwrap();

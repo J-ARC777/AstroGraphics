@@ -15,10 +15,10 @@ pub const NODE: Spec = Spec {
     ],
     work: Work::Passes(passes),
     detail: Some(|n| n.float(0)),
-    old: Some(|mut p| {
+    old: Some((1, |mut p| {
         p.push("0".into()); // version 1 left the rings in
         p
-    }),
+    })),
     ..OP
 };
 

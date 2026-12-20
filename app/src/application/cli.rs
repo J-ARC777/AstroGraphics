@@ -207,6 +207,8 @@ fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
             Err("mix goes from 0 to 1".into())
         };
     }
+    // Write had one path for the folder and the name. That still does.
+    let param = if n.kind == Kind::Write && param == "file" { "folder" } else { param };
     let names: Vec<String> = (0..n.params.len()).map(|i| n.param_name(i)).collect();
     // `opacity` alone means row 1.
     let found = names.iter().position(|p| p == param).or_else(|| names.iter().position(|p| *p == format!("{param}1")));
@@ -249,7 +251,8 @@ mod tests {
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [0.5, 0.75], [1.0, 1.0]]) },
             Edit::Set { id: 4, param: 0, value: Value::Choice(3) },
             Edit::Set { id: 4, param: 1, value: Value::Float(0.5) },
-            Edit::Set { id: 5, param: 1, value: Value::Choice(1) },
+            Edit::Set { id: 5, param: 2, value: Value::Choice(1) },
+            Edit::Set { id: 5, param: 1, value: Value::Expr("m42 final".into()) },
             Edit::Set { id: 6, param: 0, value: Value::Expr("G = min(G, (R + B) / 2)".into()) },
             Edit::Mix { id: 3, value: 0.75 },
             Edit::Reset { id: 2, params: vec![0, 3] },

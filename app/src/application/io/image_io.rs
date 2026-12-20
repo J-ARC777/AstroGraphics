@@ -27,6 +27,15 @@ pub struct Info {
     pub size: [u32; 2],
     pub channels: u32,
     pub depth: &'static str,
+    /// The middle value of some pixels from all over the image.
+    pub middle: Option<f32>,
+}
+
+impl Info {
+    /// Guesses whether the image is linear. Such images are nearly black, and 8 bits are too few for them.
+    pub fn linear(&self) -> Option<bool> {
+        Some(self.depth != "8" && self.middle? < 0.1)
+    }
 }
 
 pub type Report<'a> = &'a dyn Fn(f32) -> Result<(), String>;
@@ -104,7 +113,7 @@ fn open_tiff(path: &Path) -> Result<(Decoder<BufReader<std::fs::File>>, Info), S
     };
     // Grey, or the first three samples of RGB(A). Alpha has no use in the viewer yet.
     let channels = if color.num_samples() >= 3 { 3 } else { 1 };
-    Ok((dec, Info { size: [w, h], channels, depth }))
+    Ok((dec, Info { size: [w, h], channels, depth, middle: None }))
 }
 
 pub fn read_tiff(path: &Path, report: Report) -> Result<Planes, String> {
@@ -175,9 +184,46 @@ pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
     if has_extension(path, FITS) { read_fits(path, report) } else { read_tiff(path, report) }
 }
 
-/// Looks at the header only.
+/// Looks at the header and at a few pixels.
 pub fn info(path: &Path) -> Result<Info, String> {
-    if has_extension(path, FITS) { open_fits(path).map(|f| f.1) } else { open_tiff(path).map(|f| f.1) }
+    if has_extension(path, FITS) {
+        let (mut f, info, stored) = open_fits(path)?;
+        return Ok(Info { middle: stored.some(&mut f, info.size).and_then(middle), ..info });
+    }
+    let (mut dec, info) = open_tiff(path)?;
+    let (w, h) = dec.chunk_dimensions();
+    let count = match &info.size {
+        // A file in one piece would have to be read whole.
+        _ if w as u64 * h as u64 > 8 << 20 => 0,
+        [x, y] => x.div_ceil(w) * y.div_ceil(h),
+    };
+    let mut some = vec![];
+    for i in 0..count.min(9) {
+        let Ok((v, _)) = dec
+            .read_chunk((2 * i + 1) * count / (2 * count.min(9)))
+            .map_err(|_| ())
+            .and_then(|c| to_f32(c).map_err(|_| ()))
+        else {
+            continue;
+        };
+        let step = v.len() / 2000 + 1;
+        some.extend(v.into_iter().step_by(step | 1));
+    }
+    Ok(Info { middle: middle(some), ..info })
+}
+
+fn middle(mut v: Vec<f32>) -> Option<f32> {
+    v.retain(|v| v.is_finite());
+    let at = v.len() / 2;
+    (!v.is_empty()).then(|| *v.select_nth_unstable_by(at, f32::total_cmp).1)
+}
+
+/// This path, or one with a number if there is such a file already.
+pub fn free(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let end = path.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let more = (2..).map(|i| path.with_file_name(format!("{stem}_{i}{end}")));
+    std::iter::once(path.to_path_buf()).chain(more).find(|p| !p.exists()).unwrap()
 }
 
 pub fn list_folder(path: &Path) -> Vec<PathBuf> {
@@ -226,6 +272,41 @@ struct Stored {
     scale: f64,
     /// FITS counts rows from the bottom unless the file says otherwise.
     top_down: bool,
+}
+
+impl Stored {
+    /// One number of the file. Integers map to 0..1 like TIFF; floats pass through untouched.
+    fn value(&self, b: &[u8]) -> f32 {
+        let (range, raw) = match self.bitpix {
+            8 => (255.0, b[0] as f64),
+            16 => (65535.0, i16::from_be_bytes([b[0], b[1]]) as f64),
+            32 => (u32::MAX as f64, i32::from_be_bytes(b.try_into().unwrap()) as f64),
+            -32 => {
+                let v = f32::from_be_bytes(b.try_into().unwrap());
+                if self.zero == 0.0 && self.scale == 1.0 {
+                    return v;
+                }
+                (1.0, v as f64)
+            }
+            _ => (1.0, f64::from_be_bytes(b.try_into().unwrap())),
+        };
+        ((self.zero + self.scale * raw) / range) as f32
+    }
+
+    /// Numbers from a few rows.
+    fn some(&self, f: &mut BufReader<std::fs::File>, [w, h]: [u32; 2]) -> Option<Vec<f32>> {
+        let bytes = self.bitpix.unsigned_abs() as usize / 8;
+        let at = f.stream_position().ok()?;
+        let mut row = vec![0u8; w as usize * bytes];
+        let mut all = vec![];
+        for i in 0..9u64 {
+            let y = (2 * i + 1) * h as u64 / 18;
+            f.seek(std::io::SeekFrom::Start(at + y * row.len() as u64)).ok()?;
+            f.read_exact(&mut row).ok()?;
+            all.extend(row.chunks_exact(bytes).step_by(w as usize / 2000 + 1).map(|b| self.value(b)));
+        }
+        Some(all)
+    }
 }
 
 /// The file at the start of its first image.
@@ -280,7 +361,7 @@ fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), St
             _ => "64F",
         };
         let top_down = text("ROWORDER").is_some_and(|v| v.eq_ignore_ascii_case("TOP-DOWN"));
-        let info = Info { size: [w as u32, h as u32], channels: channels as u32, depth };
+        let info = Info { size: [w as u32, h as u32], channels: channels as u32, depth, middle: None };
         return Ok((f, info, Stored { bitpix, zero, scale, top_down }));
     }
     unreachable!()
@@ -289,44 +370,24 @@ fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), St
 /// Reads the first image. Integers map to 0..1 like TIFF; floats pass through untouched.
 pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let (mut f, Info { size, channels, depth }, Stored { bitpix, zero, scale, top_down }) = open_fits(path)?;
+    let (mut f, Info { size, channels, depth, .. }, stored) = open_fits(path)?;
     let (w, h, channels) = (size[0] as usize, size[1] as usize, channels as usize);
-    let bytes = bitpix.unsigned_abs() as u64 / 8;
-    {
-        let range = match bitpix {
-            8 => 255.0,
-            16 => 65535.0,
-            32 => u32::MAX as f64,
-            _ => 1.0,
-        };
-        let plain = zero == 0.0 && scale == 1.0;
-        let value = |b: &[u8]| -> f32 {
-            let raw = match bitpix {
-                8 => b[0] as f64,
-                16 => i16::from_be_bytes([b[0], b[1]]) as f64,
-                32 => i32::from_be_bytes(b.try_into().unwrap()) as f64,
-                -32 if plain => return f32::from_be_bytes(b.try_into().unwrap()),
-                -32 => f32::from_be_bytes(b.try_into().unwrap()) as f64,
-                _ => f64::from_be_bytes(b.try_into().unwrap()),
-            };
-            ((zero + scale * raw) / range) as f32
-        };
-        let mut data = vec![vec![0f32; w * h]; channels];
-        let mut row = vec![0u8; w * bytes as usize];
-        for (c, plane) in data.iter_mut().enumerate() {
-            for y in 0..h {
-                f.read_exact(&mut row).map_err(|e| err(&e))?;
-                let y_out = if top_down { y } else { h - 1 - y };
-                for (o, b) in plane[y_out * w..][..w].iter_mut().zip(row.chunks_exact(bytes as usize)) {
-                    *o = value(b);
-                }
-                if y % 64 == 0 {
-                    report((c * h + y) as f32 / (channels * h) as f32)?;
-                }
+    let bytes = stored.bitpix.unsigned_abs() as u64 / 8;
+    let mut data = vec![vec![0f32; w * h]; channels];
+    let mut row = vec![0u8; w * bytes as usize];
+    for (c, plane) in data.iter_mut().enumerate() {
+        for y in 0..h {
+            f.read_exact(&mut row).map_err(|e| err(&e))?;
+            let y_out = if stored.top_down { y } else { h - 1 - y };
+            for (o, b) in plane[y_out * w..][..w].iter_mut().zip(row.chunks_exact(bytes as usize)) {
+                *o = stored.value(b);
+            }
+            if y % 64 == 0 {
+                report((c * h + y) as f32 / (channels * h) as f32)?;
             }
         }
-        Ok(Planes { size, data, depth })
     }
+    Ok(Planes { size, data, depth })
 }
 
 /// Writes TIFF or FITS, by extension. `depth` is "32F", "16" or "8". Integers clamp and round;
@@ -600,5 +661,23 @@ mod tests {
     fn stats_ignore_non_finite() {
         let s = stats(&[1.0, 2.0, 3.0, f32::NAN, f32::INFINITY]);
         assert_eq!((s.median, s.max), (2.0, 3.0));
+    }
+
+    #[test]
+    fn linear_images_are_guessed_from_a_few_pixels() {
+        for ext in ["tif", "fits"] {
+            for (level, depth, linear) in [(0.01, "16", true), (0.4, "32F", false), (0.01, "8", false)] {
+                let path = std::env::temp_dir().join(format!("guess-{}-{depth}-{level}.{ext}", std::process::id()));
+                let data = vec![(0..90_000).map(|i| level * (1.0 + (i % 7) as f32 * 0.01)).collect(); 3];
+                write(&path, &Planes { size: [300, 300], data, depth: "32F" }, depth, &|_| Ok(())).unwrap();
+                let i = info(&path);
+                let next = free(&path);
+                std::fs::remove_file(&path).unwrap();
+                let i = i.unwrap();
+                assert!((i.middle.unwrap() - level * 1.03).abs() < 0.003, "{ext} {depth}: {i:?}");
+                assert_eq!(i.linear(), Some(linear), "{ext} {depth}");
+                assert!(next.to_string_lossy().ends_with(&format!("_2.{ext}")) && free(&path) == path);
+            }
+        }
     }
 }

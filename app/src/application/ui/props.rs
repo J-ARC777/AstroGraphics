@@ -3,7 +3,7 @@ use egui::{Frame, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
-use crate::application::params::Scale;
+use crate::application::params::{Scale, in_name};
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
 use crate::application::ui::slider::{Change, Slide, slider};
@@ -12,7 +12,8 @@ use crate::application::ui::theme::{self, *};
 /// Things a control asks for that are not graph commands.
 pub enum Ask {
     Open(NodeId),
-    Save(NodeId),
+    /// Choose where a Write node puts its files.
+    Folder(NodeId),
     Export(NodeId),
     /// Run StarNet.
     Run(NodeId),
@@ -94,14 +95,30 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     }
                 });
             }
-            (ParamKind::Open | ParamKind::Save, Value::Path(path)) => {
-                let save = matches!(p.kind, ParamKind::Save);
-                let text =
-                    if path.as_os_str().is_empty() { "no file chosen".into() } else { path.display().to_string() };
+            (ParamKind::Open | ParamKind::Folder, Value::Path(path)) => {
+                let folder = matches!(p.kind, ParamKind::Folder);
+                let text = if path.as_os_str().is_empty() {
+                    if folder { "no folder chosen" } else { "no file chosen" }.into()
+                } else {
+                    path.display().to_string()
+                };
                 ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
-                if ui.button(if save { "CHOOSE FILE…" } else { "OPEN FILE…" }).clicked() {
-                    ask = Some(if save { Ask::Save(id) } else { Ask::Open(id) });
+                if ui.button(if folder { "CHOOSE FOLDER…" } else { "OPEN FILE…" }).clicked() {
+                    ask = Some(if folder { Ask::Folder(id) } else { Ask::Open(id) });
                 }
+            }
+            (ParamKind::Name, Value::Expr(text)) => {
+                ui.horizontal(|ui| {
+                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let mut now = text.clone();
+                    let field = egui::TextEdit::singleline(&mut now).hint_text("after the image");
+                    let tip = "Without an ending it becomes a TIFF. End it with .fits for FITS.";
+                    ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
+                    now.retain(in_name);
+                    if now != *text {
+                        set(Value::Expr(now));
+                    }
+                });
             }
             // All the curves of a node share one plot.
             (ParamKind::Curve, _) => {

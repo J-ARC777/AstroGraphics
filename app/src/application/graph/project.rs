@@ -12,9 +12,9 @@ use egui::pos2;
 use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value};
 use crate::application::graph::merge::{Group, Socket};
 
-const HEAD: &str = "node-editor project 2";
-/// Some nodes had other parameters then. See `Spec::old`.
-const HEAD_1: &str = "node-editor project 1";
+const HEAD: &str = "node-editor project";
+/// In older ones some nodes had other parameters. See `Spec::old`.
+const VERSION: u32 = 3;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -39,7 +39,7 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
                 Value::Path(p) => p.strip_prefix(dir).ok().filter(|_| !dir.as_os_str().is_empty()),
                 _ => None,
             };
-            let near = near.map(|p| Value::Path(p.into()));
+            let near = near.map(|p| Value::Path(if p.as_os_str().is_empty() { ".".into() } else { p.into() }));
             own += &format!("  set {}\n", n.param(i).show(near.as_ref().unwrap_or(v)));
         }
         if n.mix != 1.0 {
@@ -72,7 +72,7 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
 }
 
 fn to_text(doc: &Doc, dir: &Path) -> String {
-    let mut out = format!("{HEAD}\n");
+    let mut out = format!("{HEAD} {VERSION}\n");
     write_graph(doc, dir, &mut vec![], &mut out);
     out
 }
@@ -82,21 +82,20 @@ type Parts = (BTreeMap<NodeId, Arc<Node>>, Option<NodeId>);
 
 fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
     let mut lines = text.lines().enumerate();
-    let old = match lines.next() {
-        Some((_, HEAD)) => false,
-        Some((_, HEAD_1)) => true,
-        Some((_, l)) if l.starts_with("node-editor project") => {
-            return Err("this project was made by a newer version".into());
-        }
-        _ => return Err("this is not a project file".into()),
-    };
+    let first = lines.next().and_then(|(_, l)| l.strip_prefix(HEAD)).ok_or("this is not a project file")?;
+    let version: u32 = first.trim().parse().unwrap_or(u32::MAX);
+    if !(1..=VERSION).contains(&version) {
+        return Err("this project was made by a newer version".into());
+    }
+    let older = |n: &Node| n.kind.spec().old.filter(|o| version <= o.0).map(|o| o.1);
     let number = |s: &str| s.parse::<f32>().map_err(|_| format!("\"{s}\" is not a number"));
     let set = |n: &mut Node, text: &str| -> Result<(), String> {
         let mut v = n.param(n.params.len()).read(text, &number)?;
         if let Value::Path(p) = &mut v
             && !p.as_os_str().is_empty()
         {
-            *p = dir.join(&p); // an absolute path stays as it is
+            // An absolute path stays as it is.
+            *p = if p == Path::new(".") { dir.into() } else { dir.join(&p) };
         }
         n.params.push(v);
         Ok(())
@@ -114,8 +113,10 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             if matches!(word, "node" | "view" | "graph")
                 && let (Some((id, mut n)), Some((nodes, _))) = (last.take(), &mut open)
             {
-                if let Some(f) = n.kind.spec().old.filter(|_| old) {
+                if let Some(f) = older(&n) {
                     f(std::mem::take(&mut before)).iter().try_for_each(|t| set(&mut n, t))?;
+                }
+                if version < VERSION && !n.kind.spec().rows {
                     // What was added since comes as it does in a new node.
                     n.params.extend(n.kind.params().iter().skip(n.params.len()).map(Param::default));
                 }
@@ -157,7 +158,7 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             let graph = |s: &str| s.parse().ok().and_then(|i: usize| graphs.get(i)).ok_or("a graph is missing");
             match word {
                 "set" if n.kind == Kind::Group => return Err("a subgraph has no parameters".into()),
-                "set" if old && n.kind.spec().old.is_some() => before.push(rest.into()),
+                "set" if older(n).is_some() => before.push(rest.into()),
                 "set" => set(n, rest)?,
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
@@ -228,7 +229,7 @@ pub fn load(path: &Path) -> Result<Doc, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::graph::doc::{Edit, History, KINDS, Keys};
+    use crate::application::graph::doc::{Edit, History, KINDS, Keys, target};
     use crate::application::spec::Ty;
 
     fn dir() -> PathBuf {
@@ -241,7 +242,7 @@ mod tests {
         for e in [
             Edit::Set { id: 0, param: 0, value: Value::Path(dir().join("lights").join("m 42.tif")) },
             Edit::Set { id: 5, param: 0, value: Value::Path(std::env::temp_dir().join("out.tif")) },
-            Edit::Set { id: 5, param: 1, value: Value::Choice(1) },
+            Edit::Set { id: 5, param: 2, value: Value::Choice(1) },
             Edit::Set { id: 1, param: 0, value: Value::Float(0.1 + 0.2) },
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [1.0 / 3.0, 0.7], [1.0, 1.0]]) },
             Edit::Mix { id: 1, value: 1.0 / 3.0 },
@@ -290,6 +291,26 @@ mod tests {
     }
 
     #[test]
+    fn version_2_had_one_path_for_folder_and_name() {
+        let open = |file: &str| {
+            let text = format!(
+                "{HEAD} 2\ngraph\nnode 0 read_file 0 0 A\n  set \"a.tif\"\nnode 1 write 0 0 B\n  in 0 0\n  set \"{file}\"\n  set 16\nview 1\n"
+            );
+            from_text(&text, &dir()).unwrap_or_else(|e| panic!("{e}\n{text}"))
+        };
+        let far = std::env::temp_dir().join("far").join("x y.fits");
+        for (file, to) in
+            [(far.to_str().unwrap(), Some(far.clone())), ("out.tif", Some(dir().join("out.tif"))), ("", None)]
+        {
+            let d = open(file);
+            assert_eq!((target(&d, 1), d.nodes[&1].depth()), (to.clone(), "16"), "{file}");
+            assert_eq!(d.nodes[&0].params, [Value::Path(dir().join("a.tif")), Value::Choice(0)]);
+            let again = from_text(&to_text(&d, &dir()), &dir()).unwrap();
+            assert_eq!(target(&again, 1), to);
+        }
+    }
+
+    #[test]
     fn images_below_the_project_move_with_it() {
         let text = to_text(&rich(), &dir());
         let moved = std::env::temp_dir().join("elsewhere");
@@ -309,9 +330,10 @@ mod tests {
             assert!(from_text(&grouped.replacen(from, to, 1), Path::new("")).is_err(), "{from} -> {to} was accepted");
         }
         let good = to_text(&Doc::starter(), Path::new(""));
+        let head = format!("{HEAD} {VERSION}");
         for (from, to) in [
-            (HEAD, "hello"),
-            (HEAD, "node-editor project 3"),
+            (head.as_str(), "hello"),
+            (&head, "node-editor project 4"),
             ("node 1 exposure", "node 0 exposure"),
             ("node 1 exposure", "node 1 teapot"),
             ("node 1 exposure", "node x exposure"),
@@ -375,7 +397,7 @@ mod tests {
     #[test]
     fn projects_of_version_1_keep_their_look() {
         let old = |node: &str| {
-            let text = format!("{HEAD_1}\ngraph\nnode 0 read_file 0 0 A\n  set \"\"\nnode 1 {node}  in 0 0\nview 1\n");
+            let text = format!("{HEAD} 1\ngraph\nnode 0 read_file 0 0 A\n  set \"\"\nnode 1 {node}  in 0 0\nview 1\n");
             let d = from_text(&text, Path::new("")).unwrap_or_else(|e| panic!("{e}\n{text}"));
             assert!(from_text(&to_text(&d, Path::new("")), Path::new("")).unwrap() == d);
             d.nodes[&1].params.clone()

@@ -11,7 +11,7 @@ pub enum Value {
     Path(PathBuf),
     /// Control points, sorted by x.
     Curve(Vec<[f32; 2]>),
-    /// A Pixel Math program.
+    /// A Pixel Math program, or a name.
     Expr(String),
 }
 
@@ -26,8 +26,12 @@ pub enum ParamKind {
         loads: [f32; 2],
     },
     Choice(&'static [&'static str]),
+    /// A file to read.
     Open,
-    Save,
+    /// Where files go.
+    Folder,
+    /// A file name.
+    Name,
     Curve,
     /// A curve over the hue circle. One half changes nothing.
     Hue,
@@ -77,7 +81,8 @@ impl Param {
         match self.kind {
             ParamKind::Float { default, .. } => Value::Float(default),
             ParamKind::Choice(_) => Value::Choice(0),
-            ParamKind::Open | ParamKind::Save => Value::Path(PathBuf::new()),
+            ParamKind::Open | ParamKind::Folder => Value::Path(PathBuf::new()),
+            ParamKind::Name => Value::Expr(String::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
             ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
@@ -113,7 +118,11 @@ impl Param {
                 };
             }
             (ParamKind::Choice(o), Value::Choice(i)) => *i < o.len(),
-            (ParamKind::Open | ParamKind::Save, Value::Path(_)) => true,
+            (ParamKind::Open | ParamKind::Folder, Value::Path(_)) => true,
+            (ParamKind::Name, Value::Expr(s)) if !s.chars().all(in_name) => {
+                return Err("a file name cannot have any of these: < > : \" / \\ | ? *".into());
+            }
+            (ParamKind::Name, Value::Expr(_)) => true,
             (ParamKind::Curve | ParamKind::Hue, Value::Curve(p)) => {
                 (2..=MAX_POINTS).contains(&p.len())
                     && p.iter().flatten().all(|v| v.is_finite())
@@ -148,8 +157,8 @@ impl Param {
                     .position(|n| n.eq_ignore_ascii_case(bare))
                     .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
             ),
-            ParamKind::Open | ParamKind::Save => Value::Path(bare.into()),
-            ParamKind::Expr => Value::Expr(bare.into()),
+            ParamKind::Open | ParamKind::Folder => Value::Path(bare.into()),
+            ParamKind::Expr | ParamKind::Name => Value::Expr(bare.into()),
             ParamKind::Curve | ParamKind::Hue => {
                 let point = |p: &str| {
                     let (x, y) = p.split_once(',')?;
@@ -162,6 +171,11 @@ impl Param {
         self.check_loaded(&value)?;
         Ok(value)
     }
+}
+
+/// Whether Windows allows it in the name of a file.
+pub fn in_name(c: char) -> bool {
+    !c.is_control() && !"<>:\"/\\|?*".contains(c)
 }
 
 /// Most points of a curve.

@@ -9,7 +9,7 @@ pub const NODE: Spec = Spec {
     params: PARAMS,
     work: Work::Pixel(Pixel { names: &["cos", "sin", "saturation", "gain", "count"], args, code: CODE }),
     panel: Some(Panel { shows_input: false, draw: panel, sliders: Some(sliders) }),
-    old: Some(|p| p), // the regions are new
+    old: Some((1, |p| p)), // the regions are new
     ..OP
 };
 
