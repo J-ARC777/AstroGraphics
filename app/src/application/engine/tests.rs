@@ -1628,6 +1628,43 @@ fn hsl_regions_change_their_own_colors() {
 }
 
 #[test]
+fn the_finest_layer_sharpens_stars_and_not_noise() {
+    let e = engine(1 << 30);
+    let mut seed = 7u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let n: Vec<f32> = (0..258 * 258).map(|_| (0..12).map(|_| random()).sum::<f32>() - 6.0).collect();
+    let g = |x: u32, y: u32| n[(y * 258 + x) as usize] * 0.01;
+    // Debayering and aligning leave neighbors alike.
+    let smooth = |x: u32, y: u32| (g(x, y) + g(x + 1, y) + g(x, y + 1) + g(x + 1, y + 1)) * 0.5;
+    for (name, smoothed) in [("grainy", false), ("grainy-smooth", true)] {
+        let (f, img) = painted(name, [256, 256], 1, |_, x, y| {
+            let d = (x as f32 - 64.0).powi(2) + (y as f32 - 64.0).powi(2);
+            0.1 + 0.4 * (-d / 3.4).exp() + if smoothed { smooth(x, y) } else { g(x, y) }
+        });
+        let spread = |p: &Planes| {
+            let v: Vec<f32> = (150 * 256..250 * 256).map(|i| p.data[0][i]).collect();
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
+        };
+        let peak = |p: &Planes| p.data[0][64 * 256 + 64] - 0.1;
+        let with = |set: &[(&str, Value)]| {
+            let all = [&[("2px", F(1.0)), ("4px", F(1.0))], set].concat();
+            let (d, id) = only(&f, Kind::Wavelets, &all);
+            render(&e, &d, id).unwrap()
+        };
+        let strong = with(&[("1px", F(5.0))]); // the noise setting as it comes
+        assert!(spread(&strong) < spread(&img) * 1.05, "{name} {} {}", spread(&strong), spread(&img));
+        assert!(peak(&strong) > peak(&img) * 2.0, "{name} {} {}", peak(&strong), peak(&img));
+        // What is taken out goes with its noise.
+        let without = with(&[("1px", F(0.0))]);
+        assert!(spread(&without) < spread(&img) * 0.7, "{name} {} {}", spread(&without), spread(&img));
+    }
+}
+
+#[test]
 fn strong_wavelet_gains_leave_the_noise_alone() {
     let e = engine(1 << 30);
     // A flat sky with noise, and one soft star.

@@ -423,7 +423,7 @@ impl<'a> Cooker<'a> {
         for what in 0..3 {
             let out = self.image(id, size, size, 0, c, Area::ALL)?;
             let host = Host { channels: c, src_channels: c, size, ..Default::default() };
-            let reads = if what == 0 { (block * block * c) as f32 } else { 9.0 * c as f32 };
+            let reads = if what == 0 { (block * block * c) as f32 } else { 25.0 * c as f32 };
             let kernel = self.shared.gpu.kernel(&kernels::PICK);
             let args = [block as f32, what as f32];
             self.run(id, &kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], reads)?;
@@ -433,8 +433,8 @@ impl<'a> Cooker<'a> {
         let planes = found.iter().map(|i| self.read_back(id, i)).collect::<Cook<Vec<_>>>()?;
         let Ok([small, some, rest]) = <[Planes; 3]>::try_from(planes) else { unreachable!("three looks") };
         let middle = |p: Planes| p.data.into_iter().map(|mut v| median(&mut v)).collect::<Vec<f32>>();
-        // The middle of the sizes of a bell curve is 0.6745 of its width, and this kernel makes it 6 times as wide.
-        let noise = middle(rest).iter().map(|v| v / 0.6745 / 6.0).collect();
+        // The middle of the sizes of a bell curve is 0.6745 of its width.
+        let noise = middle(rest).iter().map(|v| v / 0.6745 / kernels::LAYER_NOISE[0]).collect();
         let m = Arc::new(Measured { median: middle(some), noise, small });
         keep(&mut self.shared.found.lock().unwrap().measured, key, m.clone(), 8);
         Ok(m)
