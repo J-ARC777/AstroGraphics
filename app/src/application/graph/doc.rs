@@ -18,7 +18,7 @@ pub use crate::nodes::{KINDS, Kind};
 pub type NodeId = u32;
 
 pub const MAX_ROWS: usize = 4;
-pub const DEPTHS: &[&str] = &["32F", "16", "8"];
+pub const DEPTHS: &[&str] = &["As source", "32F", "16", "8"];
 
 /// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
 pub fn plain(name: &str) -> String {
@@ -136,9 +136,13 @@ impl Node {
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
     }
-    /// Bit depth of the files that a Write node makes.
-    pub fn depth(&self) -> &'static str {
-        DEPTHS[self.choice(2)]
+    /// Bit depth of the files that a Write node makes, when its input came from files of this one.
+    pub fn depth(&self, source: Option<&'static str>) -> &'static str {
+        match (self.choice(2), source) {
+            (0, Some(d @ ("8" | "16"))) => d,
+            (0, _) => "32F",
+            (i, _) => DEPTHS[i],
+        }
     }
     pub fn file_name(&self) -> String {
         self.path().file_name().map_or("no file chosen".into(), |n| n.to_string_lossy().into_owned())
@@ -977,6 +981,55 @@ impl<'a> Channels<'a> {
     }
 }
 
+/// How many bits a depth has.
+pub fn bits(depth: &str) -> u32 {
+    match depth {
+        "8" => 8,
+        "16" | "16F" => 16,
+        "" => u32::MAX,
+        _ => 32, // 64-bit files are float32 from the start
+    }
+}
+
+/// The bit depth of the files that an image was made from. Nodes compute in 32-bit float whatever this is.
+/// Only a node whose job it is changes it. Where depths meet, the highest counts.
+pub struct Depths<'a> {
+    memo: HashMap<(*const Doc, NodeId), Option<&'static str>>,
+    file: &'a dyn Fn(&Path) -> Option<&'static str>,
+}
+
+impl<'a> Depths<'a> {
+    pub fn new(file: &'a dyn Fn(&Path) -> Option<&'static str>) -> Self {
+        Self { memo: HashMap::new(), file }
+    }
+
+    pub fn of(&mut self, doc: &Doc, id: NodeId) -> Option<&'static str> {
+        let (doc, id, n) = resolve(doc, id)?;
+        let at = (std::ptr::from_ref(doc), id);
+        if let Some(d) = self.memo.get(&at) {
+            return *d;
+        }
+        let d = if n.kind == Kind::Read {
+            (self.file)(n.path())
+        } else {
+            let images = n.sockets().into_iter().zip(&n.inputs).filter(|(ty, _)| *ty == Ty::Image);
+            let images: Vec<_> = images.filter_map(|(_, i)| *i).collect();
+            // A mask made from an image has no image input. Then its masks count.
+            let from = if images.is_empty() { n.inputs.iter().flatten().copied().collect() } else { images };
+            from.into_iter().filter_map(|i| self.of(doc, i)).max_by_key(|d| bits(d))
+        };
+        let d = match n.kind {
+            Kind::BitDepth => {
+                let to = if n.float(0) <= 8.0 { "8" } else { "16" };
+                Some(d.filter(|d| bits(d) <= bits(to)).unwrap_or(to))
+            }
+            _ => d,
+        };
+        self.memo.insert(at, d);
+        d
+    }
+}
+
 /// Cache keys: a hash of everything that decides a node's pixels, and nothing else.
 pub struct Keys<'a> {
     memo: HashMap<(*const Doc, NodeId), u64>,
@@ -1365,6 +1418,27 @@ mod tests {
         h.run(&mut d, reset()).unwrap();
         assert!(h.undo(&mut d).is_none());
         assert!(matches!(h.run(&mut d, reset()), Ok(Ran::Nothing)));
+    }
+
+    #[test]
+    fn the_depth_of_the_files_goes_along_the_graph() {
+        let mut d = Doc::starter();
+        d.node_mut(0).unwrap().params[0] = Value::Path("a".into());
+        let other = d.add(Kind::Read, Pos2::ZERO);
+        d.node_mut(other).unwrap().params[0] = Value::Path("b".into());
+        let file = |p: &Path| Some(if p == Path::new("a") { "16" } else { "32F" });
+        let of = |d: &Doc, id| Depths::new(&file).of(d, id);
+        assert_eq!(of(&d, 5), Some("16"));
+        assert_eq!(d.nodes[&5].depth(of(&d, 5)), "16", "as the source");
+        // The highest counts where two meet: the blend's second image comes from the other file.
+        d.node_mut(4).unwrap().inputs[1] = Some(other);
+        assert_eq!((of(&d, 4), of(&d, 1)), (Some("32F"), Some("16")));
+        let round = d.add(Kind::BitDepth, Pos2::ZERO);
+        d.node_mut(round).unwrap().inputs[0] = Some(1);
+        assert_eq!(of(&d, round), Some("8"));
+        d.node_mut(round).unwrap().params[0] = Value::Float(16.0);
+        assert_eq!(of(&d, round), Some("16"));
+        assert_eq!(d.nodes[&5].depth(None), "32F");
     }
 
     #[test]

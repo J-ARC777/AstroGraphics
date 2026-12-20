@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::application::engine::stars::Stars;
-use crate::application::graph::doc::{Doc, Keys, Kind, Node, NodeId, resolve, sources, target};
+use crate::application::graph::doc::{Depths, Doc, Keys, Kind, Node, NodeId, resolve, sources, target};
 use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Planes, Stats};
 use crate::application::math::{Mtf, median};
@@ -540,7 +540,9 @@ impl Worker {
         }
         // No file is ever written over: not the sources, and not what was exported before.
         let path = image_io::free(&path);
-        match image_io::write(&path, &planes, node.depth(), &save) {
+        let file = |p: &Path| image_io::info(p).ok().map(|i| i.depth);
+        let depth = node.depth(Depths::new(&file).of(&job.doc, job.node));
+        match image_io::write(&path, &planes, depth, &save) {
             Ok(()) => Ok((Keys::of(&job.doc, job.node), path)),
             Err(e) if e == "cancelled" => Err(Fail::Cancelled),
             Err(e) => fail(&e),

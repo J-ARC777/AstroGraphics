@@ -251,7 +251,7 @@ mod tests {
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [0.5, 0.75], [1.0, 1.0]]) },
             Edit::Set { id: 4, param: 0, value: Value::Choice(3) },
             Edit::Set { id: 4, param: 1, value: Value::Float(0.5) },
-            Edit::Set { id: 5, param: 2, value: Value::Choice(1) },
+            Edit::Set { id: 5, param: 2, value: Value::Choice(2) },
             Edit::Set { id: 5, param: 1, value: Value::Expr("m42 final".into()) },
             Edit::Set { id: 6, param: 0, value: Value::Expr("G = min(G, (R + B) / 2)".into()) },
             Edit::Mix { id: 3, value: 0.75 },

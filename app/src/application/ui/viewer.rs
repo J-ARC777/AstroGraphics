@@ -56,10 +56,10 @@ impl Stretch {
         Self { mode: Mode::Linear, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] }
     }
 
-    /// The image is nearly black as it is shown.
-    pub fn dark(&self) -> bool {
-        self.mode == Mode::Linear && !self.masks[0] && !self.stats.is_empty() && {
-            let all = average(&self.stats);
+    /// An image with these numbers is nearly black as it is shown.
+    pub fn dark(&self, stats: &[Stats]) -> bool {
+        self.mode == Mode::Linear && !self.masks[0] && !stats.is_empty() && {
+            let all = average(stats);
             (all.median - self.lo) / (self.hi - self.lo).max(1e-6) < 0.03
         }
     }

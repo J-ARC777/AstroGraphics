@@ -15,7 +15,7 @@ use crate::application::cli::{self, Line};
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::application::graph::doc::{
-    Channels, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
+    Channels, Depths, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
 };
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
@@ -119,6 +119,8 @@ pub struct App {
     files: HashMap<PathBuf, Option<image_io::Info>>,
     /// Channels of every node in the flat graph that is seen, where they are known.
     channels: HashMap<NodeId, u32>,
+    /// The same for the bit depth of the files they come from.
+    depths: HashMap<NodeId, &'static str>,
     /// How long the last StarNet run of a node took, in seconds.
     took: HashMap<NodeId, f32>,
     /// A node that was added before it had an image to show.
@@ -291,6 +293,7 @@ impl App {
             search: None,
             files: HashMap::new(),
             channels: HashMap::new(),
+            depths: HashMap::new(),
             took: HashMap::new(),
             fresh: None,
             tab: false,
@@ -374,6 +377,9 @@ impl App {
     fn foretell(&mut self) {
         let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.channels);
         let (seen, mut all) = (&self.live.seen, Channels::new(&file));
+        let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.depth);
+        let mut each = Depths::new(&file);
+        self.depths = seen.nodes.keys().filter_map(|i| Some((*i, each.of(seen, *i)?))).collect();
         self.channels = seen.nodes.keys().filter_map(|i| Some((*i, all.of(seen, *i)?))).collect();
     }
 
@@ -1022,9 +1028,8 @@ impl App {
                 name: n.name.clone(),
                 detail,
                 depth: match n.kind {
-                    Kind::Read => self.files.get(n.path()).copied().flatten().map_or("", |f| f.depth),
-                    Kind::Write => n.depth(),
-                    _ if n.output() == Some(Ty::Image) => "32F",
+                    Kind::Write if n.inputs[0].is_some() => n.depth(self.depths.get(&flat).copied()),
+                    _ if n.output() == Some(Ty::Image) => self.depths.get(&flat).copied().unwrap_or(""),
                     _ => "",
                 },
                 class: if n.is_merged() { Class::Buffer } else { n.kind.class() },

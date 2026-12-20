@@ -737,7 +737,7 @@ fn exports_are_identical_and_never_overwrite_a_source() {
     let mut files = vec![];
     for (i, ext) in ["tif", "tif", "fits", "fits"].into_iter().enumerate() {
         let out = File(f.0.with_extension(format!("{i}.{ext}")));
-        let d = with(&busy(&f), &[set(5, 0, Value::Path(out.0.clone())), set(5, 2, Value::Choice(1))]);
+        let d = with(&busy(&f), &[set(5, 0, Value::Path(out.0.clone())), set(5, 2, Value::Choice(2))]);
         e.export(Arc::new(d), 5);
         let Msg::Exported { node: 5, .. } = next(&e, LONG) else { panic!("expected an export") };
         files.push(std::fs::read(&out.0).unwrap());

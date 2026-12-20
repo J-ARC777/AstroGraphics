@@ -242,7 +242,7 @@ mod tests {
         for e in [
             Edit::Set { id: 0, param: 0, value: Value::Path(dir().join("lights").join("m 42.tif")) },
             Edit::Set { id: 5, param: 0, value: Value::Path(std::env::temp_dir().join("out.tif")) },
-            Edit::Set { id: 5, param: 2, value: Value::Choice(1) },
+            Edit::Set { id: 5, param: 2, value: Value::Choice(2) },
             Edit::Set { id: 1, param: 0, value: Value::Float(0.1 + 0.2) },
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [1.0 / 3.0, 0.7], [1.0, 1.0]]) },
             Edit::Mix { id: 1, value: 1.0 / 3.0 },
@@ -303,7 +303,7 @@ mod tests {
             [(far.to_str().unwrap(), Some(far.clone())), ("out.tif", Some(dir().join("out.tif"))), ("", None)]
         {
             let d = open(file);
-            assert_eq!((target(&d, 1), d.nodes[&1].depth()), (to.clone(), "16"), "{file}");
+            assert_eq!((target(&d, 1), d.nodes[&1].depth(None)), (to.clone(), "16"), "{file}");
             assert_eq!(d.nodes[&0].params, [Value::Path(dir().join("a.tif")), Value::Choice(0)]);
             let again = from_text(&to_text(&d, &dir()), &dir()).unwrap();
             assert_eq!(target(&again, 1), to);

@@ -553,7 +553,7 @@ impl App {
             return;
         }
         let linear = self.level.viewed.and_then(|i| self.linear(i));
-        if self.stretch.dark()
+        if self.summary.as_ref().is_some_and(|s| self.stretch.dark(&s.stats))
             && linear != Some(false)
             && note(ui, viewer, viewer.top() + 8.0, "AUTOSTRETCH", "LINEAR DATA IS NEARLY BLACK")
         {

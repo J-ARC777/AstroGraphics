@@ -4,7 +4,7 @@ use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, ve
 use crate::application::ui::canvas::{Canvas, outline, round_corners};
 use std::collections::BTreeSet;
 
-use crate::application::graph::doc::{Edit, GROUPS, Hook, KINDS, Kind, NodeId, accepts};
+use crate::application::graph::doc::{Edit, GROUPS, Hook, KINDS, Kind, NodeId, accepts, bits};
 use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::{
     self,
@@ -37,7 +37,7 @@ impl Ty {
             (Ty::Image, Some(1)) => (Square, MONO),
             (Ty::Image, Some(_)) => (Square, RGB),
             (Ty::Image, None) => (Square, WIRE),
-            (Ty::Mask, _) => (Circle, MONO),
+            (Ty::Mask, _) => (Circle, theme::MASK),
             (Ty::Data, _) => (Diamond, ANALYSIS),
             (Ty::Points, _) => (Triangle, TEXT),
         }
@@ -1027,15 +1027,6 @@ fn flag_at(x: f32) -> usize {
 }
 
 /// Precision of a depth label. An empty one accepts anything.
-fn bits(depth: &str) -> u32 {
-    match depth {
-        "8" => 8,
-        "16" | "16F" => 16,
-        "" => u32::MAX,
-        _ => 32, // 64-bit files are float32 from the start
-    }
-}
-
 /// Right-angle path from an output to an input, turning `lane` units after the source.
 fn route(a: Pos2, b: Pos2, lane: f32) -> Vec<Pos2> {
     if (a.y - b.y).abs() < 0.5 && b.x > a.x {
