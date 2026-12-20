@@ -175,8 +175,9 @@ pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
     let log = |v: u32| (v as f32 + 1.0).ln();
     let top = log(*bins.iter().max().unwrap_or(&1)).max(1.0);
     let w = r.width() / bins.len() as f32;
+    let ppp = ui.pixels_per_point();
     for (i, &v) in bins.iter().enumerate() {
-        let [x, next] = [i, i + 1].map(|k| (r.left() + k as f32 * w).round()); // whole pixels, so bars touch
+        let [x, next] = [i, i + 1].map(|k| ((r.left() + k as f32 * w) * ppp).round() / ppp); // whole pixels, so bars touch
         let bar = Rect::from_min_max(pos2(x, r.bottom() - r.height() * log(v) / top), pos2(next, r.bottom()));
         ui.painter().rect_filled(bar, 0.0, BORDER_STRONG);
     }

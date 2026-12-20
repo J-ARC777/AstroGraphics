@@ -20,6 +20,7 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetClientRect(window: isize, rect: *mut [i32; 4]) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, out: *mut [i32; 4], change: u32) -> i32;
 }
 
 /// Size of a window's content in pixels. Zero while it is minimized. Works from any thread.
@@ -28,6 +29,15 @@ pub fn client_size(window: isize) -> Option<[u32; 2]> {
     // SAFETY: RECT is four consecutive i32 values, and a stale handle only makes the call fail.
     let ok = unsafe { GetClientRect(window, &mut r) } != 0;
     ok.then(|| [(r[2] - r[0]) as u32, (r[3] - r[1]) as u32])
+}
+
+/// The main screen without the taskbar: left, top, width and height. Call it before a window exists.
+pub fn work_area() -> Option<[f32; 4]> {
+    const GET_WORK_AREA: u32 = 0x30;
+    let mut r = [0; 4];
+    // SAFETY: this action writes one RECT, four i32 values.
+    let ok = unsafe { SystemParametersInfoW(GET_WORK_AREA, 0, &mut r, 0) } != 0;
+    (ok && r[2] > r[0] && r[3] > r[1]).then(|| [r[0], r[1], r[2] - r[0], r[3] - r[1]].map(|v| v as f32))
 }
 
 /// Asks Windows not to slow this process down while its window is in the background.

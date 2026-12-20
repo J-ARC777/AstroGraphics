@@ -24,7 +24,7 @@ use crate::plots::{self, Behind};
 use crate::project::{self, is_project};
 use crate::props::{self, Ask};
 use crate::search::{Did, Search};
-use crate::settings::Settings;
+use crate::settings::{Settings, USUAL_SCALE};
 use crate::stars::Stars;
 use crate::theme::{self, *};
 use crate::viewer::{self, Compare, Layout, Mode, Stretch, View};
@@ -41,6 +41,7 @@ pub struct App {
     level: Doc,
     live: Live,
     settings: Settings,
+    sizes: Sizes,
     history: History,
     engine: Engine,
     gate: Arc<Gate>,
@@ -190,6 +191,9 @@ const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O. It gets 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
         theme::apply(&cc.egui_ctx);
+        let settings = Settings::load();
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false); // it has commands of its own, and is remembered
+        cc.egui_ctx.set_zoom_factor(args.scale.unwrap_or(settings.scale));
         let gpu = cc.wgpu_render_state.clone().expect("started with the wgpu renderer");
         let viewer_gpu = viewer::Gpu::new(&gpu.device, gpu.target_format);
         gpu.renderer.write().callback_resources.insert(viewer_gpu);
@@ -226,7 +230,8 @@ impl App {
             path: vec![],
             level: Doc::default(),
             live: Live::default(),
-            settings: Settings::load(),
+            settings,
+            sizes: Sizes::default(),
             history: History::default(),
             status: Status::default(),
             shown: None,
@@ -751,8 +756,19 @@ impl App {
             Cmd::Properties => self.show[1] ^= true,
             Cmd::Console => self.show[2] ^= true,
             Cmd::ResetLayout => {
-                self.show = [true; 3];
+                (self.show, self.sizes) = ([true; 3], Sizes::default());
                 ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
+            }
+            Cmd::Scale(by) => {
+                let now = ctx.zoom_factor();
+                let to = if by == 0 { USUAL_SCALE } else { now + by as f32 * 0.05 };
+                match self.settings.set_scale(to) {
+                    Ok(scale) => {
+                        ctx.set_zoom_factor(scale);
+                        self.log(format!("interface size {:.0}%", scale * 100.0), TEXT);
+                    }
+                    Err(e) => self.log(format!("error {e}"), ERROR),
+                }
             }
         }
         ctx.request_repaint();
@@ -1325,12 +1341,15 @@ impl App {
         match play.next(idle) {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
             Ok(Some(Act::Shot(path))) => save_screen(ctx, path, false),
-            Ok(Some(Act::Size(s))) => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s)),
+            Ok(Some(Act::Size(s))) => {
+                // Scripts count the window in points of the design, whatever the interface size.
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s / ctx.zoom_factor()));
+            }
             Ok(Some(Act::Restart)) => self.start_over(ctx),
             Ok(_) => {}
             Err(()) if self.args.play.is_empty() => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(()) => {
-                let size = self.args.size.unwrap_or([2560.0, 1440.0]);
+                let size = self.args.size.unwrap_or([1280.0, 800.0]);
                 self.play = Some(Play::load(&self.args.play.remove(0)).afresh(size.into()));
             }
         }
@@ -1343,6 +1362,7 @@ impl App {
         egui::Popup::close_all(ctx);
         (self.asking, self.after_save, self.waiting) = (None, None, None);
         (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
+        self.sizes = Sizes::default();
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
         self.log.clear();
         self.set_doc(ctx, Doc::blank(), None);
@@ -1365,6 +1385,56 @@ fn save_screen(ctx: &egui::Context, path: PathBuf, close: bool) {
             done.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     });
+}
+
+/// Sizes of the panels as shares of the window, so that they follow it. Dragging an edge changes a share.
+struct Sizes {
+    window: egui::Vec2,
+    shares: [f32; 4],
+    /// Sizes in the last frame.
+    seen: [f32; 4],
+    /// Frames for which the panels must take their size from here.
+    set: u8,
+}
+const FILMSTRIP: usize = 0;
+const PROPERTIES: usize = 1;
+const CONSOLE: usize = 2;
+const GRAPH: usize = 3;
+/// Least and most points of each panel.
+const LIMITS: [[f32; 2]; 4] = [[130.0, 340.0], [250.0, 560.0], [128.0, 500.0], [130.0, 1200.0]];
+
+impl Default for Sizes {
+    fn default() -> Self {
+        Self { window: egui::Vec2::ZERO, shares: [0.11, 0.17, 0.125, 0.28], seen: [0.0; 4], set: 2 }
+    }
+}
+
+impl Sizes {
+    fn whole(&self, i: usize) -> f32 {
+        if i < CONSOLE { self.window.x } else { self.window.y }
+    }
+    fn limits(&self, i: usize) -> [f32; 2] {
+        // The image always keeps some room.
+        let most = self.whole(i) * if i == GRAPH { 0.6 } else { 0.35 };
+        [LIMITS[i][0], LIMITS[i][1].min(most).max(LIMITS[i][0])]
+    }
+    /// Call once a frame with the window's size.
+    fn follow(&mut self, window: egui::Vec2) {
+        self.set = if window != self.window { 2 } else { self.set.saturating_sub(1) };
+        self.window = window;
+    }
+    fn range(&self, i: usize) -> std::ops::RangeInclusive<f32> {
+        let [least, most] = self.limits(i);
+        let now = (self.shares[i] * self.whole(i)).clamp(least, most);
+        if self.set > 0 { now..=now } else { least..=most }
+    }
+    /// Call inside a panel with its size. Its contents can make it larger too, and that changes no share.
+    fn keep(&mut self, ui: &Ui, i: usize, size: f32) {
+        let before = std::mem::replace(&mut self.seen[i], size);
+        if self.set == 0 && (size - before).abs() > 0.5 && ui.input(|i| i.pointer.any_down()) {
+            self.shares[i] = size / self.whole(i);
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -1416,40 +1486,45 @@ impl eframe::App for App {
 
         let bar = |fill| Frame::NONE.fill(fill).inner_margin(Margin::symmetric(10, 0));
         let plain = |fill| Frame::NONE.fill(fill);
-        // Resizable panels start at the brief's 1440 px sizes and shrink on smaller windows.
-        let scale = (ui.available_height() / 1440.0).clamp(0.6, 1.0);
+        let window = ui.available_size();
+        self.sizes.follow(window);
         Panel::top("menu").exact_size(28.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
         Panel::bottom("status").exact_size(26.0).frame(bar(PANEL)).show(ui, |ui| self.status_bar(ui));
         if self.show[2] {
-            Panel::bottom("console")
-                .resizable(true)
-                .default_size(184.0 * scale)
-                .min_size(100.0)
-                .frame(plain(BG))
-                .show(ui, |ui| self.console(ui));
+            Panel::bottom("console").resizable(true).size_range(self.sizes.range(CONSOLE)).frame(plain(BG)).show(
+                ui,
+                |ui| {
+                    self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                    self.console(ui);
+                },
+            );
         }
         Panel::bottom("process").exact_size(40.0).frame(bar(PANEL)).show(ui, |ui| self.process_bar(ui));
         if self.show[0] {
-            Panel::left("filmstrip")
-                .resizable(true)
-                .default_size(240.0)
-                .size_range(180.0..=300.0)
-                .frame(plain(PANEL))
-                .show(ui, |ui| self.filmstrip(ui));
+            Panel::left("filmstrip").resizable(true).size_range(self.sizes.range(FILMSTRIP)).frame(plain(PANEL)).show(
+                ui,
+                |ui| {
+                    self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                    self.filmstrip(ui);
+                },
+            );
         }
         if self.show[1] {
             Panel::right("properties")
                 .resizable(true)
-                .default_size(360.0)
-                .size_range(300.0..=440.0)
+                .size_range(self.sizes.range(PROPERTIES))
                 .frame(plain(PANEL))
-                .show(ui, |ui| self.properties(ui));
+                .show(ui, |ui| {
+                    self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
+                    self.properties(ui);
+                });
         }
         egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| {
             Panel::top("viewer_bar").frame(plain(PANEL)).show(ui, |ui| self.viewer_bar(ui));
-            Panel::bottom("graph").resizable(true).default_size(402.0 * scale).min_size(140.0).frame(plain(BG)).show(
+            Panel::bottom("graph").resizable(true).size_range(self.sizes.range(GRAPH)).frame(plain(BG)).show(
                 ui,
                 |ui| {
+                    self.sizes.keep(ui, GRAPH, ui.max_rect().height());
                     self.graph_bar(ui);
                     self.graph_rect = ui.available_rect_before_wrap();
                     let edits = self.graph.ui(ui);
@@ -1607,7 +1682,8 @@ impl App {
             }
             ui.with_layout(rtl(), |ui| {
                 let mark = if self.dirty() { " *" } else { "" };
-                ui.label(quiet(self.project_name() + mark)).on_hover_text("The project. * means unsaved changes.");
+                ui.add(egui::Label::new(quiet(self.project_name() + mark)).truncate())
+                    .on_hover_text("The project. * means unsaved changes.");
             });
         });
     }
@@ -1634,6 +1710,9 @@ impl App {
                 let hints =
                     [("F4", "CONSOLE"), ("F3", "PROPERTIES"), ("H", "FIT"), ("CTRL+Z", "UNDO"), ("CTRL+O", "OPEN")];
                 for (key, what) in hints {
+                    if ui.available_width() < 130.0 {
+                        break;
+                    }
                     ui.label(quiet(what));
                     ui.label(RichText::new(key).font(semibold(13.0)).color(TEXT));
                     ui.add_space(6.0);
@@ -1676,16 +1755,19 @@ impl App {
             .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.prompt(ui));
         Frame::NONE.inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.spacing_mut().interact_size.y = 18.0;
-                for (time, text, color) in &self.log {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(time).color(QUIET));
-                        ui.label(RichText::new(text).color(*color));
-                    });
-                }
-            });
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).min_scrolled_height(0.0).show(
+                ui,
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    for (time, text, color) in &self.log {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(time).color(QUIET));
+                            ui.label(RichText::new(text).color(*color));
+                        });
+                    }
+                },
+            );
         });
     }
 
@@ -1932,7 +2014,13 @@ impl App {
     fn viewer_bar(&mut self, ui: &mut Ui) {
         header(ui, "VIEWER", |ui| {
             let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
-            ui.label(quiet(format!("OUT: {out}")));
+            // The buttons on the right come first when there is little room.
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 640.0 } else { 330.0 };
+            let room = ui.available_width() - buttons;
+            if room > 70.0 {
+                let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
+                ui.scope(|ui| (ui.set_max_width(room), ui.add(text)));
+            }
             ui.with_layout(rtl(), |ui| {
                 if let Some(img) = self.part.as_ref().map(|p| &p.img).or(self.shown.as_ref()) {
                     let label = match (img.reduced > 0, self.view.zoom >= 1.0) {
@@ -2060,7 +2148,11 @@ impl App {
             .collect();
         header(ui, "IMAGE GRAPH", |ui| {
             if !names.is_empty() {
+                let narrow = ui.available_width() < 250.0 + 130.0 * names.len() as f32;
                 for (n, name) in std::iter::once("MAIN").chain(names.iter().map(|s| s.as_str())).enumerate() {
+                    if narrow && n > 0 && n < names.len() {
+                        continue; // the way up and where one is matter most
+                    }
                     if n > 0 {
                         ui.label(quiet(">"));
                     }

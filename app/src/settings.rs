@@ -6,9 +6,14 @@ pub struct Settings {
     pub results: PathBuf,
     /// The user's StarNet program.
     pub starnet: Option<PathBuf>,
+    /// Size of everything in the window. 1 is the size of the design.
+    pub scale: f32,
 }
 
 const STARNET: &str = "starnet_program ";
+const SCALE: &str = "interface_scale ";
+pub const USUAL_SCALE: f32 = 0.87;
+pub const SCALES: [f32; 2] = [0.6, 2.0];
 
 impl Settings {
     /// NODE_EDITOR_DATA puts everything into one folder, so that scripted runs leave the user's own alone.
@@ -24,15 +29,30 @@ impl Settings {
         let file = settings.join("settings.txt");
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let starnet = text.lines().find_map(|l| l.strip_prefix(STARNET)).map(|p| p.trim().into());
-        Self { file, results: data.join("results"), starnet }
+        let scale = text.lines().find_map(|l| l.strip_prefix(SCALE)?.trim().parse::<f32>().ok());
+        let scale = scale.filter(|s| s.is_finite()).unwrap_or(USUAL_SCALE).clamp(SCALES[0], SCALES[1]);
+        Self { file, results: data.join("results"), starnet, scale }
     }
 
     pub fn set_starnet(&mut self, program: PathBuf) -> Result<(), String> {
         if !program.is_file() {
             return Err(format!("{} is not a file", program.display()));
         }
-        let text = format!("{STARNET}{}\n", program.display());
         self.starnet = Some(program);
+        self.save()
+    }
+
+    /// Returns the size that was set.
+    pub fn set_scale(&mut self, scale: f32) -> Result<f32, String> {
+        self.scale = ((scale * 100.0).round() / 100.0).clamp(SCALES[0], SCALES[1]);
+        self.save().map(|_| self.scale)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let mut text = format!("{SCALE}{}\n", self.scale);
+        if let Some(p) = &self.starnet {
+            text += &format!("{STARNET}{}\n", p.display());
+        }
         let folder = self.file.parent().unwrap_or(Path::new("."));
         (std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&self.file, text)))
             .map_err(|e| format!("{}: {e}", self.file.display()))
@@ -44,7 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_program_is_remembered() {
+    fn the_program_and_the_size_are_remembered() {
         let dir = std::env::temp_dir().join(format!("node-editor-settings-{}", std::process::id()));
         let mut s = Settings::from(&dir, &dir);
         assert!(s.starnet.is_none());
@@ -53,7 +73,9 @@ mod tests {
         let program = dir.join("star net.exe");
         std::fs::write(&program, "").unwrap();
         s.set_starnet(program.clone()).unwrap();
-        assert_eq!(Settings::from(&dir, &dir).starnet, Some(program));
+        assert_eq!(s.set_scale(9.0), Ok(2.0));
+        let again = Settings::from(&dir, &dir);
+        assert_eq!((again.starnet, again.scale), (Some(program), 2.0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

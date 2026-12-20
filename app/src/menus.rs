@@ -30,6 +30,8 @@ pub enum Cmd {
     Properties,
     Console,
     ResetLayout,
+    /// Size of the interface, in steps. 0 is the usual size.
+    Scale(i8),
     CommandLine,
     AddNode,
     /// Turns a compare mode on, or off if it is on.
@@ -91,6 +93,9 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("properties", Cmd::Properties),
     ("console", Cmd::Console),
     ("reset_layout", Cmd::ResetLayout),
+    ("larger_interface", Cmd::Scale(1)),
+    ("smaller_interface", Cmd::Scale(-1)),
+    ("usual_interface", Cmd::Scale(0)),
     ("help", Cmd::Help),
     ("syntax", Cmd::Syntax),
     ("merge_selection", Cmd::Merge),
@@ -140,7 +145,8 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     ("Preview", &[c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Use node as reference", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
         c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
-        i("Scopes", ""), SEP, i("Layouts", ""), c("Reset layout", "", Cmd::ResetLayout)]),
+        i("Scopes", ""), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
+        c("Usual interface size", "Ctrl+0", Cmd::Scale(0)), SEP, i("Layouts", ""), c("Reset layout", "", Cmd::ResetLayout)]),
     ("Help", &[c("Command reference", "", Cmd::Help), i("Keyboard map", "F12"), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
 ];
 
@@ -175,6 +181,10 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(NONE, Key::ArrowRight, Cmd::Arrow(1, 0)),
     k(NONE, Key::ArrowUp, Cmd::Arrow(0, -1)),
     k(NONE, Key::ArrowDown, Cmd::Arrow(0, 1)),
+    k(CTRL, Key::Plus, Cmd::Scale(1)),
+    k(CTRL, Key::Equals, Cmd::Scale(1)),
+    k(CTRL, Key::Minus, Cmd::Scale(-1)),
+    k(CTRL, Key::Num0, Cmd::Scale(0)),
     k(CTRL, Key::O, Cmd::Open),
     k(CTRL, Key::E, Cmd::Export),
     k(CTRL.plus(Modifiers::SHIFT), Key::Z, Cmd::Redo),

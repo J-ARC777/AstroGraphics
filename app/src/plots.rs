@@ -89,7 +89,9 @@ impl Area {
     }
     /// Logarithmic height: linear astro data has nearly every pixel at the dark end.
     fn histogram(&self, bins: &[Vec<u32>]) {
-        let columns = self.r.width().round().max(1.0) as usize;
+        // One column for each pixel of the screen.
+        let px = 1.0 / self.p.pixels_per_point();
+        let columns = (self.r.width() / px).round().max(1.0) as usize;
         let log = |v: u32| (v as f32 + 1.0).ln();
         let colors = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];
         for (c, all) in bins.iter().enumerate() {
@@ -99,9 +101,9 @@ impl Area {
             for x in 0..columns {
                 let [a, b] = [x, x + 1].map(|x| x * seen / columns);
                 let v = all[a..b.max(a + 1).min(all.len())].iter().copied().max().unwrap_or(0);
-                let left = self.r.left() + x as f32;
+                let left = self.r.left() + x as f32 * px;
                 let up = self.r.bottom() - self.r.height() * 0.95 * log(v) / top;
-                self.p.rect_filled(Rect::from_min_max(pos2(left, up), pos2(left + 1.0, self.r.bottom())), 0.0, color);
+                self.p.rect_filled(Rect::from_min_max(pos2(left, up), pos2(left + px, self.r.bottom())), 0.0, color);
             }
         }
     }

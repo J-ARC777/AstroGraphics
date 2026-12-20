@@ -45,6 +45,8 @@ pub struct Args {
     /// Scripts to play one after another in the same window.
     pub play: Vec<PathBuf>,
     pub size: Option<[f32; 2]>,
+    /// Size of the interface for this run only.
+    pub scale: Option<f32>,
     pub graph_zoom: Option<f32>,
 }
 
@@ -60,6 +62,7 @@ fn main() -> eframe::Result {
             "--screenshot" => args.screenshot = it.next().map(Into::into),
             "--play" => args.play.extend(it.next().map(PathBuf::from)),
             "--graph-zoom" => args.graph_zoom = it.next().and_then(|s| s.parse().ok()),
+            "--scale" => args.scale = it.next().and_then(|s| s.parse().ok()).filter(|s| (0.5..=3.0).contains(s)),
             "--size" => {
                 args.size = it.next().and_then(|s| {
                     let (w, h) = s.split_once('x')?;
@@ -75,8 +78,10 @@ fn main() -> eframe::Result {
         }
     }
     let scripted = args.bench || args.screenshot.is_some() || !args.play.is_empty();
+    let area = win::work_area();
     if scripted {
-        args.size.get_or_insert([2560.0, 1440.0]);
+        // The whole window is in sight, unless the script needs a certain size.
+        args.size.get_or_insert(area.map_or([1280.0, 800.0], |[_, _, w, h]| [w, h]));
     }
 
     let mut viewport = egui::ViewportBuilder::default().with_title("[APP NAME]").with_min_inner_size([1000.0, 640.0]);
@@ -87,7 +92,7 @@ fn main() -> eframe::Result {
             .with_max_inner_size(s)
             .with_clamp_size_to_monitor_size(false)
             .with_decorations(false)
-            .with_position([0.0, 0.0]),
+            .with_position(area.map_or([0.0; 2], |[x, y, ..]| [x, y])),
         None => viewport.with_inner_size([1600.0, 1000.0]).with_maximized(true),
     };
     if scripted {

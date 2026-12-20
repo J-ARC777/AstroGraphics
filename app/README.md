@@ -18,6 +18,8 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
 
 ## Use
 
+- Panels follow the window's size and keep the share you drag them to. Ctrl++, Ctrl+- and Ctrl+0 change the size of the
+  whole interface (Window menu), and the app remembers it. It starts at 87 % of the design.
 - Drop an image on the window or press Ctrl+O. It gets a subgraph of its own, named after the file, and that opens.
   The main graph shows one node per image. Dropping an image that is already there opens its subgraph again.
 - To read a file directly where you are, add a Read File node and press OPEN FILE.
@@ -154,12 +156,13 @@ single submission: that panics when another thread polls at the same moment.
 | --- | --- |
 | `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. Repeat it to play more scripts in the same window, which stays behind the others. See `src/play.rs` |
 | `--make-sample out.tif` | Writes a synthetic 6000 x 4000 RGB 32-bit float TIFF (288 MB) |
-| `--bench --report out.txt` | Runs the scripted benchmark at 2560 x 1440 (about 40 s) and writes the results |
+| `--bench --size 2560x1440 --scale 1 --report out.txt` | Runs the scripted benchmark at 2560 x 1440 (about 40 s) and writes the results |
 | `--nodes 200` | A chain of that many nodes for `--bench`, instead of 50 nodes in branches |
 | `--vsync` | Turns vsync on (off by default) |
 | `--screenshot out.tif` | Saves one frame with the whole graph in view |
 | `--graph-zoom 0.55` | Graph zoom for `--screenshot`, instead of fitting every node |
-| `--size 1920x1200` | Window size for `--bench` and `--screenshot` |
+| `--size 1920x1200` | Window size for `--bench`, `--screenshot` and `--play`. Without it the window fills the screen except the taskbar |
+| `--scale 1` | Size of the interface for this run. Scripts with fixed coordinates need it, and `--size` too |
 
 Set `WGPU_BACKEND` to `vulkan` or `dx12` to choose a backend.
 
