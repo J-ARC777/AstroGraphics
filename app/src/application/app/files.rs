@@ -2,6 +2,11 @@
 use super::*;
 use crate::application::engine::starnet;
 
+/// How many baked nodes have no file yet.
+fn unstored(doc: &Doc) -> usize {
+    doc.find_all(&|n| n.unstored().is_some()).len()
+}
+
 impl App {
     /// Runs `work` on another thread; the result comes back through `poll`.
     pub(super) fn background(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Done + Send + 'static) {
@@ -26,7 +31,7 @@ impl App {
     }
 
     pub(super) fn dirty(&self) -> bool {
-        !self.doc.same_nodes(&self.saved)
+        !self.doc.same_nodes(&self.saved) || unstored(&self.doc) < self.unlinked
     }
 
     /// Leaves the current graph, after asking about unsaved changes.
@@ -59,6 +64,7 @@ impl App {
         let name = path.as_ref().map_or("new project".into(), |p| format!("project {}", p.display()));
         self.log(name, TEXT);
         self.engine.forget();
+        self.unlinked = unstored(&doc);
         (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
         self.history = History::default();
         self.path.clear();
@@ -271,6 +277,7 @@ impl App {
             }
             Done::Saved(path, doc) => {
                 self.log(format!("saved {}", path.display()), TEXT);
+                self.unlinked = unstored(&doc);
                 (self.project, self.saved) = (Some(path), doc);
                 if let Some(to) = self.after_save.take() {
                     self.leave(ctx, to);

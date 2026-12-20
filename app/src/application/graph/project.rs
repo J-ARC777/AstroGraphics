@@ -59,7 +59,8 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
             own += "  bypass\n";
         }
         if let Some(f) = &n.frozen {
-            own += &format!("  frozen {} {}\n", refer(&f.doc, dir, done, out), f.id);
+            let file = f.file().map_or(String::new(), |p| format!(" {}", p.display()));
+            own += &format!("  frozen {} {}{file}\n", refer(&f.doc, dir, done, out), f.id);
         }
         if let Some(g) = &n.group {
             own += &format!("  group {} {}", refer(&g.doc, dir, done, out), g.out);
@@ -198,8 +199,12 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "frozen" => {
                     // Files from before M3 leave the number out when it is the node's own.
                     let (at, inner) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let (inner, file) = inner.split_once(' ').unwrap_or((inner, ""));
                     let inner = if inner.is_empty() { *own_id } else { id(inner)? };
-                    n.frozen = Some(Frozen { doc: graph(at)?.clone(), id: inner });
+                    let f = Frozen::new(graph(at)?.clone(), inner);
+                    // Without its file, a baked node is made again from its operations.
+                    Some(PathBuf::from(file)).filter(|p| p.is_file()).into_iter().for_each(|p| f.store(p));
+                    n.frozen = Some(f);
                 }
                 "group" => {
                     let mut words = rest.split(' ');
@@ -467,5 +472,25 @@ mod tests {
         let n = old("extract_channel 0 0 B\n  set maximum\n").unwrap();
         assert_eq!((n.kind, &n.params[0]), (Kind::ToLuminance, &c(3)));
         assert!(old("extract_channel 0 0 B\n  set saturation\n").unwrap_err().contains("saturation"));
+    }
+
+    #[test]
+    fn a_baked_node_remembers_its_file() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Merge { ids: vec![1, 2], bake: true }).unwrap();
+        let id = d.last_added().unwrap();
+        let file = std::env::temp_dir().join(format!("node-editor {} baked.tif", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        d.nodes[&id].unstored().unwrap().store(file.clone());
+        let text = to_text(&d, &dir());
+        let again = from_text(&text, &dir()).unwrap();
+        assert_eq!(again, d);
+        assert_eq!(again.nodes[&id].frozen.as_ref().unwrap().file(), Some(file.as_path()));
+        // Undo and redo bring the same file back.
+        h.undo(&mut d).unwrap();
+        h.redo(&mut d).unwrap();
+        assert!(d.nodes[&id].unstored().is_none());
+        std::fs::remove_file(&file).unwrap();
+        assert!(from_text(&text, &dir()).unwrap().nodes[&id].unstored().is_some(), "made again without its file");
     }
 }

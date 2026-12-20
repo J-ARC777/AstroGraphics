@@ -2,15 +2,16 @@
 //!
 //! A subgraph can be opened and worked in like the main graph: see [`Doc::level`] and [`Doc::put`]. It is
 //! live. Before cooking, [`Doc::flat`] puts its inner nodes back into the graph, so the
-//! engine never sees it. A merged node is a subgraph with a snapshot of the graph it was merged in: it
-//! keeps its pixels when nodes above it change, and shows as stale until it is run again.
+//! engine never sees it. A merged node is a subgraph with a snapshot of the graph it was merged in, and
+//! a file with the pixels that came out of it. It keeps them when nodes above it change, and shows as stale
+//! until it is run again.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{pos2, vec2};
 
-use crate::application::graph::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, resolve};
+use crate::application::graph::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, origin};
 use crate::application::spec::Ty;
 
 /// An input socket of an inner node.
@@ -265,7 +266,7 @@ impl Doc {
         n.bypass &= n.group.is_none(); // the snapshot has the contents, for when the bypass ends
         d.put(path, level, None)?;
         let (flat, places) = d.flat();
-        Ok(Frozen { id: places.at[&join(path, id)], doc: Arc::new(flat) })
+        Ok(Frozen::new(Arc::new(flat), places.at[&join(path, id)]))
     }
 
     /// Puts nodes into one subgraph. Returns its number. Where the nodes have several outputs, the last
@@ -444,7 +445,7 @@ impl Doc {
     /// `self` must be flat.
     pub fn starnet_key(&self, id: NodeId) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        let Some((doc, _, n)) = resolve(self, id).filter(|r| r.2.kind == Kind::StarNet) else { return 0 };
+        let Some((doc, _, n)) = origin(self, id).filter(|r| r.2.kind == Kind::StarNet) else { return 0 };
         let mut h = DefaultHasher::new();
         (n.choice(0), n.choice(2)).hash(&mut h);
         n.inputs[0].map(|i| Keys::of(doc, i)).hash(&mut h);

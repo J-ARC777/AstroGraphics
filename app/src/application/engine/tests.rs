@@ -941,6 +941,39 @@ fn merged_nodes_hold_their_pixels() {
 }
 
 #[test]
+fn a_bake_is_a_file_that_needs_nothing_else() {
+    let (f, _) = image("bake", [90, 70], 3);
+    let e = engine(1 << 30);
+    let folder = std::env::temp_dir().join(format!("node-editor-{}-bakes", std::process::id()));
+    // Values below black and beyond white must come back too.
+    let d = with(&open(&f), &[set(1, 1, Value::Float(-0.2)), set(1, 0, Value::Float(2.0))]);
+    let before = render(&e, &d, 2).unwrap().data;
+    assert!(before[0].iter().any(|v| *v < 0.0) && before[0].iter().any(|v| *v > 1.0));
+    let d = with(&d, &[Edit::Merge { ids: vec![0, 1, 2], bake: true }]);
+    let id = d.last_added().unwrap();
+    let frozen = d.nodes[&id].unstored().unwrap().clone();
+    let (flat, key) = (d.flat().0, Keys::of(&d.flat().0, id));
+    e.bake(Arc::new(flat.clone()), id, frozen.clone(), folder.clone());
+    let path = match next(&e, LONG) {
+        Msg::Baked { path, frozen: same, .. } if same.same(&frozen) => path,
+        Msg::Failed { text, .. } => panic!("{text}"),
+        _ => panic!("expected the bake"),
+    };
+    frozen.store(path.clone());
+    assert!(d.nodes[&id].unstored().is_none() && d.stale().is_empty() && Keys::of(&flat, id) == key);
+    // The image it was made from is gone, and so is everything in memory.
+    e.forget();
+    let source = f.0.clone();
+    drop(f);
+    assert!(!source.exists());
+    assert_eq!(render(&e, &flat, id).unwrap().data, before);
+    // Unpacked, it needs the image again.
+    let live = with(&d, &[Edit::Thaw(id)]).flat().0;
+    assert!(render(&e, &live, id).is_err());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn starnet_runs_in_the_queue_and_its_result_stays() {
     use crate::application::engine::starnet::tests::{NAMED, SLOW, stand_in};
     let (f, img) = image("starnet", [80, 60], 3);

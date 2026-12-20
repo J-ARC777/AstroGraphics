@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::application::engine::stars::Stars;
-use crate::application::graph::doc::{Depths, Doc, Keys, Kind, Node, NodeId, resolve, sources, target};
+use crate::application::graph::doc::{Depths, Doc, Frozen, Keys, Kind, Node, NodeId, loads, resolve, target};
 use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Planes, Stats};
 use crate::application::math::{Mtf, median};
@@ -217,6 +217,13 @@ pub enum Msg {
         key: u64,
         picture: Result<egui::ColorImage, String>,
     },
+    /// The pixels of a baked node are in a file now.
+    Baked {
+        node: NodeId,
+        frozen: Frozen,
+        path: PathBuf,
+        seconds: f32,
+    },
     /// A StarNet run is done.
     Ran {
         node: NodeId,
@@ -283,6 +290,24 @@ struct Mailbox {
     quit: AtomicBool,
 }
 
+/// What the thread for long jobs does.
+enum Task {
+    Export,
+    StarNet(Tool),
+    /// Puts the pixels of a baked node into a file in this folder.
+    Bake(Frozen, PathBuf),
+}
+
+impl Task {
+    fn name(&self) -> &'static str {
+        match self {
+            Task::Export => "export",
+            Task::StarNet(_) => "StarNet",
+            Task::Bake(..) => "bake",
+        }
+    }
+}
+
 /// Where StarNet is, and the folder for its results.
 #[derive(Clone)]
 pub struct Tool {
@@ -290,11 +315,16 @@ pub struct Tool {
     pub results: PathBuf,
 }
 
+/// The time keeps a new result from taking the place of one that undo can bring back.
+fn new_file(folder: &Path, what: &str, key: u64) -> PathBuf {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    image_io::free(&folder.join(format!("{what}-{key:016x}-{now}.tif")))
+}
+
 struct ExportJob {
     doc: Arc<Doc>,
     node: NodeId,
-    /// Run StarNet instead.
-    tool: Option<Tool>,
+    task: Task,
 }
 
 pub struct Engine {
@@ -424,7 +454,7 @@ impl Worker {
                         .lock()
                         .unwrap()
                         .as_ref()
-                        .is_some_and(|r| sources(&r.doc, r.target).iter().any(|p| p == path))
+                        .is_some_and(|r| loads(&r.doc, r.target).iter().any(|p| p == path))
         };
         let report = |node, progress, ms| self.report(0, "cook", node, progress, ms);
         let mut at = req.at;
@@ -488,15 +518,21 @@ impl Worker {
             let started = Instant::now();
             let stop = || stops.load(SeqCst) != before || quit.load(SeqCst);
             let seconds = || started.elapsed().as_secs_f32();
-            let result = match &job.tool {
-                Some(tool) => self.starnet(&job, tool, &stop).map(|(key, path, cut)| Msg::Ran {
+            let result = match &job.task {
+                Task::Bake(f, folder) => self.bake(&job, f, folder, &stop).map(|path| Msg::Baked {
+                    node: job.node,
+                    frozen: f.clone(),
+                    path,
+                    seconds: seconds(),
+                }),
+                Task::StarNet(tool) => self.starnet(&job, tool, &stop).map(|(key, path, cut)| Msg::Ran {
                     node: job.node,
                     path,
                     key,
                     cut,
                     seconds: seconds(),
                 }),
-                None => (self.export(&job, &stop)).map(|(key, path)| Msg::Exported {
+                Task::Export => (self.export(&job, &stop)).map(|(key, path)| Msg::Exported {
                     node: job.node,
                     key,
                     path,
@@ -507,7 +543,7 @@ impl Worker {
             self.finish(1);
             self.post(match result {
                 Ok(m) => m,
-                Err(Fail::Cancelled) => Msg::Cancelled(if job.tool.is_some() { "StarNet" } else { "export" }),
+                Err(Fail::Cancelled) => Msg::Cancelled(job.task.name()),
                 Err(Fail::Node(node, text)) => Msg::Failed { node, text, export: true },
             });
         }
@@ -529,9 +565,7 @@ impl Worker {
         let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &quiet);
         let planes = k.render(&job.doc, input)?;
         let key = job.doc.starnet_key(id);
-        // The time keeps a new run from writing over a result that undo can bring back.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        let to = tool.results.join(format!("starnet-{key:016x}-{now}.tif"));
+        let to = new_file(&tool.results, "starnet", key);
         let linear = node.choice(0) == 1;
         let stride = [256, 128, 64][node.choice(2)];
         let report = |f| {
@@ -542,6 +576,37 @@ impl Worker {
             Ok(cut) => Ok((key, to, cut)),
             Err(_) if stop() => Err(Fail::Cancelled),
             Err(e) => fail(&e),
+        }
+    }
+
+    /// Writes the pixels that a baked node had when it was baked, bit for bit.
+    fn bake(&self, job: &ExportJob, f: &Frozen, folder: &Path, stop: &dyn Fn() -> bool) -> Cook<PathBuf> {
+        if stop() {
+            return Err(Fail::Cancelled);
+        }
+        let id = job.node;
+        let fail = |text: String| Err(Fail::Node(id, text));
+        self.report(1, "bake", id, Some(0.0), None);
+        let load = |_: &Path| stop();
+        let quiet = |_, _, _| ();
+        let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &quiet);
+        // The numbers of the nodes inside mean nothing to anybody else.
+        let planes = match k.render(&f.doc, f.id) {
+            Err(Fail::Node(_, text)) => return fail(text),
+            r => r?,
+        };
+        if let Err(e) = std::fs::create_dir_all(folder) {
+            return fail(format!("{}: {e}", folder.display()));
+        }
+        let to = new_file(folder, "bake", Keys::of(&f.doc, f.id));
+        let save = |f| {
+            self.report(1, "bake", id, Some(f), None);
+            if stop() { Err("cancelled".into()) } else { Ok(()) }
+        };
+        match image_io::write(&to, &planes, "32F", &save) {
+            Ok(()) => Ok(to),
+            Err(_) if stop() => Err(Fail::Cancelled),
+            Err(e) => fail(e),
         }
     }
 
@@ -654,12 +719,17 @@ impl Engine {
     }
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
-        self.queue(ExportJob { doc, node, tool: None });
+        self.queue(ExportJob { doc, node, task: Task::Export });
     }
 
     /// Runs StarNet on a node's input. The answer is [`Msg::Ran`].
     pub fn starnet(&self, doc: Arc<Doc>, node: NodeId, tool: Tool) {
-        self.queue(ExportJob { doc, node, tool: Some(tool) });
+        self.queue(ExportJob { doc, node, task: Task::StarNet(tool) });
+    }
+
+    /// Makes the file of a baked node. The answer is [`Msg::Baked`].
+    pub fn bake(&self, doc: Arc<Doc>, node: NodeId, frozen: Frozen, folder: PathBuf) {
+        self.queue(ExportJob { doc, node, task: Task::Bake(frozen, folder) });
     }
 
     fn queue(&self, job: ExportJob) {

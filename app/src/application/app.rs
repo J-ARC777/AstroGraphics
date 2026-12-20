@@ -17,7 +17,7 @@ use crate::application::engine::starnet;
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::application::graph::doc::{
-    Channels, Depths, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
+    Channels, Depths, Doc, Edit, Frozen, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
 };
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
@@ -114,6 +114,10 @@ pub struct App {
     /// The project file, and the graph as it was last saved or opened.
     project: Option<PathBuf>,
     saved: Doc,
+    /// Baked nodes whose files were not there yet when the project was saved, so it does not link to them.
+    unlinked: usize,
+    /// Baked nodes whose files are being made, or could not be made.
+    baking: Vec<Frozen>,
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
     /// Goes on once the project is saved.
@@ -332,6 +336,8 @@ impl App {
             folder: Default::default(),
             project: None,
             saved: Doc::default(),
+            unlinked: 0,
+            baking: vec![],
             asking: None,
             after_save: None,
             quitting: false,
@@ -441,6 +447,27 @@ impl App {
             }
         }
         self.foretell();
+        self.store_bakes();
+    }
+
+    /// Has the pixels of new baked nodes written to files.
+    fn store_bakes(&mut self) {
+        self.baking.retain(|f| f.file().is_none());
+        let mut new: Vec<(NodeId, Frozen)> = vec![];
+        for (path, flat) in &self.live.places.at {
+            let (id, above) = path.split_last().unwrap();
+            let node = self.doc.level(above).and_then(|d| d.nodes.get(id));
+            let Some(f) = node.and_then(|n| n.unstored()) else { continue };
+            if !self.baking.iter().chain(new.iter().map(|n| &n.1)).any(|b| b.same(f)) {
+                new.push((*flat, f.clone()));
+            }
+        }
+        new.sort_by_key(|n| n.0);
+        for (flat, f) in new {
+            self.engine.bake(self.live.seen.clone(), flat, f.clone(), self.settings.results.clone());
+            self.baking.push(f);
+            self.status = self.engine.status();
+        }
     }
 
     /// Works out how many channels each node will have.
@@ -1099,6 +1126,14 @@ impl App {
             Msg::Plot { .. } => {}
             Msg::Thumb { key, picture } => self.got_thumb(key, picture),
             Msg::Cancelled(what) => self.log(format!("{what} cancelled"), WARN),
+            Msg::Baked { node, frozen, path, seconds } => {
+                let at = self.live.places.place.get(&node);
+                let name = at.and_then(|p| self.doc.level(&p[..p.len() - 1])?.nodes.get(p.last()?));
+                let name = name.map_or("node".into(), |n| n.name.to_lowercase());
+                self.log(format!("bake {name} · 32F · {} · {seconds:.2} s", path.display()), TEXT);
+                frozen.store(path);
+                self.baking.retain(|f| f.file().is_none());
+            }
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
                 self.log(format!("write {} · {seconds:.2} s", path.display()), TEXT);

@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use egui::{Pos2, pos2, vec2};
 
@@ -32,6 +32,33 @@ pub struct Frozen {
     pub doc: Arc<Doc>,
     /// The node's number in that graph.
     pub id: NodeId,
+    /// Baked nodes only: a graph that does nothing but read the file with the finished pixels. It is there
+    /// as soon as the file is written, for every copy at once, also for those that undo brings back.
+    pixels: Arc<OnceLock<Doc>>,
+}
+
+impl Frozen {
+    pub fn new(doc: Arc<Doc>, id: NodeId) -> Self {
+        Self { doc, id, pixels: Default::default() }
+    }
+
+    /// From now on the pixels come from this file.
+    pub fn store(&self, path: PathBuf) {
+        let mut d = Doc::default();
+        let id = d.add(Kind::Read, Pos2::ZERO);
+        d.node_mut(id).expect("just added").params[0] = Value::Path(path);
+        let _ = self.pixels.set(d); // the first file stays
+    }
+
+    /// The file with the finished pixels.
+    pub fn file(&self) -> Option<&Path> {
+        self.pixels.get()?.nodes.values().next().map(|n| n.path())
+    }
+
+    /// Whether both are the same freeze of the same node.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
 }
 
 /// What a StarNet run left behind.
@@ -101,6 +128,11 @@ impl Node {
     }
     pub fn is_live_group(&self) -> bool {
         self.group.is_some() && self.frozen.is_none() && !self.bypass
+    }
+    /// What to make a file of, if this is a baked node without one. Lists of stars stay as they are.
+    pub fn unstored(&self) -> Option<&Frozen> {
+        let image = self.group.is_some() && matches!(self.output(), Some(Ty::Image | Ty::Mask));
+        self.frozen.as_ref().filter(|f| image && f.file().is_none())
     }
     /// Bypass passes the first input on, so that must be what the node puts out.
     pub fn can_bypass(&self) -> bool {
@@ -948,14 +980,27 @@ fn stands_in(kind: Kind, from: &Node) -> bool {
     matches!((from.output(), out), (_, Some(Ty::Image)) | (Some(Ty::Mask), Some(Ty::Mask)))
 }
 
-/// Follows freeze, bypass and Write to the node whose pixels are really wanted.
-/// `None` when an input on the way is not connected.
-pub fn resolve(mut doc: &Doc, mut id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
+/// Follows freeze, bypass and Write to the node whose pixels are really wanted. For a baked node that is
+/// the one that reads its file. `None` when an input on the way is not connected.
+pub fn resolve(doc: &Doc, id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
+    follow(doc, id, true)
+}
+
+/// The same, but goes on to the operations that a baked node was made with: for what an image is, not for
+/// its pixels.
+pub fn origin(doc: &Doc, id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
+    follow(doc, id, false)
+}
+
+fn follow(mut doc: &Doc, mut id: NodeId, stored: bool) -> Option<(&Doc, NodeId, &Node)> {
     loop {
         let n = doc.nodes.get(&id)?;
         // A merged node can be switched off; other frozen nodes wait until they are unfrozen.
         if let Some(then) = n.frozen.as_ref().filter(|_| n.group.is_none() || !n.bypass) {
-            (doc, id) = (&then.doc, then.id);
+            (doc, id) = match then.pixels.get().filter(|_| stored) {
+                Some(d) => (d, *d.nodes.keys().next()?),
+                None => (&*then.doc, then.id),
+            };
         } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output) {
             id = (*n.inputs.first()?)?;
         } else {
@@ -993,7 +1038,7 @@ pub fn default_name(doc: &Doc, id: NodeId) -> String {
 pub fn is_linear(doc: &Doc, id: NodeId, file: &dyn Fn(&Node) -> Option<bool>) -> Option<bool> {
     let (mut doc, mut id) = (doc, id);
     loop {
-        let (d, _, n) = resolve(doc, id)?;
+        let (d, _, n) = origin(doc, id)?;
         match n.kind {
             Kind::Read => return file(n),
             k if k.group() == "STRETCH" => return Some(false),
@@ -1002,11 +1047,20 @@ pub fn is_linear(doc: &Doc, id: NodeId, file: &dyn Fn(&Node) -> Option<bool>) ->
     }
 }
 
-/// Files read by everything upstream of a node.
+/// Files that the image of a node was made from.
 pub fn sources(doc: &Doc, id: NodeId) -> Vec<PathBuf> {
+    files(doc, id, false)
+}
+
+/// Files that must be read to show a node: for a baked one, the one with its pixels.
+pub fn loads(doc: &Doc, id: NodeId) -> Vec<PathBuf> {
+    files(doc, id, true)
+}
+
+fn files(doc: &Doc, id: NodeId, stored: bool) -> Vec<PathBuf> {
     let (mut out, mut seen, mut todo) = (vec![], std::collections::HashSet::new(), vec![(doc, id)]);
     while let Some((doc, id)) = todo.pop() {
-        let Some((doc, id, n)) = resolve(doc, id) else { continue };
+        let Some((doc, id, n)) = follow(doc, id, stored) else { continue };
         if !seen.insert((std::ptr::from_ref(doc), id)) {
             continue;
         }
@@ -1031,7 +1085,7 @@ impl<'a> Channels<'a> {
     }
 
     pub fn of(&mut self, doc: &Doc, id: NodeId) -> Option<u32> {
-        let (doc, id, n) = resolve(doc, id)?;
+        let (doc, id, n) = origin(doc, id)?;
         let at = (std::ptr::from_ref(doc), id);
         if let Some(c) = self.memo.get(&at) {
             return *c;
@@ -1089,7 +1143,7 @@ impl<'a> Depths<'a> {
     }
 
     pub fn of(&mut self, doc: &Doc, id: NodeId) -> Option<&'static str> {
-        let (doc, id, n) = resolve(doc, id)?;
+        let (doc, id, n) = origin(doc, id)?;
         let at = (std::ptr::from_ref(doc), id);
         if let Some(d) = self.memo.get(&at) {
             return *d;
@@ -1117,20 +1171,23 @@ pub struct Keys<'a> {
     memo: HashMap<(*const Doc, NodeId), u64>,
     /// Identifies a file's current content, for example from its size and time.
     stat: &'a dyn Fn(&Path) -> u64,
+    /// A baked node counts as its file, not as what it was made from.
+    stored: bool,
 }
 
 impl<'a> Keys<'a> {
     pub fn new(stat: &'a dyn Fn(&Path) -> u64) -> Self {
-        Self { memo: HashMap::new(), stat }
+        Self { memo: HashMap::new(), stat, stored: true }
     }
 
-    /// Key that ignores file contents, so it never touches the disk.
+    /// Key that ignores file contents, so it never touches the disk. It also stays the same when the
+    /// pixels of a baked node get their file.
     pub fn of(doc: &Doc, id: NodeId) -> u64 {
-        Keys::new(&|_| 0).key(doc, id)
+        Keys { stored: false, ..Keys::new(&|_| 0) }.key(doc, id)
     }
 
     pub fn key(&mut self, doc: &Doc, id: NodeId) -> u64 {
-        let Some((doc, id, n)) = resolve(doc, id) else { return 0 };
+        let Some((doc, id, n)) = follow(doc, id, self.stored) else { return 0 };
         if let Some(k) = self.memo.get(&(std::ptr::from_ref(doc), id)) {
             return *k;
         }

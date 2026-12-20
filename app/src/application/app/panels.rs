@@ -292,6 +292,15 @@ impl App {
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
+            if let Some(f) = node.frozen.as_ref().filter(|_| node.group.is_some()) {
+                let path = f.file().map(|p| p.display().to_string());
+                let text = match &path {
+                    Some(p) => format!("Finished pixels, 32F: {p}"),
+                    None if self.status.queue.contains(&self.flat_id(id)) => "Writing the pixels…".into(),
+                    None => "No file. It is cooked from what it holds; RE-RUN makes the file.".into(),
+                };
+                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+            }
             let first = node.inputs.first().copied().flatten().map(|i| self.flat_id(i));
             if node.kind.spec().only_color && first.and_then(|i| self.channels.get(&i)) == Some(&1) {
                 ui.label(small(crate::application::ui::graph_view::NO_COLORS).color(WARN));

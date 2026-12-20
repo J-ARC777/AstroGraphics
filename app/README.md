@@ -32,8 +32,9 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 - To read a file directly where you are, add a Read File node and press OPEN FILE.
 - Drag from socket to socket to wire nodes. Drag a wire off an input to disconnect it. Right-click to add a node.
   Let go of a new wire over empty graph to choose a node for its end.
-- Orange sockets and wires are RGB, white ones are mono, blue ones are masks and violet ones are data. Point at a socket
-  to read its type. A wire that fades from white to orange takes a mono image into a node that works on colors, such as
+- Orange nodes are files and baked pixels, white nodes make masks. Blue sockets and wires are RGB, grey ones are mono,
+  white ones are masks and violet ones are data. Point at a socket
+  to read its type. A wire that fades from grey to blue takes a mono image into a node that works on colors, such as
   Saturation, which then does nothing. The number on a wire is its bit depth.
 - Drag with the right button over empty graph to select nodes in a box and open a menu for them. A right-click on a
   node opens the same menu: Combine into Subgraph, Bake to Image and more.
@@ -45,7 +46,8 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 - With PREVIEW SELECTED over the image, a node is viewed as soon as you select it. Otherwise only V changes the view.
 - With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V,
   B and F work on it.
-- A frozen node keeps its result while you change things above it.
+- A frozen node keeps its result while you change things above it, for example to compare with it or to try
+  something upstream without moving what is below. It does not make cooking faster: unchanged results are kept anyway.
 - Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else
   under the image's name with `_edit`. If there is such a file already, the new one gets a number.
 - Ctrl+Z undoes every graph change; a whole drag is one step. F5 bakes the selected nodes. Esc cancels.
@@ -81,7 +83,8 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 - The stretches, Levels and Lum Range show their curve over the histogram of the node's input. Drag its handles.
   DARK END spreads out the dark values, where linear data is.
 - Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
-- Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens.
+- Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest
+  size is mostly noise, so detail weaker than `noise` times the measured noise is not strengthened. At 0 everything is.
 - Crop, the gradients and Vignette: drag the frame on the small picture of the input.
 
 The sliders below do the same, and a drag is one undo step.
@@ -121,6 +124,10 @@ F5 bakes the selected nodes into one that keeps its pixels. With several outputs
 node is marked STALE when something above it changes; it never cooks again by itself. RE-RUN (or Shift+F5 for all) does
 that. It opens like a subgraph and can be unpacked, so nothing is lost.
 
+The pixels go into a 32-bit TIFF in the `results` folder, see below, and come from there from then on, even without the image
+they were made from. The operations stay in the project only to unpack or run again. If the file is
+gone when a project opens, it is made again from them. A baked list of stars has no file.
+
 ## Filmstrip
 
 FILES shows the images in the folder of the open one, SUBGRAPHS every subgraph at every level with its current output.
@@ -142,7 +149,7 @@ loses depth, and the node says so. The result is baked by itself. Mix, mask and 
 StarNet has its own license: not open source, and for astrophotography only. STARNET2 LICENSE in the properties
 opens it. Read it before use.
 
-Results are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
+Results of StarNet and of baking are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
 The program's path is in `%APPDATA%\astrographics\settings.txt`. Set `ASTROGRAPHICS_DATA` to use another folder for both.
 Settings from when the app was called node-editor are copied once. Older results stay in the old folder, because projects
 link to them there.
