@@ -79,7 +79,7 @@ impl App {
         match play.next(idle) {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
             Ok(Some(Act::Shot(path))) => {
-                self.pop_shot = Some(path.clone()).filter(|_| self.args.windows);
+                self.pop_shot = self.args.windows.then(|| path.clone());
                 save_screen(ctx, path, false);
             }
             Ok(Some(Act::Size(s))) => {

@@ -41,7 +41,7 @@ impl Node {
     /// A parameter and its value; the mix counts as one.
     pub fn slot(&self, param: usize) -> Option<(&'static Param, Value)> {
         if param == MIX {
-            return self.kind.has_strip().then(|| (&MIX_PARAM, Value::Float(self.mix)));
+            return self.kind.has_strip().then_some((&MIX_PARAM, Value::Float(self.mix)));
         }
         self.params.get(param).map(|v| (self.param(param), v.clone()))
     }

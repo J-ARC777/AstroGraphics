@@ -745,7 +745,7 @@ impl App {
             Cmd::FullImage => self.fill_window(self.full.is_none()),
             Cmd::FullGraph => match self.graph_only.take() {
                 Some(show) => self.show = show,
-                None => self.graph_only = Some(std::mem::replace(&mut self.show, [false; 3])),
+                None => self.graph_only = Some(std::mem::take(&mut self.show)),
             },
             Cmd::Cancel if self.full.is_some() => self.fill_window(false),
             Cmd::Cancel => self.engine.cancel(),

@@ -633,7 +633,7 @@ impl App {
         header(ui, "GRAPH", |ui| {
             // The buttons at the right keep their place.
             let all = ui.available_width();
-            let room = (all - if all > 500.0 { 390.0 } else { 250.0 }).max(90.0);
+            let room = (all - if all > 500.0 { 390.0 } else { 262.0 }).max(90.0);
             let strip = egui::ScrollArea::horizontal().id_salt("tabs").max_width(room).auto_shrink([true, true]);
             strip.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.horizontal(|ui| {

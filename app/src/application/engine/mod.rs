@@ -265,6 +265,9 @@ struct Request {
     fresh: bool,
 }
 
+/// Graph, node, key, and whether the data is linear.
+type ThumbJob = (Arc<Doc>, NodeId, u64, Option<bool>);
+
 #[derive(Default)]
 struct Mailbox {
     look: Mutex<Option<Look>>,
@@ -272,7 +275,7 @@ struct Mailbox {
     /// The graph, node and key for the next [`Plot`]. Images go first. Written while `waiting` is locked.
     plot: Mutex<Option<(Arc<Doc>, NodeId, u64)>>,
     /// The same for a picture in the filmstrip, and whether its data is linear. These come last.
-    thumb: Mutex<Option<(Arc<Doc>, NodeId, u64, Option<bool>)>>,
+    thumb: Mutex<Option<ThumbJob>>,
     wake: Condvar,
     /// Counts requests and cancels; a cook that sees it change gives up.
     latest: AtomicU64,

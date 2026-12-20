@@ -671,12 +671,12 @@ mod tests {
         assert_eq!((d.nodes[&b].name.as_str(), d.nodes[&1].inputs[0]), ("M 42 FINAL 2", Some(a)));
         assert_ne!(d.nodes[&a].pos, d.nodes[&b].pos);
 
-        let there = Some(pos2(500.0, 300.0));
+        let there = pos2(500.0, 300.0);
         let mut e = d.clone();
-        at(&mut e, &mut History::default(), &[a], Edit::Import("D:/z/c.png".into(), there));
+        at(&mut e, &mut History::default(), &[a], Edit::Import("D:/z/c.png".into(), Some(there)));
         let inner = e.level(&[a]).unwrap();
         let c = inner.last_added().unwrap();
-        assert!(inner.nodes[&c].pos == there.unwrap() && inner.nodes[&c].name == "C" && e.nodes.len() == d.nodes.len());
+        assert!(inner.nodes[&c].pos == there && inner.nodes[&c].name == "C" && e.nodes.len() == d.nodes.len());
 
         let out = |d: &Doc| d.group_at(&[a]).map(|g| (g.out, g.fixed)).unwrap();
         assert_eq!(out(&d), (0, false));

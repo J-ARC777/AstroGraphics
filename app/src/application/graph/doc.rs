@@ -180,8 +180,9 @@ impl Node {
             s.push(self.file_name());
         } else if first(|v| matches!(v, Value::Expr(_))).is_some() {
             s.push(self.expr().to_owned());
-        } else if let Some(i) =
-            first(|v| matches!(v, Value::Float(_))).or_else(|| first(|v| matches!(v, Value::Choice(_))))
+        } else if let Some(i) = (self.params.iter().take(1).position(|v| matches!(v, Value::Choice(_))))
+            .or_else(|| first(|v| matches!(v, Value::Float(_))))
+            .or_else(|| first(|v| matches!(v, Value::Choice(_))))
         {
             let value = match (&self.params[i], &self.param(i).kind) {
                 (Value::Float(v), ParamKind::Float { decimals, .. }) => format!("{v:.decimals$}"),

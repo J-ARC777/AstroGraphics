@@ -333,7 +333,9 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
     });
     line(ui, "OUT", &mut |ui| match node.output() {
-        None if node.is_data() => _ = legend(ui, Glyph::Diamond, ANALYSIS, "DATA"),
+        None if node.is_data() => {
+            legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
+        }
         Some(ty) => {
             let (channels, name) = match (ty, k.spec().channels.of_new(k)) {
                 (Ty::Mask, _) => (None, "MASK"),
