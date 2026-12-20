@@ -15,6 +15,7 @@ use crate::application::ui::theme::{
 const W: f32 = 300.0;
 const H: f32 = 108.0;
 const FLAG_H: f32 = 22.0;
+const GRID: f32 = 36.0; // from line to line
 const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -171,6 +172,8 @@ pub struct Graph {
     pub zoom: f32,
     pub pan: Vec2, // screen offset of the graph origin from the canvas corner
     pub fit: bool,
+    /// How strong the lines behind the nodes are, from 0 to 1.
+    pub grid: f32,
     drag: Option<Drag>,
     /// Where the context menu was opened, and on which node.
     menu: (Pos2, Option<NodeId>),
@@ -222,6 +225,7 @@ impl Graph {
             zoom: 0.8,
             pan: vec2(14.0, 10.0),
             fit: true,
+            grid: 0.0,
             drag: None,
             menu: (Pos2::ZERO, None),
             ask: false,
@@ -785,6 +789,29 @@ impl Graph {
         let mut origin = rect.min + self.pan;
         if (self.zoom - 1.0).abs() < 1e-3 {
             origin = origin.round(); // whole pixels at 1:1, so lines and text are crisp
+        }
+        if self.grid > 0.0 {
+            // The lines stay this far apart on the screen, whatever the zoom.
+            let mut step = GRID * self.zoom;
+            while step < 18.0 {
+                step *= 2.0;
+            }
+            let ink = Color32::WHITE.gamma_multiply(self.grid * 0.5);
+            let stroke = egui::Stroke::new(1.0 / ui.pixels_per_point(), ink);
+            let mut x = rect.left() + (origin.x - rect.left()).rem_euclid(step);
+            while x < rect.right() {
+                p.vline(x, rect.y_range(), stroke);
+                x += step;
+            }
+            let mut y = rect.top() + (origin.y - rect.top()).rem_euclid(step);
+            while y < rect.bottom() {
+                p.hline(rect.x_range(), y, stroke);
+                y += step;
+            }
+        }
+        if self.nodes.is_empty() && self.ghost.is_none() {
+            let text = "Press Tab to add nodes, or drop an image here";
+            p.text(rect.center(), Align2::CENTER_CENTER, text, regular(14.0), QUIET);
         }
         // From here on everything is in graph units. Nothing below may depend on the zoom,
         // except how much detail to show.

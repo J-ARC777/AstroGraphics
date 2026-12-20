@@ -213,3 +213,8 @@ pub fn header<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R 
     ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
     r.inner
 }
+
+/// The channel that the viewer shows alone.
+pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x5e);
+pub const GREEN: Color32 = Color32::from_rgb(0x6f, 0xd6, 0x6f);
+pub const BLUE: Color32 = Color32::from_rgb(0x74, 0xa9, 0xff);

@@ -140,6 +140,13 @@ pub struct App {
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
     show: [bool; 3], // filmstrip, properties, console
+    /// Only the graph shows. These panels come back after that.
+    graph_only: Option<[bool; 3]>,
+    /// The image fills the window. The view that comes back after that.
+    full: Option<View>,
+    /// When F went down, in the time of egui. Held long enough, it fills the window with the image.
+    f_down: Option<f64>,
+    peek: bool,
     graph_rect: Rect,
     bench: Option<Bench>,
     play: Option<Play>,
@@ -250,7 +257,7 @@ impl App {
             gate,
             size: [0; 2],
             doc: match args.nodes {
-                _ if !args.bench => Doc::blank(),
+                _ if !args.bench => Doc::default(),
                 Some(n) => Doc::long(n),
                 None => Doc::fifty(),
             },
@@ -315,6 +322,10 @@ impl App {
             memory_at: Instant::now(),
             log: vec![],
             show: [true; 3],
+            graph_only: None,
+            full: None,
+            f_down: None,
+            peek: false,
             graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
             play: (!args.play.is_empty()).then(|| Play::load(&args.play.remove(0))),
@@ -637,6 +648,15 @@ impl App {
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
             }
+            Cmd::Channel(by) => {
+                self.layout.channel = (self.layout.channel as i8 + by).rem_euclid(4) as usize;
+            }
+            Cmd::FullImage => self.fill_window(self.full.is_none()),
+            Cmd::FullGraph => match self.graph_only.take() {
+                Some(show) => self.show = show,
+                None => self.graph_only = Some(std::mem::replace(&mut self.show, [false; 3])),
+            },
+            Cmd::Cancel if self.full.is_some() => self.fill_window(false),
             Cmd::Cancel => self.engine.cancel(),
             Cmd::Exit => self.leave(ctx, Leave::Exit),
             Cmd::Linked => {
@@ -651,7 +671,7 @@ impl App {
             Cmd::Properties => self.show[1] ^= true,
             Cmd::Console => self.show[2] ^= true,
             Cmd::ResetLayout => {
-                (self.show, self.sizes) = ([true; 3], Sizes::default());
+                (self.show, self.sizes, self.graph_only) = ([true; 3], Sizes::default(), None);
                 ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
             }
             Cmd::Scale(by) => {
@@ -750,9 +770,9 @@ impl App {
         self.against = Some(nodes[to].clone()).filter(|p| self.usual_reference().as_ref() != Some(p));
     }
 
-    /// The selected node and its input, if it can show a region.
+    /// The selected node and its input, if it can show a region. Without a selected one, the viewed node.
     fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
-        let id = self.graph.selected?;
+        let id = self.graph.selected.or(self.level.viewed)?;
         self.level.nodes.get(&id).filter(|n| n.kind.previews())?;
         Some((id, self.level.before(id)?))
     }
@@ -1113,6 +1133,7 @@ impl App {
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
         self.graph.viewed = self.level.viewed;
+        self.graph.grid = self.settings.grid;
         self.graph.out = self.doc.group_at(&self.path).map(|g| g.out);
         let reference = self.reference_path();
         // Outside a subgraph that has it, the subgraph carries the flag.
@@ -1124,6 +1145,41 @@ impl App {
             .is_some_and(|(a, b, _)| !self.level.nodes.contains_key(&a) || !self.level.nodes.contains_key(&b))
         {
             self.graph.bind = None;
+        }
+    }
+
+    /// Fills the window with the image, or shows everything again.
+    fn fill_window(&mut self, on: bool) {
+        if on && self.full.is_none() {
+            self.full = Some(std::mem::replace(&mut self.view, View::start()));
+        } else if let Some(view) = self.full.take().filter(|_| !on) {
+            self.view = view;
+        }
+    }
+
+    /// A short press on F freezes the node. While it is held, the image fills the window.
+    fn hold_f(&mut self, ctx: &egui::Context) {
+        const LONG: f64 = 0.25;
+        let (time, pressed, down, focused) =
+            ctx.input(|i| (i.time, i.key_pressed(Key::F) && i.modifiers.is_none(), i.key_down(Key::F), i.focused));
+        if pressed && self.f_down.is_none() {
+            self.f_down = Some(time);
+        }
+        let Some(since) = self.f_down else { return };
+        if !down {
+            self.f_down = None;
+            if std::mem::take(&mut self.peek) {
+                self.fill_window(false);
+            } else if focused {
+                self.run(ctx, Cmd::Freeze);
+            }
+        } else if time - since >= LONG {
+            if self.full.is_none() {
+                self.peek = true;
+                self.fill_window(true);
+            }
+        } else {
+            ctx.request_repaint_after_secs((LONG - (time - since)) as f32);
         }
     }
 
@@ -1143,6 +1199,7 @@ impl App {
         if egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             egui::Popup::close_all(ctx);
         }
+        self.hold_f(ctx);
         for &(m, k, cmd) in SHORTCUTS {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
                 self.run(ctx, cmd);
@@ -1216,6 +1273,10 @@ impl eframe::App for App {
 
         let bar = |fill| Frame::NONE.fill(fill).inner_margin(Margin::symmetric(10, 0));
         let plain = |fill| Frame::NONE.fill(fill);
+        if self.full.is_some() {
+            egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| self.image_area(ui));
+            return self.ask_about_changes(&ctx);
+        }
         let window = ui.available_size();
         self.sizes.follow(window);
         Panel::top("menu").exact_size(26.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
@@ -1255,52 +1316,69 @@ impl eframe::App for App {
                 });
         }
         egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| {
-            Panel::top("viewer_bar").frame(plain(PANEL)).show(ui, |ui| self.viewer_bar(ui));
+            if self.graph_only.is_some() {
+                return self.graph_area(ui);
+            }
             Panel::bottom("graph").resizable(true).size_range(self.sizes.range(GRAPH)).frame(plain(BG)).show(
                 ui,
                 |ui| {
                     self.sizes.keep(ui, GRAPH, ui.max_rect().height());
-                    self.graph_bar(ui);
-                    self.graph_rect = ui.available_rect_before_wrap();
-                    let edits = self.graph.ui(ui);
-                    self.run_edits(ui.ctx(), edits);
-                    if let Some((hook, at)) = self.graph.loose.filter(|_| self.search.is_none()) {
-                        let inside = !self.path.is_empty();
-                        let fits = |k: Kind| belongs(k, inside) && self.fits(k, hook);
-                        // A socket for masks takes images too, but a mask is what it is for.
-                        let masks = matches!(hook, Hook::Into(id, i)
-                            if self.level.nodes[&id].sockets().get(i) == Some(&Ty::Mask));
-                        let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
-                        self.search = Some(Search::new(at, false, fits).first(mask));
-                    }
-                    if let Some(edit) = self.ask_slot(ui.ctx()) {
-                        self.run_edits(ui.ctx(), vec![edit]);
-                    }
-                    if let Some(id) = self.graph.open.take() {
-                        self.enter(id);
-                        ui.ctx().request_repaint();
-                    }
+                    self.graph_area(ui);
                 },
             );
-            Panel::bottom("stretch")
-                .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 3)))
-                .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
-            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-                let (names, waiting) = self.names();
-                // A reference that is no longer wanted must not stay on screen until the next image.
-                let reference = self.reference.as_deref().filter(|_| !waiting);
-                let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
-                let (view, layout) = (&mut self.view, &mut self.layout);
-                let stars = self.stars.as_deref();
-                let part = self.part.as_ref();
-                let room = ui.max_rect();
-                viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
-                self.small_note(ui, room);
-                self.viewer_help(ui, room);
-            });
+            self.viewer_area(ui);
         });
         self.add_dialog(&ctx);
         self.ask_about_changes(&ctx);
+    }
+}
+
+// The two large parts of the window.
+impl App {
+    fn graph_area(&mut self, ui: &mut Ui) {
+        self.graph_bar(ui);
+        self.graph_rect = ui.available_rect_before_wrap();
+        let edits = self.graph.ui(ui);
+        self.run_edits(ui.ctx(), edits);
+        if let Some((hook, at)) = self.graph.loose.filter(|_| self.search.is_none()) {
+            let inside = !self.path.is_empty();
+            let fits = |k: Kind| belongs(k, inside) && self.fits(k, hook);
+            // A socket for masks takes images too, but a mask is what it is for.
+            let masks = matches!(hook, Hook::Into(id, i)
+                if self.level.nodes[&id].sockets().get(i) == Some(&Ty::Mask));
+            let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
+            self.search = Some(Search::new(at, false, fits).first(mask));
+        }
+        if let Some(edit) = self.ask_slot(ui.ctx()) {
+            self.run_edits(ui.ctx(), vec![edit]);
+        }
+        if let Some(id) = self.graph.open.take() {
+            self.enter(id);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn viewer_area(&mut self, ui: &mut Ui) {
+        let plain = |fill| Frame::NONE.fill(fill);
+        Panel::top("viewer_bar").frame(plain(PANEL)).show(ui, |ui| self.viewer_bar(ui));
+        Panel::bottom("stretch")
+            .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 3)))
+            .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
+        egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.image_area(ui));
+    }
+
+    fn image_area(&mut self, ui: &mut Ui) {
+        let (names, waiting) = self.names();
+        // A reference that is no longer wanted must not stay on screen until the next image.
+        let reference = self.reference.as_deref().filter(|_| !waiting);
+        let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
+        let (view, layout) = (&mut self.view, &mut self.layout);
+        let stars = self.stars.as_deref();
+        let part = self.part.as_ref();
+        let room = ui.max_rect();
+        viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
+        self.small_note(ui, room);
+        self.viewer_help(ui, room);
     }
 }
 

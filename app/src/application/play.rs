@@ -1,7 +1,7 @@
 //! `--play script.txt`: feeds scripted mouse and key input to the real app, for checking the UI.
 //!
 //! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `rdrag`, `move x y`,
-//! `key Z [ctrl] [shift]`, `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
+//! `key Z [ctrl] [shift]`, `down Z`, `up Z`, `wait` (some frames more), `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
 //! Repeat the option to play several scripts, or one many times: each starts afresh in the same window.
 use std::collections::VecDeque;
@@ -79,6 +79,13 @@ impl Play {
                     let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
                     acts.extend([Act::Input(vec![event(true)]), Act::Input(vec![event(false)])]);
                 }
+                "down" | "up" => {
+                    let key = Key::from_name(words[1]).expect("unknown key");
+                    let (pressed, modifiers) = (words[0] == "down", Modifiers::NONE);
+                    let event = Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+                    acts.push_back(Act::Input(vec![event]));
+                }
+                "wait" => acts.extend((0..40).map(|_| Act::Settle(1))),
                 "size" => acts.push_back(Act::Size(at(1).to_vec2())),
                 "shot" => acts.push_back(Act::Shot(words[1].into())),
                 other => panic!("unknown step {other}"),

@@ -34,6 +34,7 @@ impl App {
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
+                            Some(Cmd::FullGraph) => Some(self.graph_only.is_some()),
                             Some(Cmd::Compare(c)) if label != "A/B compare" => Some(self.layout.compare == c),
                             _ => None,
                         };
@@ -700,6 +701,15 @@ impl App {
                 ui.label(small(format!("{:3.0}%", g.zoom * 100.0)));
                 if ui.button("−").clicked() {
                     g.zoom_about((g.zoom * 10.0).round() / 10.0 - 0.1, mid);
+                }
+                if ui.available_width() > 240.0 {
+                    ui.spacing_mut().slider_width = 60.0;
+                    let grid = egui::Slider::new(&mut self.settings.grid, 0.0..=1.0).show_value(false);
+                    let grid = ui.add(grid).on_hover_text("How strong the gridlines are");
+                    if grid.drag_stopped() || grid.changed() && !grid.dragged() {
+                        let _ = self.settings.save(); // only a matter of looks
+                    }
+                    ui.label(quiet("GRID"));
                 }
                 if ui.available_width() > 700.0 {
                     // Right to left, so listed in reverse.

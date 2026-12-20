@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu;
-use egui::{Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::application::engine::Img;
 use crate::application::engine::stars::Stars;
@@ -166,12 +166,14 @@ pub struct Layout {
     pub region: Rect,
     /// Bring the region into view if it is out of sight.
     pub find_region: bool,
+    /// Shows only this channel, counted from 1. 0 shows all.
+    pub channel: usize,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         let region = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(0.35));
-        Self { compare: Compare::Off, split: 0.5, region, find_region: false }
+        Self { compare: Compare::Off, split: 0.5, region, find_region: false, channel: 0 }
     }
 }
 
@@ -382,6 +384,8 @@ pub fn ui(
             exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
             dims: img.size.map(|v| (v >> level).max(1) as i32),
             start: img.start().map(|v| v as i32),
+            solo: layout.channel as u32,
+            pad: [0; 3],
         };
         // Only the image itself answers an input.
         let input_at = input_at.filter(|_| slot == 0);
@@ -433,6 +437,17 @@ pub fn ui(
             p.circle_stroke(place(s), radius, Stroke::new(1.0, ANALYSIS));
         }
     }
+    // Which channels one looks at.
+    let (color, says) = match (img.channels, layout.channel) {
+        _ if stretch.masks[0] => (MASK, "MASK"),
+        (1, _) => (TEXT, "MONO"),
+        (_, n) => [(Color32::WHITE, "RGB"), (RED, "RED"), (GREEN, "GREEN"), (BLUE, "BLUE")][n.min(3)],
+    };
+    let text = label(says, color);
+    let chip = Rect::from_min_size(rect.min + vec2(8.0, 8.0), text.size() + vec2(28.0, 4.0));
+    p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
+    p.rect_filled(Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0)), 0.0, color);
+    p.galley(chip.min + vec2(21.0, 2.0), text, color);
     match compare {
         Compare::Off => {}
         Compare::Region => {
@@ -483,6 +498,8 @@ struct Uniforms {
     exact: u32,
     dims: [i32; 2],
     start: [i32; 2],
+    solo: u32,
+    pad: [u32; 3],
 }
 
 /// GPU objects kept by egui's renderer between frames.

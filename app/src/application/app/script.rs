@@ -101,9 +101,10 @@ impl App {
         (self.asking, self.after_save, self.waiting) = (None, None, None);
         (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
         self.sizes = Sizes::default();
+        (self.full, self.graph_only, self.f_down, self.peek) = (None, None, None, false);
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
         self.log.clear();
-        self.set_doc(ctx, Doc::blank(), None);
+        self.set_doc(ctx, Doc::default(), None);
         if let Some(f) = self.args.file.clone() {
             self.open_any(ctx, f);
         }

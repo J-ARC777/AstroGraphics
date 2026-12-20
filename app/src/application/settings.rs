@@ -8,10 +8,14 @@ pub struct Settings {
     pub starnet: Option<PathBuf>,
     /// Size of everything in the window. 1 is the size of the design.
     pub scale: f32,
+    /// How strong the lines behind the nodes are, from 0 to 1.
+    pub grid: f32,
 }
 
 const STARNET: &str = "starnet_program ";
 const SCALE: &str = "interface_scale ";
+const GRID: &str = "grid_opacity ";
+const USUAL_GRID: f32 = 0.15;
 pub const USUAL_SCALE: f32 = 0.87;
 pub const SCALES: [f32; 2] = [0.6, 2.0];
 
@@ -35,7 +39,9 @@ impl Settings {
         let starnet = text.lines().find_map(|l| l.strip_prefix(STARNET)).map(|p| p.trim().into());
         let scale = text.lines().find_map(|l| l.strip_prefix(SCALE)?.trim().parse::<f32>().ok());
         let scale = scale.filter(|s| s.is_finite()).unwrap_or(USUAL_SCALE).clamp(SCALES[0], SCALES[1]);
-        Self { file, results: data.join("results"), starnet, scale }
+        let grid = text.lines().find_map(|l| l.strip_prefix(GRID)?.trim().parse::<f32>().ok());
+        let grid = grid.filter(|s| s.is_finite()).unwrap_or(USUAL_GRID).clamp(0.0, 1.0);
+        Self { file, results: data.join("results"), starnet, scale, grid }
     }
 
     pub fn set_starnet(&mut self, program: PathBuf) -> Result<(), String> {
@@ -52,8 +58,8 @@ impl Settings {
         self.save().map(|_| self.scale)
     }
 
-    fn save(&self) -> Result<(), String> {
-        let mut text = format!("{SCALE}{}\n", self.scale);
+    pub fn save(&self) -> Result<(), String> {
+        let mut text = format!("{SCALE}{}\n{GRID}{}\n", self.scale, self.grid);
         if let Some(p) = &self.starnet {
             text += &format!("{STARNET}{}\n", p.display());
         }

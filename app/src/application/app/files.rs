@@ -40,7 +40,7 @@ impl App {
 
     pub(super) fn leave_now(&mut self, ctx: &egui::Context, to: Leave) {
         match to {
-            Leave::New => self.set_doc(ctx, Doc::blank(), None),
+            Leave::New => self.set_doc(ctx, Doc::default(), None),
             Leave::Open(None) => self.pick_file(ctx, Pick::Project),
             Leave::Open(Some(path)) => self.background(ctx, move || match project::load(&path) {
                 Ok(doc) => Done::Loaded(path, doc),

@@ -432,7 +432,8 @@ impl Kind {
 }
 
 impl Doc {
-    /// What a new project starts with. The first image takes the place of the empty Read File node.
+    /// An empty Read File node and a Write node. The first image takes the place of the Read File.
+    #[cfg(test)]
     pub fn blank() -> Self {
         let mut d = Self::default();
         let read = d.add(Kind::Read, pos2(24.0, 80.0));
