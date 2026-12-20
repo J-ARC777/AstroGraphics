@@ -26,6 +26,7 @@ pub use crate::application::math::{Mtf, gaussian, hue_at, median, slopes};
 pub use crate::application::params::{OFF_ON, Param, ParamKind, Scale, Value, choice, dark, float, param, scaled};
 pub use crate::application::spec::*;
 pub use crate::application::ui::plots::{Area, GAP, Picture, disk, snap};
+pub use crate::application::ui::slider::fine;
 pub use crate::application::ui::theme::{BG, TEXT, quiet, toggle};
 #[cfg(test)]
 pub use crate::nodes::Kind;

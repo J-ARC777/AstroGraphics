@@ -1,0 +1,288 @@
+//! The slider that all numbers share. Pressing next to the knob brings it there; grabbing the knob moves it
+//! from where it is. Fine control spreads a tenth of the range over the whole slider, around the value.
+//! A double-click on the name, the slider or the number brings the default back.
+use egui::{Align2, Button, CornerRadius, CursorIcon, DragValue, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2};
+
+use crate::application::params::Scale;
+use crate::application::ui::theme::*;
+
+/// What a number may be.
+#[derive(Clone, Copy)]
+pub struct Slide {
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub decimals: usize,
+    pub scale: Scale,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Change {
+    To(f32),
+    /// Back to the default.
+    Reset,
+}
+
+/// How much of the range fine control shows.
+const FINE: f32 = 0.1;
+
+/// A press that is still down.
+#[derive(Clone, Copy)]
+struct Held {
+    /// The part of the range that the slider shows until the button is up.
+    sight: [f32; 2],
+    /// Place of the value when it was grabbed, and of the mouse, in points.
+    from: f32,
+    mouse: f32,
+}
+
+impl Slide {
+    /// Few whole numbers need no fine control.
+    fn can_be_fine(&self) -> bool {
+        self.decimals > 0 || self.max - self.min > 60.0
+    }
+    fn place(&self, v: f32) -> f32 {
+        self.scale.place(v, self.min, self.max)
+    }
+    /// The value at a place, without digits that say nothing.
+    fn value(&self, place: f32, fine: bool) -> f32 {
+        let v = self.scale.value(place.clamp(0.0, 1.0), self.min, self.max);
+        round(v, self.decimals + fine as usize).clamp(self.min, self.max)
+    }
+    /// The part of the range around a place that fine control shows.
+    fn window(&self, place: f32) -> [f32; 2] {
+        let low = (place - FINE / 2.0).clamp(0.0, 1.0 - FINE);
+        [low, low + FINE]
+    }
+}
+
+fn round(v: f32, decimals: usize) -> f32 {
+    let k = 10f64.powi(decimals as i32);
+    ((v as f64 * k).round() / k) as f32
+}
+
+/// A small switch for fine control. The state belongs to the window, not to the graph.
+pub fn fine(ui: &mut Ui, key: Id) -> bool {
+    let mut on = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let text = RichText::new("÷10").font(regular(11.0));
+    let button = if on { Button::new(text.color(BG)).fill(TEXT) } else { Button::new(text.color(QUIET)) };
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(3.0, 1.0);
+        ui.spacing_mut().interact_size.y = 18.0;
+        let tip = "Fine control: a tenth of the range, around the value. Shift while dragging does the same once.";
+        if ui.add(button).on_hover_text(tip).clicked() {
+            on ^= true;
+            ui.data_mut(|d| d.insert_temp(key, on));
+        }
+    });
+    on
+}
+
+/// A name, a slider, a number, and the switch for fine control. `key` tells the sliders apart.
+pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Change> {
+    ui.horizontal(|ui| {
+        let mut change = None;
+        let changed = v != s.default;
+        let text = quiet(format!("{name:<10}")).color(if changed { TEXT } else { QUIET });
+        let label = ui.add(egui::Label::new(text).sense(Sense::click()));
+        let tip = format!("Double-click: back to {}", round(s.default, s.decimals.max(4)));
+        if label.on_hover_text(&tip).double_clicked() {
+            change = Some(Change::Reset);
+        }
+        let key = key.with("fine");
+        let fine_on = s.can_be_fine() && ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        let width = (ui.available_width() - 118.0).max(50.0);
+        change = change.or(rail(ui, width, v, s, fine_on));
+        let mut n = v;
+        let decimals = s.decimals + fine_on as usize;
+        let number = DragValue::new(&mut n).range(s.min..=s.max).clamp_existing_to_range(false);
+        let speed = match s.scale {
+            Scale::Even => (s.max - s.min) / 2000.0,
+            Scale::Dark => ((s.max - s.min) / 2000.0).min(v.abs() * 0.01 + 1e-4),
+            Scale::Wide => v * 0.01 + 0.01,
+        };
+        let speed = if fine_on { speed * FINE } else { speed };
+        let r = ui.add(number.speed(speed).fixed_decimals(decimals).update_while_editing(false));
+        if r.double_clicked() {
+            ui.memory_mut(|m| m.surrender_focus(r.id));
+            change = Some(Change::Reset);
+        } else if n != v {
+            change = Some(Change::To(n));
+        }
+        if s.can_be_fine() {
+            fine(ui, key);
+        }
+        change.filter(|c| *c != Change::Reset || changed)
+    })
+    .inner
+}
+
+/// The slider by itself.
+pub fn rail(ui: &mut Ui, width: f32, v: f32, s: Slide, fine: bool) -> Option<Change> {
+    let height = ui.spacing().interact_size.y;
+    let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    let knob = vec2(16.0_f32.min(height - 2.0), 20.0_f32.min(height - 2.0));
+    let (left, long) = (r.left() + knob.x / 2.0, r.width() - knob.x);
+    let state = resp.id.with("held");
+    let here = s.place(v);
+    let held = ui.data(|d| d.get_temp::<Option<Held>>(state)).flatten();
+    let shift = ui.input(|i| i.modifiers.shift);
+    let sight_of = |fine: bool| if fine { s.window(here) } else { [0.0, 1.0] };
+    let mut sight = held.map_or(sight_of(fine), |h| h.sight);
+    let at = |place: f32, [a, b]: [f32; 2]| left + long * ((place - a) / (b - a)).clamp(0.0, 1.0);
+
+    let mut change = None;
+    let mut now = None;
+    if resp.double_clicked() {
+        change = Some(Change::Reset);
+    }
+    let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    if let Some(q) = resp.interact_pointer_pos().filter(|_| down) {
+        let h = held.unwrap_or_else(|| {
+            let on_knob = (q.x - at(here, sight)).abs() <= knob.x / 2.0 + 2.0;
+            if shift && !fine && s.can_be_fine() {
+                // The knob must not jump, so the mouse counts from here.
+                Held { sight: s.window(here), from: here, mouse: q.x }
+            } else if on_knob {
+                Held { sight, from: here, mouse: q.x }
+            } else {
+                let place = sight[0] + (sight[1] - sight[0]) * ((q.x - left) / long).clamp(0.0, 1.0);
+                Held { sight, from: place, mouse: q.x }
+            }
+        });
+        sight = h.sight;
+        now = Some(h);
+        let moved = h.from + (q.x - h.mouse) / long * (sight[1] - sight[0]);
+        let to = s.value(moved.clamp(sight[0], sight[1]), sight != [0.0, 1.0]);
+        // Grabbing the knob alone changes nothing, not even digits that do not show.
+        if (moved != here || held.is_some() && q.x != h.mouse) && to != v {
+            change = Some(Change::To(to));
+        }
+    }
+    if now.is_some() || held.is_some() {
+        ui.data_mut(|d| d.insert_temp(state, now));
+    }
+
+    let p = ui.painter();
+    let is_fine = sight != [0.0, 1.0];
+    let shown = if let Some(Change::To(v)) = change { s.place(v) } else { here };
+    let mid = if is_fine && height > 24.0 { r.center().y - 3.0 } else { r.center().y };
+    let line = Rect::from_min_max(pos2(r.left(), mid - 4.0), pos2(r.right(), mid + 4.0));
+    let x = at(shown, sight);
+    p.rect_filled(line, 2.0, RAISED);
+    if is_fine {
+        // Only a part of the range is in sight, so a bar from its start would say something wrong.
+        p.hline(line.x_range(), mid, Stroke::new(2.0, BORDER_STRONG));
+        if height > 24.0 {
+            for (place, x, align) in
+                [(sight[0], r.left(), Align2::LEFT_BOTTOM), (sight[1], r.right(), Align2::RIGHT_BOTTOM)]
+            {
+                let text = format!("{}", round(s.scale.value(place, s.min, s.max), s.decimals + 1));
+                p.text(pos2(x, r.bottom() + 3.0), align, text, regular(9.5), QUIET);
+            }
+        }
+    } else {
+        p.rect_filled(line.with_max_x(x), 2.0, TEXT);
+    }
+    let hot = resp.hovered() || now.is_some();
+    let grip = Rect::from_center_size(pos2(x, mid), vec2(knob.x, if is_fine { knob.y.min(17.0) } else { knob.y }));
+    let edge = Stroke::new(1.0, if hot { TEXT } else { TEXT.gamma_multiply(0.85) });
+    p.rect(grip, CornerRadius::same(3), if hot { CHIP } else { RAISED }, edge, StrokeKind::Inside);
+    if hot {
+        ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+    change
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: Slide = Slide { min: -5.0, max: 5.0, default: 0.0, decimals: 2, scale: Scale::Even };
+
+    /// Runs frames of input over a slider that fills the top of the window. Returns its value after each.
+    fn play(start: f32, s: Slide, fine: bool, steps: &[(f32, bool, bool)]) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        let (mut v, mut out, mut was, mut time) = (start, vec![], false, 0.0);
+        for (x, down, shift) in steps.iter().copied().chain([(-50.0, false, false)]) {
+            let pos = pos2(x, 10.0);
+            let modifiers = egui::Modifiers { shift, ..Default::default() };
+            let mut events = vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pos)];
+            if down != was {
+                let button = egui::PointerButton::Primary;
+                events.push(egui::Event::PointerButton { pos, button, pressed: down, modifiers });
+            }
+            was = down;
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                ui.set_width(216.0);
+                match rail(ui, 216.0, v, s, fine) {
+                    Some(Change::To(n)) => v = n,
+                    Some(Change::Reset) => v = s.default,
+                    None => {}
+                }
+            });
+            out.push(v);
+        }
+        out
+    }
+    /// The middle of the knob at a place. The knob is 16 wide and travels 200.
+    fn x(place: f32) -> f32 {
+        8.0 + 200.0 * place
+    }
+
+    #[test]
+    fn the_knob_moves_from_where_it_is() {
+        let v =
+            play(1.0, S, false, &[(x(0.6), false, false), (x(0.6) + 5.0, true, false), (x(0.6) + 5.0, true, false)]);
+        assert!(v.iter().all(|v| *v == 1.0), "a press on the knob changed it: {v:?}");
+        let v = play(
+            1.0,
+            S,
+            false,
+            &[(x(0.6) + 5.0, false, false), (x(0.6) + 5.0, true, false), (x(0.7) + 5.0, true, false)],
+        );
+        assert!((v[2] - 2.0).abs() < 1e-6, "{v:?}");
+        // A press beside it brings it there.
+        let v = play(1.0, S, false, &[(x(0.2), false, false), (x(0.2), true, false)]);
+        assert!((v[1] + 3.0).abs() < 1e-6, "{v:?}");
+        // A value from an old project lies outside until somebody moves it.
+        assert!(play(-9.5, S, false, &[(x(0.5), false, false)]).iter().all(|v| *v == -9.5));
+    }
+
+    #[test]
+    fn fine_control_covers_a_tenth() {
+        let steps = [(x(0.6), false, true), (x(0.6), true, true), (x(0.8), true, true), (x(0.8), false, true)];
+        let v = play(1.0, S, false, &steps);
+        assert!((v[2] - 1.2).abs() < 1e-6, "with shift, a fifth of the slider is a fiftieth of the range: {v:?}");
+        let v = play(1.0, S, true, &[(x(0.5), false, false), (x(0.5), true, false), (x(1.0), true, false)]);
+        assert!((v[2] - 1.5).abs() < 1e-6, "{v:?}");
+        // At the end of the range the window stops.
+        assert_eq!(S.window(1.0), [0.9, 1.0]);
+    }
+
+    #[test]
+    fn a_double_click_resets() {
+        let at = x(0.6);
+        let press = [(at, false, false), (at, true, false), (at, false, false), (at, true, false), (at, false, false)];
+        assert_eq!(*play(1.0, S, false, &press).last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn places_and_values_agree() {
+        for scale in [Scale::Even, Scale::Dark, Scale::Wide] {
+            for i in 0..=20 {
+                let t = i as f32 / 20.0;
+                let v = scale.value(t, 0.0, 50.0);
+                assert!((scale.place(v, 0.0, 50.0) - t).abs() < 1e-4, "{scale:?} {t} {v}");
+            }
+        }
+    }
+}

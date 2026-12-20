@@ -84,8 +84,16 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
                     let (mid, radius) = (r.center(), width / 2.0 - 4.0);
                     disk(ui.painter(), mid, radius);
                     let dot = mid + now.push / reach * radius;
+                    let key = egui::Id::unique(("wheel fine", k));
+                    let slow = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
                     if resp.double_clicked() {
                         now.push = Vec2::ZERO;
+                    } else if slow || ui.input(|i| i.modifiers.shift) {
+                        // From where the dot is, at a tenth of the speed.
+                        if resp.dragged_by(egui::PointerButton::Primary) {
+                            let push = now.push + resp.drag_delta() / radius * reach * 0.1;
+                            now.push = if push.length() > reach { push.normalized() * reach } else { push };
+                        }
                     } else if resp.dragged_by(egui::PointerButton::Primary)
                         && let Some(q) = resp.interact_pointer_pos()
                     {
@@ -95,13 +103,29 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
                     }
                     ui.painter().line_segment([mid, dot], Stroke::new(1.0, TEXT));
                     ui.painter().circle(dot, 5.0, TEXT, Stroke::new(1.0, BG));
-                    resp.on_hover_text("Drag to add a color. Double-click to take it off.");
-                    let number = egui::DragValue::new(&mut now.all)
-                        .speed(reach * 0.004)
+                    let [r, g, b] = now.values().map(|v| if stops { v.exp2() } else { v });
+                    resp.on_hover_text(format!(
+                        "Drag to add a color, with Shift for small steps. Double-click to take it off.\n\
+                         red {r:.4}  green {g:.4}  blue {b:.4}",
+                    ));
+                    let (mut all, mut zero) = (now.all, false);
+                    let number = egui::DragValue::new(&mut all)
+                        .speed(reach * if slow { 0.0004 } else { 0.004 })
                         .range(-most..=most)
                         .clamp_existing_to_range(false);
-                    let tip = if stops { "For all three channels, in stops" } else { "For all three channels" };
-                    ui.add_sized(vec2(width, 20.0), number.fixed_decimals(3)).on_hover_text(tip);
+                    let tip = if stops { "All three channels, in stops" } else { "All three channels" };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        ui.spacing_mut().button_padding.x = 4.0;
+                        let number = number.fixed_decimals(3 + slow as usize);
+                        let n = ui.add_sized(vec2(width - 32.0, 20.0), number).on_hover_text(tip);
+                        if n.double_clicked() {
+                            ui.memory_mut(|m| m.surrender_focus(n.id));
+                            zero = true;
+                        }
+                        fine(ui, key);
+                    });
+                    now.all = if zero { 0.0 } else { all };
                 });
             });
             if now != before {

@@ -44,14 +44,26 @@ pub enum Scale {
     Wide,
 }
 
+/// How much more room the dark end gets than the bright one.
+const DARK: f32 = 1000.0;
+
 impl Scale {
-    /// Where a value is on the slider, from 0 to 1. Dark sliders are drawn by egui.
+    /// Where a value is on the slider, from 0 to 1.
     pub fn place(self, v: f32, min: f32, max: f32) -> f32 {
         let t = ((v - min) / (max - min)).clamp(0.0, 1.0);
-        if self == Scale::Wide { t.sqrt().sqrt() } else { t }
+        match self {
+            Scale::Even => t,
+            Scale::Dark => (t * DARK).ln_1p() / DARK.ln_1p(),
+            Scale::Wide => t.sqrt().sqrt(),
+        }
     }
     pub fn value(self, t: f32, min: f32, max: f32) -> f32 {
-        min + (max - min) * if self == Scale::Wide { t * t * t * t } else { t }
+        let t = match self {
+            Scale::Even => t,
+            Scale::Dark => (t * DARK.ln_1p()).exp_m1() / DARK,
+            Scale::Wide => t * t * t * t,
+        };
+        min + (max - min) * t
     }
 }
 

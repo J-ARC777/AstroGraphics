@@ -151,6 +151,11 @@ fn knob(p: &Painter, q: Pos2, hot: bool) {
     p.rect(r, 0.0, TEXT, Stroke::new(1.0, BG), StrokeKind::Outside);
 }
 
+/// Whether the last handle was double-clicked, which brings back its defaults. Forgets it.
+pub fn was_reset(ui: &Ui) -> bool {
+    ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("handle reset"))).is_some()
+}
+
 /// How close to a handle the mouse must be, in points.
 const REACH: f32 = 14.0;
 
@@ -171,6 +176,10 @@ fn grab(ui: &Ui, resp: &Response, spots: &[Pos2]) -> (Option<(usize, Pos2)>, Opt
         None
     };
     let hot = held.or_else(|| resp.hover_pos().and_then(near));
+    if let Some(i) = hot.filter(|_| resp.double_clicked()) {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("handle reset"), true));
+        return (Some((i, spots[i])), hot);
+    }
     if hot.is_some() {
         ui.set_cursor_icon(if held.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
     }

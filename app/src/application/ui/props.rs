@@ -1,11 +1,12 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
-use egui::{DragValue, Frame, Rect, Sense, Slider, SliderClamping, Stroke, Ui, pos2, vec2};
+use egui::{Frame, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
 use crate::application::params::Scale;
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
+use crate::application::ui::slider::{Change, Slide, slider};
 use crate::application::ui::theme::{self, *};
 
 /// Things a control asks for that are not graph commands.
@@ -26,9 +27,11 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     if n.kind.has_strip() {
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let mut mix = n.mix * 100.0;
-            if slider(ui, "MIX", &mut mix, 0.0..=100.0, 0, Scale::Even) {
-                edits.push(Edit::Mix { id, value: mix / 100.0 });
+            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even };
+            match slider(ui, Id::unique(("mix", id)), "MIX", n.mix * 100.0, range) {
+                Some(Change::To(v)) => edits.push(Edit::Mix { id, value: v / 100.0 }),
+                Some(Change::Reset) => edits.push(Edit::Mix { id, value: 1.0 }),
+                None => {}
             }
             mask(ui, doc, n.inputs[1]);
         });
@@ -39,8 +42,11 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             _ => (i, v),
         };
         let values: Vec<_> = (panel.draw)(ui, n, behind).into_iter().map(limit).collect();
+        let reset = plots::was_reset(ui);
         if !values.is_empty() {
-            edits.push(Edit::SetAll { id, values });
+            // A double-click on a handle: what it would move goes back to how it came.
+            let params = values.iter().map(|v| v.0).collect();
+            edits.push(if reset { Edit::Reset { id, params } } else { Edit::SetAll { id, values } });
         }
     }
     let shown = n.kind.spec().panel.and_then(|p| p.sliders).map(|f| f(ui, n));
@@ -64,12 +70,14 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         }
         let mut set = |value| edits.push(Edit::Set { id, param: i, value });
         match (&p.kind, value) {
-            (ParamKind::Float { min, max, decimals, scale, .. }, Value::Float(v)) => {
-                let mut v = *v;
+            (&ParamKind::Float { min, max, default, decimals, scale, .. }, Value::Float(v)) => {
+                let range = Slide { min, max, default, decimals, scale };
                 // The panel says which group of sliders this is, so the names need not.
                 let name = p.name.split_once('_').filter(|_| shown.is_some()).map_or(p.name, |s| s.1);
-                if slider(ui, name, &mut v, *min..=*max, *decimals, *scale) {
-                    set(Value::Float(v));
+                match slider(ui, Id::unique(("slider", id, i)), name, *v, range) {
+                    Some(Change::To(v)) => set(Value::Float(v)),
+                    Some(Change::Reset) => edits.push(Edit::Reset { id, params: vec![i] }),
+                    None => {}
                 }
             }
             (ParamKind::Choice(options), Value::Choice(v)) => {
@@ -180,43 +188,6 @@ fn mask(ui: &mut Ui, doc: &Doc, input: Option<NodeId>) {
             None => _ = ui.label(quiet("none")),
         }
     });
-}
-
-fn slider(
-    ui: &mut Ui,
-    name: &str,
-    v: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    decimals: usize,
-    scale: Scale,
-) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(quiet(format!("{name:<10}")));
-        ui.spacing_mut().slider_width = (ui.available_width() - 92.0).max(60.0);
-        let dark = scale == Scale::Dark;
-        let speed = (range.end() - range.start()) / 2000.0;
-        let speed = if dark { speed.min(v.abs() * 0.01 + 1e-4) } else { speed };
-        let (min, max) = range.clone().into_inner();
-        let before = *v;
-        let a = if scale == Scale::Wide {
-            let mut t = scale.place(*v, min, max);
-            let a = ui.add(Slider::new(&mut t, 0.0..=1.0).show_value(false));
-            if a.changed() {
-                let round = 10f32.powi(decimals as i32);
-                *v = (scale.value(t, min, max) * round).round() / round;
-            }
-            a
-        } else {
-            // A value from an older project can lie outside, and stays until somebody moves it.
-            let bar = Slider::new(v, range.clone()).show_value(false).clamping(SliderClamping::Edits);
-            ui.add(bar.logarithmic(dark).smallest_positive(1e-4))
-        };
-        let speed = if scale == Scale::Wide { before * 0.01 + 0.01 } else { speed };
-        let number = DragValue::new(v).range(range).speed(speed).fixed_decimals(decimals).update_while_editing(false);
-        let b = ui.add(number.clamp_existing_to_range(false));
-        a.changed() || b.changed()
-    })
-    .inner
 }
 
 /// The text being typed, and the last valid text from the graph.

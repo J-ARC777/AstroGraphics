@@ -59,12 +59,17 @@ impl Stretch {
     /// Sets LO and HI to the mode's starting values for this image.
     pub fn reset(&mut self, stats: &[Stats]) {
         self.stats = stats.to_vec();
-        let all = average(stats);
-        self.hi = all.max.max(1.0);
-        self.lo = match self.mode {
-            Mode::Linear => 0.0,
-            Mode::Autostretch => black_point(&all),
-        };
+        [self.lo, self.hi] = self.defaults();
+    }
+
+    /// What LO and HI start with.
+    pub fn defaults(&self) -> [f32; 2] {
+        if self.stats.is_empty() {
+            return [0.0, 1.0];
+        }
+        let all = average(&self.stats);
+        let lo = if self.mode == Mode::Linear { 0.0 } else { black_point(&all) };
+        [lo, all.max.max(1.0)]
     }
 
     /// Shadows, midtones and highlights of a node that shows what the view shows now.

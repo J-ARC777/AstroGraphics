@@ -1,5 +1,7 @@
 //! The bars and panels around the viewer and the graph.
 use super::*;
+use crate::application::params::Scale;
+use crate::application::ui::slider::{Change, Slide, slider};
 
 pub(super) fn rtl() -> egui::Layout {
     egui::Layout::right_to_left(egui::Align::Center)
@@ -545,21 +547,22 @@ impl App {
                 changed = true;
             }
             let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
-            let wide = (ui.available_width() - 160.0).max(140.0);
+            let wide = (ui.available_width() - 160.0).max(200.0);
+            let defaults = self.stretch.defaults();
             ui.allocate_ui(vec2(wide, 40.0), |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.spacing_mut().interact_size.y = 18.0;
-                    ui.spacing_mut().slider_width = wide - 92.0;
                     ui.spacing_mut().button_padding = vec2(4.0, 1.0);
                     for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
-                        ui.horizontal(|ui| {
-                            ui.label(quiet(name));
-                            let a = ui.add(egui::Slider::new(value, 0.0..=top).show_value(false));
-                            let number = egui::DragValue::new(value).range(0.0..=top).speed(0.0002).fixed_decimals(4);
-                            let b = ui.add(number);
-                            changed |= a.changed() || b.changed();
-                        });
+                        let default = defaults[(name == "HI") as usize];
+                        let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
+                        let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
+                            Some(Change::To(v)) => v,
+                            Some(Change::Reset) => default,
+                            None => continue,
+                        };
+                        (*value, changed) = (to, true);
                     }
                 });
             });

@@ -297,6 +297,8 @@ impl Edit {
         match self {
             Edit::Move { id, .. } => Some((0, *id, 0)),
             Edit::Set { id, param, .. } => Some((1, *id, *param)),
+            // So that the clicks of a double-click, which may move the slider, go into the same step.
+            Edit::Reset { id, params } => Some((if params.len() == 1 { 1 } else { 4 }, *id, *params.first()?)),
             // Handles of one node differ in the first number they move.
             Edit::SetAll { id, values } => Some((4, *id, values.first()?.0)),
             Edit::Mix { id, .. } => Some((2, *id, 0)),
@@ -1004,6 +1006,12 @@ impl History {
             };
             let text = edit.text(&before);
             (last.edit, last.text) = (edit, text.clone());
+            let same = |c: &Change| c.1 == c.2;
+            if last.patch.nodes.iter().all(same) && last.patch.viewed[0] == last.patch.viewed[1] {
+                // Back where it started, so there is nothing to undo.
+                self.undo.pop();
+                self.joining = false;
+            }
             return Ok(Ran::Joined(text));
         }
         self.undo.push(Step { path: path.to_vec(), edit, text: text.clone(), patch });
@@ -1119,6 +1127,28 @@ mod tests {
         assert_eq!(d.nodes[&1].float(0), 4.9);
         h.undo(&mut d);
         assert_eq!(d.nodes, before.nodes);
+    }
+
+    /// The first click of a double-click can move the slider.
+    #[test]
+    fn a_double_click_is_one_step_or_none() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let set = |v| Edit::Set { id: 1, param: 0, value: Value::Float(v) };
+        let reset = || Edit::Reset { id: 1, params: vec![0] };
+        h.run(&mut d, set(2.0)).unwrap();
+        h.end_gesture();
+        let before = d.clone();
+        h.run(&mut d, set(2.2)).unwrap();
+        h.run(&mut d, reset()).unwrap();
+        assert_eq!(d.nodes[&1].float(0), 0.0);
+        h.undo(&mut d);
+        assert_eq!(d, before);
+        // From the default and back to it: nothing to undo but what was before.
+        h.undo(&mut d);
+        h.run(&mut d, set(1.0)).unwrap();
+        h.run(&mut d, reset()).unwrap();
+        assert!(h.undo(&mut d).is_none());
+        assert!(matches!(h.run(&mut d, reset()), Ok(Ran::Nothing)));
     }
 
     #[test]

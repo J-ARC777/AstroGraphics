@@ -4,5 +4,6 @@ pub mod graph_view;
 pub mod plots;
 pub mod props;
 pub mod search;
+pub mod slider;
 pub mod theme;
 pub mod viewer;

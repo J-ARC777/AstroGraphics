@@ -80,6 +80,8 @@ pub struct App {
     asked: Option<Want>,
     /// Answers to requests before this one are about another image.
     since: u64,
+    /// When a mouse button was last down, in the time of egui.
+    pressed_at: f64,
     /// The last request, until its full image, its failure or a cancel arrives.
     waiting: Option<u64>,
     /// What was in sight at that request.
@@ -257,6 +259,7 @@ impl App {
             hint: WELCOME.into(),
             asked: None,
             since: 0,
+            pressed_at: 0.0,
             waiting: None,
             looked: None,
             subject: Default::default(),
@@ -1002,8 +1005,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let dt = self.clock.tick();
         self.changed_at = None;
-        // Typing in one field is one step too, as a drag is.
-        if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() && !self.args.bench {
+        // Typing in one field is one step too, as a drag is. So are the clicks of a double-click.
+        let (down, time) = ctx.input(|i| (i.pointer.any_down(), i.time));
+        if down {
+            self.pressed_at = time;
+        }
+        if !down && time - self.pressed_at > 0.35 && !ctx.egui_wants_keyboard_input() && !self.args.bench {
             self.history.end_gesture();
         }
         let scripted = self.args.bench || self.args.screenshot.is_some() || self.play.is_some();
