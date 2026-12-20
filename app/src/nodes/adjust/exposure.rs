@@ -7,9 +7,9 @@ pub const NODE: Spec = Spec {
     about: "Brightens or darkens in stops, shifts the black level, and sets gamma.",
     words: "gain brightness levels",
     params: &[
-        float("exposure", -10.0, 10.0, 0.0, 2),
-        float("offset", -0.5, 0.5, 0.0, 4),
-        float("gamma", 0.1, 5.0, 1.0, 2),
+        float("exposure", -5.0, 5.0, 0.0, 2).was(-10.0, 10.0),
+        float("offset", -0.25, 0.25, 0.0, 4).was(-0.5, 0.5),
+        float("gamma", 0.25, 4.0, 1.0, 2).was(0.1, 5.0),
     ],
     work: Work::Pixel(Pixel {
         names: &["gain", "offset", "power"],

@@ -23,7 +23,7 @@ pub const NODE: Spec = Spec {
         },
         code: CODE,
     }),
-    panel: Some(Panel { shows_input: true, draw: panel }),
+    panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
     ..MASK
 };
 

@@ -23,6 +23,8 @@ pub const BUFFER_FILL: Color32 = hex(0x3a2513);
 pub const ANALYSIS: Color32 = hex(0xa99bff);
 pub const MASK: Color32 = hex(0xd6b48a);
 pub const FOCUS: Color32 = hex(0x5aa9ff);
+/// Red, green and blue in plots.
+pub const CHANNELS: [Color32; 3] = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];
 pub const WARN: Color32 = hex(0xf2dca8);
 pub const ERROR: Color32 = hex(0xff6b5e);
 

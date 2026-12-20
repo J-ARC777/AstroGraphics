@@ -9,9 +9,9 @@ pub const NODE: Spec = Spec {
     params: &[
         float("temperature", -100.0, 100.0, 0.0, 1),
         float("tint", -100.0, 100.0, 0.0, 1),
-        float("red", 0.1, 4.0, 1.0, 3),
-        float("green", 0.1, 4.0, 1.0, 3),
-        float("blue", 0.1, 4.0, 1.0, 3),
+        float("red", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
+        float("green", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
+        float("blue", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
     ],
     only_color: true,
     work: Work::Pixel(Pixel {

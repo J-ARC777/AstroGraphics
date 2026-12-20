@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use egui::pos2;
 
-use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Value};
+use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value};
 use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project 2";
@@ -116,6 +116,8 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             {
                 if let Some(f) = n.kind.spec().old.filter(|_| old) {
                     f(std::mem::take(&mut before)).iter().try_for_each(|t| set(&mut n, t))?;
+                    // What was added since comes as it does in a new node.
+                    n.params.extend(n.kind.params().iter().skip(n.params.len()).map(Param::default));
                 }
                 // Open inputs are not written.
                 let want = n.sockets().len(); // none for an Input node, which may have one in a snapshot
@@ -381,5 +383,21 @@ mod tests {
         let f = Value::Float;
         let p = old("deconvolution 0 0 B\n  set 3\n  set 10\n  set 2\n");
         assert_eq!(p, [f(3.0), f(10.0), f(2.0), f(0.0)]);
+        let c = |p: &[[f32; 2]]| Value::Curve(p.into());
+        let same = c(&[[0.0, 0.0], [1.0, 1.0]]);
+        let p = old("curves 0 0 B\n  set g\n  set 0,0 0.5,0.7 1,1\n");
+        assert_eq!(p, [same.clone(), same.clone(), c(&[[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]]), same]);
+        let p = old("wavelet_sharpen 0 0 B\n  set -1\n  set 0.5\n  set 0.3\n  set 5\n  set 0\n  set 2\n");
+        assert_eq!(p, [0.0, 1.5, 1.3, 6.0, 1.0, 1.0, 2.0].map(f));
+        let p = old("hsl 0 0 B\n  set -170\n  set 0.5\n  set 1.75\n");
+        assert_eq!(p[..3], [f(-170.0), f(0.5), f(1.75)]);
+        let fresh = Node::new(Kind::Hsl, String::new(), pos2(0.0, 0.0));
+        assert_eq!(p[3..], fresh.params[3..]);
+        // Sliders were wider. The values stay, but commands cannot set them any more.
+        let p = old("exposure 0 0 B\n  set -9.5\n  set 0.4\n  set 0.1\n");
+        assert_eq!(p, [f(-9.5), f(0.4), f(0.1)]);
+        let mut d = Doc::starter();
+        let mut set = |v| History::default().run(&mut d, Edit::Set { id: 1, param: 0, value: f(v) }).is_ok();
+        assert!(set(5.0) && !set(-9.5));
     }
 }

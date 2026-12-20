@@ -7,19 +7,19 @@ pub const NODE: Spec = Spec {
     about: "Colors shadows, midtones and highlights with one wheel each.",
     words: "lift gamma gain wheels grade",
     params: &[
-        float("lift_r", -0.5, 0.5, 0.0, 3),
-        float("lift_g", -0.5, 0.5, 0.0, 3),
-        float("lift_b", -0.5, 0.5, 0.0, 3),
-        float("gamma_r", 0.2, 5.0, 1.0, 3),
-        float("gamma_g", 0.2, 5.0, 1.0, 3),
-        float("gamma_b", 0.2, 5.0, 1.0, 3),
-        float("gain_r", 0.0, 4.0, 1.0, 3),
-        float("gain_g", 0.0, 4.0, 1.0, 3),
-        float("gain_b", 0.0, 4.0, 1.0, 3),
+        float("lift_r", -0.25, 0.25, 0.0, 3).was(-0.5, 0.5),
+        float("lift_g", -0.25, 0.25, 0.0, 3).was(-0.5, 0.5),
+        float("lift_b", -0.25, 0.25, 0.0, 3).was(-0.5, 0.5),
+        float("gamma_r", 0.33, 3.0, 1.0, 3).was(0.2, 5.0),
+        float("gamma_g", 0.33, 3.0, 1.0, 3).was(0.2, 5.0),
+        float("gamma_b", 0.33, 3.0, 1.0, 3).was(0.2, 5.0),
+        float("gain_r", 0.25, 3.0, 1.0, 3).was(0.0, 4.0),
+        float("gain_g", 0.25, 3.0, 1.0, 3).was(0.0, 4.0),
+        float("gain_b", 0.25, 3.0, 1.0, 3).was(0.0, 4.0),
     ],
     only_color: true,
     work: Work::Pixel(Pixel { args, ..Pixel::of(CODE) }),
-    panel: Some(Panel { shows_input: false, draw: panel }),
+    panel: Some(Panel { shows_input: false, draw: panel, sliders: None }),
     ..OP
 };
 
@@ -73,7 +73,8 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
             let v = [0, 1, 2].map(|c| n.float(k * 3 + c)).map(|v| if stops { v.max(1e-3).log2() } else { v });
             let before = Wheel::from(v);
             let mut now = before;
-            let reach = if stops { 1.0 } else { 0.25 };
+            let reach = if stops { 0.75 } else { 0.15 };
+            let most = if stops { 1.5 } else { 0.25 };
             ui.allocate_ui(vec2(width, width + 50.0), |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(width);
@@ -95,7 +96,10 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
                     ui.painter().line_segment([mid, dot], Stroke::new(1.0, TEXT));
                     ui.painter().circle(dot, 5.0, TEXT, Stroke::new(1.0, BG));
                     resp.on_hover_text("Drag to add a color. Double-click to take it off.");
-                    let number = egui::DragValue::new(&mut now.all).speed(reach * 0.004).range(-reach..=reach);
+                    let number = egui::DragValue::new(&mut now.all)
+                        .speed(reach * 0.004)
+                        .range(-most..=most)
+                        .clamp_existing_to_range(false);
                     let tip = if stops { "For all three channels, in stops" } else { "For all three channels" };
                     ui.add_sized(vec2(width, 20.0), number.fixed_decimals(3)).on_hover_text(tip);
                 });

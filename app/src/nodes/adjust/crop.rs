@@ -14,7 +14,7 @@ pub const NODE: Spec = Spec {
         float("bottom", 0.0, 1.0, 1.0, 4),
     ],
     work: Work::Geometry(warp),
-    panel: Some(Panel { shows_input: true, draw: panel }),
+    panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
     ..OP
 };
 

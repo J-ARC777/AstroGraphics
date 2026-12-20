@@ -68,6 +68,25 @@ impl Area {
         let inside = self.r.expand(0.5).contains(q);
         self.p.with_clip_rect(if inside { self.r.expand(7.0).intersect(self.clip) } else { Rect::NOTHING })
     }
+    /// A bar of the hue circle between two heights. `f` gives hue, saturation and brightness, 1 being as usual.
+    pub fn hues(&self, low: f32, high: f32, f: &dyn Fn(f32) -> [f32; 3]) {
+        const STEPS: u32 = 120;
+        let mut strip = Mesh::default();
+        for i in 0..=STEPS {
+            let x = i as f32 / STEPS as f32;
+            let [h, s, v] = f(x);
+            let (s, v) = ((0.75 * s).clamp(0.0, 1.0), (0.8 * v).clamp(0.0, 1.0));
+            let color = egui::ecolor::Hsva::new(h.rem_euclid(1.0), s, v, 1.0).into();
+            strip.colored_vertex(self.at([x, high]), color);
+            strip.colored_vertex(self.at([x, low]), color);
+            if i > 0 {
+                let k = i * 2;
+                strip.add_triangle(k - 2, k - 1, k);
+                strip.add_triangle(k - 1, k, k + 1);
+            }
+        }
+        self.p.add(strip);
+    }
     pub fn grid(&self) {
         for f in [0.25, 0.5, 0.75] {
             self.p.vline(self.r.left() + self.r.width() * f, self.r.y_range(), Stroke::new(1.0, CHIP));
@@ -80,11 +99,10 @@ impl Area {
         let px = 1.0 / self.p.pixels_per_point();
         let columns = (self.r.width() / px).round().max(1.0) as usize;
         let log = |v: u32| (v as f32 + 1.0).ln();
-        let colors = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];
         for (c, all) in bins.iter().enumerate() {
             let seen = ((all.len() as f32 * self.wide) as usize).clamp(1, all.len());
             let top = log(all[..seen].iter().copied().max().unwrap_or(0)).max(1.0);
-            let color = if bins.len() < 3 { BORDER } else { colors[c % 3].gamma_multiply(0.3) };
+            let color = if bins.len() < 3 { BORDER } else { CHANNELS[c % 3].gamma_multiply(0.3) };
             for x in 0..columns {
                 let [a, b] = [x, x + 1].map(|x| x * seen / columns);
                 let v = all[a..b.max(a + 1).min(all.len())].iter().copied().max().unwrap_or(0);
@@ -95,8 +113,11 @@ impl Area {
         }
     }
     pub fn curve(&self, f: &dyn Fn(f32) -> f32) {
+        self.draw(f, Stroke::new(1.5, TEXT));
+    }
+    fn draw(&self, f: &dyn Fn(f32) -> f32, line: Stroke) {
         let points = (0..=200).map(|i| i as f32 / 200.0 * self.wide).map(|x| self.at([x, f(x).clamp(-9.0, 9.0)]));
-        self.p.line(points.collect(), Stroke::new(1.5, TEXT));
+        self.p.line(points.collect(), line);
     }
     /// What the curve does to the value below the mouse.
     pub fn readout(&self, f: &dyn Fn(f32) -> f32) {
@@ -187,7 +208,14 @@ pub fn snap(v: f32) -> f32 {
 }
 
 /// Curve editor. Click or drag to add and move points; right-click removes one.
-pub fn curve(ui: &mut Ui, points: &[[f32; 2]], behind: Option<&Behind>) -> Option<Vec<[f32; 2]>> {
+/// The other curves of the node lie behind it, faint.
+pub fn curve(
+    ui: &mut Ui,
+    points: &[[f32; 2]],
+    color: Color32,
+    others: &[(&[[f32; 2]], Color32)],
+    behind: Option<&Behind>,
+) -> Option<Vec<[f32; 2]>> {
     let wide = zoom(ui);
     let a = Area::new(ui, 0.8, wide);
     if let Some(b) = behind {
@@ -197,7 +225,11 @@ pub fn curve(ui: &mut Ui, points: &[[f32; 2]], behind: Option<&Behind>) -> Optio
     let m = slopes(points);
     let f = |x: f32| curve_at(points, &m, x);
     a.p.line(vec![a.at([0.0, 0.0]), a.at([1.0, 1.0])], Stroke::new(1.0, BORDER));
-    a.curve(&f);
+    for (points, color) in others {
+        let m = slopes(points);
+        a.draw(&|x| curve_at(points, &m, x), Stroke::new(1.0, color.gamma_multiply(0.45)));
+    }
+    a.draw(&f, Stroke::new(1.5, color));
     a.readout(&f);
     edit_points(ui, &a, points, false, &[[0.0, 0.0], [1.0, 1.0]])
 }
@@ -206,20 +238,7 @@ pub fn curve(ui: &mut Ui, points: &[[f32; 2]], behind: Option<&Behind>) -> Optio
 pub fn hue_curve(ui: &mut Ui, points: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
     let a = Area::new(ui, 0.4, 1.0);
     a.grid();
-    let mut strip = Mesh::default();
-    for i in 0..=36 {
-        let x = i as f32 / 36.0;
-        let color = hue_color(x);
-        let left = a.at([x, 0.0]);
-        strip.colored_vertex(left - vec2(0.0, 8.0), color);
-        strip.colored_vertex(left, color);
-        if i > 0 {
-            let k = i * 2;
-            strip.add_triangle(k - 2, k - 1, k);
-            strip.add_triangle(k - 1, k, k + 1);
-        }
-    }
-    a.p.add(strip);
+    a.hues(0.0, 8.0 / a.r.height(), &|h| [h, 1.0, 1.0]);
     a.p.hline(a.r.x_range(), a.r.center().y, Stroke::new(1.0, BORDER_STRONG));
     a.curve(&|x| hue_at(points, x));
     edit_points(ui, &a, points, true, &[[0.0, 0.5], [1.0, 0.5]])

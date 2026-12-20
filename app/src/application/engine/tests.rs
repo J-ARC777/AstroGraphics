@@ -148,8 +148,7 @@ fn curves_match_the_editor_and_do_not_clamp() {
     let m = slopes(&points);
     let e = engine(1 << 30);
     for channel in 0..4 {
-        let d = with(&open(&f), &[set(2, 1, Value::Curve(points.clone()))]);
-        let d = if channel > 0 { with(&d, &[set(2, 0, Value::Choice(channel))]) } else { d };
+        let d = with(&open(&f), &[set(2, channel, Value::Curve(points.clone()))]);
         let want = |c: usize, i: usize| {
             let v = img.data[c][i];
             if channel == 0 || channel == c + 1 { curve_at(&points, &m, v) } else { v }
@@ -1161,7 +1160,7 @@ fn neutral_new_nodes_change_no_bit() {
         (Kind::BoxBlur, vec![("radius", F(0.0))]),
         (Kind::Minimum, vec![("radius", F(0.0))]),
         (Kind::Unsharp, vec![("amount", F(0.0))]),
-        (Kind::Wavelets, vec![("2px", F(0.0)), ("4px", F(0.0))]),
+        (Kind::Wavelets, vec![("2px", F(1.0)), ("4px", F(1.0))]),
         (Kind::Denoise, vec![("luminance", F(0.0)), ("color", F(0.0))]),
         (Kind::ShadowsHighlights, vec![("shadows", F(0.0)), ("highlights", F(0.0))]),
     ] {
@@ -1494,4 +1493,95 @@ fn deconvolution_sharpens_stars_as_it_comes() {
             assert!((color(&out) / color(&img) - 1.0).abs() < 0.2, "{what}: {} {}", color(&out), color(&img));
         }
     }
+}
+
+#[test]
+fn all_curves_of_a_node_apply_and_the_shared_one_comes_first() {
+    use crate::application::math::{curve_at, slopes};
+    let e = engine(1 << 30);
+    let (f, img) = picture("curves", [40, 30]);
+    let curve = |y: f32| vec![[0.0, 0.0], [0.5, y], [1.0, 1.0]];
+    let (all, red, blue) = (curve(0.7), curve(0.4), curve(0.6));
+    let at = |c: &[[f32; 2]], v: f32| curve_at(c, &slopes(c), v);
+    let set = [("rgb", &all), ("red", &red), ("blue", &blue)].map(|(n, c)| (n, Value::Curve(c.clone())));
+    let (d, id) = only(&f, Kind::Curves, &set);
+    let out = render(&e, &d, id).unwrap();
+    for (c, own) in [(0, Some(&red)), (1, None), (2, Some(&blue))] {
+        for (v, o) in img.data[c].iter().zip(&out.data[c]) {
+            let want = at(&all, *v);
+            let want = own.map_or(want, |c| at(c, want));
+            assert!((o - want).abs() < 2e-6, "channel {c}: {v} became {o}, not {want}");
+        }
+    }
+    // A mono image has no channels of its own.
+    let (f, img) = painted("curves mono", [40, 30], 1, |_, x, _| x as f32 / 40.0);
+    let (d, id) = only(&f, Kind::Curves, &set);
+    let out = render(&e, &d, id).unwrap();
+    assert!(img.data[0].iter().zip(&out.data[0]).all(|(v, o)| (o - at(&all, *v)).abs() < 2e-6));
+}
+
+#[test]
+fn hsl_regions_change_their_own_colors() {
+    let e = engine(1 << 30);
+    // One column for each 10 degrees of hue, and one of grey at the end.
+    let (f, img) = painted("regions", [37, 4], 3, |c, x, _| {
+        let h = (x as f32 * 10.0 - c as f32 * 120.0).to_radians();
+        if x == 36 { 0.4 + c as f32 * 0.001 } else { 0.4 + 0.2 * h.cos() }
+    });
+    let hsl = |p: &[(&str, Value)]| {
+        let (d, id) = only(&f, Kind::Hsl, p);
+        render(&e, &d, id).unwrap()
+    };
+    let same = |a: &Planes, x: usize| (0..3).all(|c| (a.data[c][x] - img.data[c][x]).abs() < 1e-6);
+    let hue = |a: &Planes, x: usize| {
+        let [r, g, b] = [0, 1, 2].map(|c| a.data[c][x]);
+        (0.75f32.sqrt() * (g - b)).atan2(r - 0.5 * (g + b)).to_degrees().rem_euclid(360.0)
+    };
+    // Red lies on both sides of zero.
+    let out = hsl(&[("red_hue", F(30.0))]);
+    for x in [0, 1, 35] {
+        let moved = (hue(&out, x) - x as f32 * 10.0).rem_euclid(360.0);
+        assert!(x != 0 || (moved - 30.0).abs() < 0.1, "red moved by {moved}");
+        assert!((5.0..30.1).contains(&moved), "hue {} moved by {moved}", x * 10);
+    }
+    assert!((3..32).all(|x| same(&out, x)), "other colors changed too");
+    assert!(same(&out, 36), "grey changed");
+    // Two regions at once do what each does alone.
+    let blue = hsl(&[("blue_saturation", F(-1.0))]);
+    let both = hsl(&[("blue_saturation", F(-1.0)), ("red_hue", F(30.0))]);
+    for x in 0..37 {
+        let one = if (3..32).contains(&x) { &blue } else { &out };
+        assert!((0..3).all(|c| (both.data[c][x] - one.data[c][x]).abs() < 1e-6), "hue {}", x * 10);
+    }
+    let spread = |a: &Planes, x: usize| (a.data[0][x] - a.data[1][x]).abs() + (a.data[1][x] - a.data[2][x]).abs();
+    assert!(spread(&blue, 24) < 1e-6 && spread(&img, 24) > 0.1);
+    // Lightness in stops, and all there is for a mono image.
+    let bright = hsl(&[("green_lightness", F(1.0))]);
+    assert!((bright.data[1][12] / img.data[1][12] - 2.0).abs() < 1e-5);
+    let (f, img) = painted("regions mono", [9, 4], 1, |_, x, _| x as f32 / 9.0);
+    let (d, id) = only(&f, Kind::Hsl, &[("hue", F(50.0)), ("lightness", F(1.0)), ("red_lightness", F(1.0))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(img.data[0].iter().zip(&out.data[0]).all(|(v, o)| (v * 2.0 - o).abs() < 1e-6));
+}
+
+#[test]
+fn strong_wavelet_gains_leave_the_noise_alone() {
+    let e = engine(1 << 30);
+    // A flat sky with noise, and one soft star.
+    let (f, img) = blurred_stars("gains", 4.5, 0.002, false);
+    let wavelets = |noise: f32| {
+        let (d, id) =
+            only(&f, Kind::Wavelets, &[("1px", F(1.0)), ("2px", F(30.0)), ("4px", F(1.0)), ("noise", F(noise))]);
+        render(&e, &d, id).unwrap()
+    };
+    let spread = |p: &Planes| {
+        let v = &p.data[0][..1600];
+        let mean = v.iter().sum::<f32>() / 1600.0;
+        (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / 1600.0).sqrt()
+    };
+    let (loud, calm) = (wavelets(0.0), wavelets(4.0));
+    let star = |p: &Planes| p.data[0][50 * 160 + 40];
+    assert!(spread(&loud) > spread(&img) * 4.0, "{} {}", spread(&loud), spread(&img));
+    assert!(spread(&calm) < spread(&img) * 1.5, "{} {}", spread(&calm), spread(&img));
+    assert!(star(&calm) > star(&img) * 1.5, "{} {}", star(&calm), star(&img));
 }

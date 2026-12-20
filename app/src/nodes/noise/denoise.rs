@@ -7,8 +7,8 @@ pub const NODE: Spec = Spec {
     about: "Takes off noise on each scale. It measures the noise by itself.",
     words: "denoise wavelet smooth luminance chroma",
     params: &[
-        float("luminance", 0.0, 10.0, 2.0, 1),
-        float("color", 0.0, 10.0, 3.0, 1),
+        float("luminance", 0.0, 7.0, 2.0, 1).was(0.0, 10.0),
+        float("color", 0.0, 7.0, 3.0, 1).was(0.0, 10.0),
         float("scales", 1.0, 6.0, 4.0, 0),
     ],
     work: Work::Passes(passes),

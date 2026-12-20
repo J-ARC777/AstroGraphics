@@ -7,7 +7,7 @@ pub const NODE: Spec = Spec {
     about: "Strengthens or softens structures of about this size.",
     words: "clarity texture detail",
     params: &[
-        float("amount", -1.0, 3.0, 0.5, 2),
+        float("amount", -1.0, 2.0, 0.5, 2).was(-1.0, 3.0),
         float("radius", 1.0, 200.0, 30.0, 0),
         choice("midtones", &["On", "Off"]),
     ],

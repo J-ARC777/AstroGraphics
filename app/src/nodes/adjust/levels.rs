@@ -8,13 +8,13 @@ pub const NODE: Spec = Spec {
     words: "histogram gamma contrast",
     params: &[
         float("black", 0.0, 1.0, 0.0, 4),
-        float("gamma", 0.1, 5.0, 1.0, 2),
+        float("gamma", 0.25, 4.0, 1.0, 2).was(0.1, 5.0),
         float("white", 0.0, 1.0, 1.0, 4),
         float("out_black", 0.0, 1.0, 0.0, 3),
         float("out_white", 0.0, 1.0, 1.0, 3),
     ],
     work: Work::Pixel(Pixel { names: &["black", "scale", "power", "low", "range"], args, code: CODE }),
-    panel: Some(Panel { shows_input: true, draw: panel }),
+    panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
     ..OP
 };
 

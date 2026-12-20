@@ -1,34 +1,51 @@
-//! Curves: a smooth curve through points.
+//! Curves: smooth curves through points, one for all channels and one for each.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
     name: "CURVES",
     group: "ADJUST",
-    about: "Maps values through a smooth curve, for all channels or one.",
+    about: "Maps values through smooth curves: one for all channels, then one for each.",
     words: "contrast tone levels",
-    params: &[choice("channel", &["RGB", "R", "G", "B"]), param("curve", ParamKind::Curve)],
-    work: Work::Pixel(Pixel { names: &["count", "channel"], args, code: CODE }),
+    params: &[
+        param("rgb", ParamKind::Curve),
+        param("red", ParamKind::Curve),
+        param("green", ParamKind::Curve),
+        param("blue", ParamKind::Curve),
+    ],
+    work: Work::Pixel(Pixel { args, ..Pixel::of(CODE) }),
+    old: Some(old),
     ..OP
 };
 
-/// How many points, which channel, then x, y and slope of each point.
+/// Version 1 had a single curve, and the channel it was for.
+fn old(p: Vec<String>) -> Vec<String> {
+    let [channel, curve] = &p[..] else { return p };
+    ["rgb", "r", "g", "b"].map(|c| if c == channel { curve.clone() } else { "0,0 1,1".into() }).into()
+}
+
+/// How many points each curve has, then x, y and slope of each point. A curve that changes nothing has none.
 fn args(n: &Node, _: &At) -> Option<Vec<f32>> {
-    let Value::Curve(p) = &n.params[1] else { return None };
-    if p.iter().all(|[x, y]| x == y) {
-        return None; // the identity changes no bit
+    let (mut args, mut points) = (vec![], vec![]);
+    for v in &n.params {
+        let Value::Curve(p) = v else { return None };
+        let p = if p.iter().all(|[x, y]| x == y) { &[][..] } else { p };
+        args.push(p.len() as f32);
+        if !p.is_empty() {
+            p.iter().zip(slopes(p)).for_each(|([x, y], m)| points.extend([*x, *y, m]));
+        }
     }
-    let mut args = vec![p.len() as f32, n.choice(0) as f32];
-    p.iter().zip(slopes(p)).for_each(|([x, y], m)| args.extend([*x, *y, m]));
-    Some(args)
+    args.append(&mut points);
+    (args.len() > 4).then_some(args)
 }
 
 const CODE: &str = r"
-fn curve(v: f32) -> f32 {
-    let n = u32($count);
+// `at` is the place of the first of `n` points.
+fn curve(v: f32, at: u32, n: u32) -> f32 {
+    if (n == 0u) { return v; }
     // Outside the points the curve goes on in a straight line: nothing is clamped.
-    if (v <= arg(2)) { return arg(3) + arg(4) * (v - arg(2)); }
+    if (v <= arg(at)) { return arg(at + 1u) + arg(at + 2u) * (v - arg(at)); }
     for (var i = 1u; i < n; i++) {
-        let a = 3u * i - 1u;
+        let a = at + 3u * i - 3u;
         let b = a + 3u;
         if (v < arg(b)) {
             let h = arg(b) - arg(a);
@@ -38,14 +55,16 @@ fn curve(v: f32) -> f32 {
                 + h * s * t * (arg(a + 2u) * s - arg(b + 2u) * t);
         }
     }
-    let e = 3u * n - 1u;
+    let e = at + 3u * n - 3u;
     return arg(e + 1u) + arg(e + 2u) * (v - arg(e));
 }
 fn pixel(v: vec3f, p: vec2u) -> vec3f {
-    let ch = u32($channel);
-    if (ch == 0u || !is_color()) { return vec3f(curve(v.x), curve(v.y), curve(v.z)); }
-    var o = v;
-    o[ch - 1u] = curve(v[ch - 1u]);
-    return o;
+    let n = vec4u(u32(arg(0u)), u32(arg(1u)), u32(arg(2u)), u32(arg(3u)));
+    let o = vec3f(curve(v.x, 4u, n.x), curve(v.y, 4u, n.x), curve(v.z, 4u, n.x));
+    if (!is_color()) { return o; }
+    let r = 4u + 3u * n.x;
+    let g = r + 3u * n.y;
+    let b = g + 3u * n.z;
+    return vec3f(curve(o.x, r, n.y), curve(o.y, g, n.z), curve(o.z, b, n.w));
 }
 ";

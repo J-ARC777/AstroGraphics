@@ -44,6 +44,17 @@ pub enum Scale {
     Wide,
 }
 
+impl Scale {
+    /// Where a value is on the slider, from 0 to 1. Dark sliders are drawn by egui.
+    pub fn place(self, v: f32, min: f32, max: f32) -> f32 {
+        let t = ((v - min) / (max - min)).clamp(0.0, 1.0);
+        if self == Scale::Wide { t.sqrt().sqrt() } else { t }
+    }
+    pub fn value(self, t: f32, min: f32, max: f32) -> f32 {
+        min + (max - min) * if self == Scale::Wide { t * t * t * t } else { t }
+    }
+}
+
 pub struct Param {
     pub name: &'static str,
     pub kind: ParamKind,

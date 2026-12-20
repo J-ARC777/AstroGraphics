@@ -34,6 +34,7 @@ const USAGE: &[&str] = &[
     "unpack | unpack_as_subgraph | rerun <node>",
     "starnet <node>     result <node> <file>     starnet_program <file>",
     "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
+    "reset <node> [parameter…]",
     "connect <node> <node>[:input]",
     "disconnect <node>[:input]",
     "import <image>     output <node>",
@@ -152,6 +153,15 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (node, param) = target.split_once('.').ok_or_else(usage)?;
             set(doc, doc.find(node)?, &param.to_lowercase(), value.trim())?
         }
+        "reset" if !words.is_empty() => {
+            let id = doc.find(words[0])?;
+            let n = &doc.nodes[&id];
+            let find = |w: &&str| {
+                let found = (0..n.params.len()).find(|i| n.param_name(*i).eq_ignore_ascii_case(w));
+                found.ok_or_else(|| format!("{} has no {w}", n.name))
+            };
+            Edit::Reset { id, params: words[1..].iter().map(find).collect::<Result<_, _>>()? }
+        }
         "setall" => {
             let mut words = rest.split_whitespace();
             let id = doc.find(words.next().ok_or_else(usage)?)?;
@@ -183,11 +193,7 @@ fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
             Err("mix goes from 0 to 1".into())
         };
     }
-    let name = |i: usize| {
-        let row = if n.rows() > 0 { format!("{}", i / 2 + 1) } else { String::new() };
-        format!("{}{row}", n.param(i).name)
-    };
-    let names: Vec<String> = (0..n.params.len()).map(name).collect();
+    let names: Vec<String> = (0..n.params.len()).map(|i| n.param_name(i)).collect();
     // `opacity` alone means row 1.
     let found = names.iter().position(|p| p == param).or_else(|| names.iter().position(|p| *p == format!("{param}1")));
     let i = found.ok_or_else(|| {
@@ -223,13 +229,15 @@ mod tests {
             Edit::Move { id: 1, pos: pos2(-40.0, 12.0) },
             Edit::Set { id: 0, param: 0, value: Value::Path(r"D:\my images\m 42.tif".into()) },
             Edit::Set { id: 1, param: 1, value: Value::Float(-0.25) },
-            Edit::Set { id: 2, param: 0, value: Value::Choice(2) },
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [0.5, 0.75], [1.0, 1.0]]) },
             Edit::Set { id: 4, param: 0, value: Value::Choice(3) },
             Edit::Set { id: 4, param: 1, value: Value::Float(0.5) },
             Edit::Set { id: 5, param: 1, value: Value::Choice(1) },
             Edit::Set { id: 6, param: 0, value: Value::Expr("G = min(G, (R + B) / 2)".into()) },
             Edit::Mix { id: 3, value: 0.75 },
+            Edit::Reset { id: 2, params: vec![0, 3] },
+            Edit::Reset { id: 4, params: vec![1] },
+            Edit::Reset { id: 1, params: vec![] },
             Edit::SetAll { id: 1, values: vec![(0, 0.5), (1, -0.125)] },
             Edit::Connect { from: 0, to: 4, input: 1 },
             Edit::Disconnect { to: 4, input: 1 },
@@ -274,11 +282,11 @@ mod tests {
             ("add teapot", "no kind of node"),
             ("view nothing_1", "there is no node"),
             ("set exposure_1.expo 1", "only exposure, offset, gamma, mix"),
-            ("set exposure_1.exposure 99", "goes from -10 to 10"),
+            ("set exposure_1.exposure 99", "goes from -5 to 5"),
             ("set exposure_1.exposure", "usage: set"),
             ("set layer_blend_1.mode1 glow", "one of: normal"),
             ("set pixel_math_1.expression v +", "not finished"),
-            ("set curves_1.curve 0,0 1", "list of points"),
+            ("set curves_1.rgb 0,0 1", "list of points"),
             ("set exposure_1.mix 3", "from 0 to 1"),
             ("connect read_file_1 write_1:0", "usage: connect"),
             ("move read_file_1 1", "usage: move"),

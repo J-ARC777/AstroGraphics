@@ -7,7 +7,7 @@ pub const NODE: Spec = Spec {
     about: "Adds grain. The same seed gives the same grain.",
     words: "grain film dither",
     params: &[
-        float("amount", 0.0, 0.5, 0.02, 4),
+        float("amount", 0.0, 0.25, 0.02, 4).was(0.0, 0.5),
         choice("shape", &["Gaussian", "Uniform"]),
         choice("color", &["Mono", "Color"]),
         float("seed", 0.0, 999.0, 1.0, 0),

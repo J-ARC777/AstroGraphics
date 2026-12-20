@@ -13,7 +13,7 @@ pub const NODE: Spec = Spec {
         choice("invert", OFF_ON),
     ],
     work: Work::Pixel(Pixel::of(CODE)),
-    panel: Some(Panel { shows_input: true, draw: panel }),
+    panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
     ..MASK
 };
 

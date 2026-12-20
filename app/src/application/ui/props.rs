@@ -1,7 +1,7 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
-use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, Ui, pos2, vec2};
+use egui::{DragValue, Frame, Rect, Sense, Slider, SliderClamping, Stroke, Ui, pos2, vec2};
 
-use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, NodeId, ParamKind, Value};
+use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
 use crate::application::params::Scale;
 use crate::application::spec::Behind;
@@ -43,7 +43,11 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             edits.push(Edit::SetAll { id, values });
         }
     }
+    let shown = n.kind.spec().panel.and_then(|p| p.sliders).map(|f| f(ui, n));
     for (i, value) in n.params.iter().enumerate() {
+        if shown.as_ref().is_some_and(|s| !s.contains(&i)) {
+            continue;
+        }
         let p = n.param(i);
         if n.rows() > 0 && i % 2 == 0 {
             let row = i / 2;
@@ -62,7 +66,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         match (&p.kind, value) {
             (ParamKind::Float { min, max, decimals, scale, .. }, Value::Float(v)) => {
                 let mut v = *v;
-                if slider(ui, p.name, &mut v, *min..=*max, *decimals, *scale) {
+                // The panel says which group of sliders this is, so the names need not.
+                let name = p.name.split_once('_').filter(|_| shown.is_some()).map_or(p.name, |s| s.1);
+                if slider(ui, name, &mut v, *min..=*max, *decimals, *scale) {
                     set(Value::Float(v));
                 }
             }
@@ -89,9 +95,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     ask = Some(if save { Ask::Save(id) } else { Ask::Open(id) });
                 }
             }
-            (ParamKind::Curve, Value::Curve(points)) => {
-                if let Some(points) = plots::curve(ui, points, behind) {
-                    set(Value::Curve(points));
+            // All the curves of a node share one plot.
+            (ParamKind::Curve, _) => {
+                if n.params[..i].iter().all(|v| !matches!(v, Value::Curve(_))) {
+                    edits.extend(curves(ui, n, id, behind));
                 }
             }
             (ParamKind::Hue, Value::Curve(points)) => {
@@ -125,6 +132,46 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     ask
 }
 
+/// One curve to edit, over the others. Which one it is belongs to the window, not to the graph.
+fn curves(ui: &mut Ui, n: &Node, id: NodeId, behind: Option<&Behind>) -> Option<Edit> {
+    let all: Vec<(usize, &[[f32; 2]])> = (n.params.iter().enumerate())
+        .filter_map(|(i, v)| if let Value::Curve(c) = v { Some((i, &c[..])) } else { None })
+        .collect();
+    let changed = |i: usize| n.params[i] != n.param(i).default();
+    let key = egui::Id::unique("curve");
+    let mut now = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0).min(all.len() - 1);
+    let mut edit = None;
+    if all.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 8.0;
+            for (k, (i, _)) in all.iter().enumerate() {
+                let mark = if changed(*i) { "*" } else { "" };
+                if toggle(ui, now == k, &format!("{}{mark}", n.param(*i).name.to_uppercase())).clicked() {
+                    now = k;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(key, now));
+    }
+    let color = |i: usize| match n.param(i).name {
+        "red" => CHANNELS[0],
+        "green" => CHANNELS[1],
+        "blue" => CHANNELS[2],
+        _ => TEXT,
+    };
+    let (active, points) = all[now];
+    let others: Vec<_> =
+        all.iter().filter(|(i, _)| *i != active && changed(*i)).map(|(i, c)| (*c, color(*i))).collect();
+    if let Some(points) = plots::curve(ui, points, color(active), &others, behind) {
+        edit = Some(Edit::Set { id, param: active, value: Value::Curve(points) });
+    }
+    if all.len() > 1 && ui.add_enabled(all.iter().any(|(i, _)| changed(*i)), egui::Button::new("RESET ALL")).clicked() {
+        edit = Some(Edit::Reset { id, params: all.iter().map(|a| a.0).collect() });
+    }
+    edit
+}
+
 fn mask(ui: &mut Ui, doc: &Doc, input: Option<NodeId>) {
     ui.horizontal(|ui| {
         ui.label("MASK");
@@ -149,10 +196,24 @@ fn slider(
         let dark = scale == Scale::Dark;
         let speed = (range.end() - range.start()) / 2000.0;
         let speed = if dark { speed.min(v.abs() * 0.01 + 1e-4) } else { speed };
-        let bar = Slider::new(v, range.clone()).show_value(false).logarithmic(dark).smallest_positive(1e-4);
-        let a = ui.add(bar);
+        let (min, max) = range.clone().into_inner();
+        let before = *v;
+        let a = if scale == Scale::Wide {
+            let mut t = scale.place(*v, min, max);
+            let a = ui.add(Slider::new(&mut t, 0.0..=1.0).show_value(false));
+            if a.changed() {
+                let round = 10f32.powi(decimals as i32);
+                *v = (scale.value(t, min, max) * round).round() / round;
+            }
+            a
+        } else {
+            // A value from an older project can lie outside, and stays until somebody moves it.
+            let bar = Slider::new(v, range.clone()).show_value(false).clamping(SliderClamping::Edits);
+            ui.add(bar.logarithmic(dark).smallest_positive(1e-4))
+        };
+        let speed = if scale == Scale::Wide { before * 0.01 + 0.01 } else { speed };
         let number = DragValue::new(v).range(range).speed(speed).fixed_decimals(decimals).update_while_editing(false);
-        let b = ui.add(number);
+        let b = ui.add(number.clamp_existing_to_range(false));
         a.changed() || b.changed()
     })
     .inner

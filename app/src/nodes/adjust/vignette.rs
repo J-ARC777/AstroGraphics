@@ -7,7 +7,7 @@ pub const NODE: Spec = Spec {
     about: "Darkens or brightens the edges, also to correct a lens.",
     words: "falloff edges finish",
     params: &[
-        float("amount", -2.0, 2.0, -0.5, 2),
+        float("amount", -1.5, 1.5, -0.5, 2).was(-2.0, 2.0),
         float("size", 0.0, 1.5, 0.5, 2),
         float("softness", 0.01, 1.5, 0.6, 2),
         float("x", 0.0, 1.0, 0.5, 3),
@@ -21,7 +21,7 @@ pub const NODE: Spec = Spec {
         },
         code: CODE,
     }),
-    panel: Some(Panel { shows_input: true, draw: panel }),
+    panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
     ..OP
 };
 

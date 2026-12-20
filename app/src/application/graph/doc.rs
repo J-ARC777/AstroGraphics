@@ -80,6 +80,12 @@ impl Node {
         &p[i % p.len()]
     }
 
+    /// The name of a parameter in commands. In a node with rows it has the number of the row.
+    pub fn param_name(&self, i: usize) -> String {
+        let row = if self.rows() > 0 { format!("{}", i / 2 + 1) } else { String::new() };
+        format!("{}{row}", self.param(i).name)
+    }
+
     /// Holds finished pixels, which can be unpacked into operations again.
     pub fn is_merged(&self) -> bool {
         self.group.is_some() && self.frozen.is_some() || self.result.is_some()
@@ -155,10 +161,6 @@ impl Node {
             Kind::Read | Kind::Write => self.file_name(),
             Kind::Input => format!("{} from outside", self.param(0).show(&self.params[0])),
             Kind::Exposure => format!("{:+.2} EV", self.float(0)),
-            Kind::Curves => {
-                let Value::Curve(p) = &self.params[1] else { return String::new() };
-                format!("{} points", p.len())
-            }
             Kind::Blur => format!("radius {:.1}", self.float(0)),
             Kind::Math => self.expr().to_owned(),
             Kind::Blend => {
@@ -243,6 +245,11 @@ pub enum Edit {
     Mix {
         id: NodeId,
         value: f32,
+    },
+    /// Puts parameters back to what they are in a new node. An empty list means all of them.
+    Reset {
+        id: NodeId,
+        params: Vec<usize>,
     },
     Connect {
         from: NodeId,
@@ -334,6 +341,10 @@ impl Edit {
                 };
                 format!("setall {}{}", name(id), values.iter().map(of).collect::<String>())
             }
+            Edit::Reset { id, params } => {
+                let of = |i: &usize| doc.nodes.get(id).map_or(String::new(), |n| format!(" {}", n.param_name(*i)));
+                format!("reset {}{}", name(id), params.iter().map(of).collect::<String>())
+            }
             Edit::Mix { id, value } => format!("set {}.mix {value:.2}", name(id)),
             Edit::Connect { from, to, input } => format!("connect {} {}:{}", name(from), name(to), input + 1),
             Edit::Disconnect { to, input } => format!("disconnect {}:{}", name(to), input + 1),
@@ -422,7 +433,7 @@ impl Doc {
         for i in 0..count - 1 {
             let at = pos2(24.0 + 360.0 * ((i + 1) % 20) as f32, 80.0 + 160.0 * ((i + 1) / 20) as f32);
             let (kind, param, value) = match i % 10 {
-                1 | 5 => (Kind::Curves, 1, Value::Curve(vec![[0.0, 0.0], [0.4, 0.41], [1.0, 1.0]])),
+                1 | 5 => (Kind::Curves, 0, Value::Curve(vec![[0.0, 0.0], [0.4, 0.41], [1.0, 1.0]])),
                 2 => (Kind::Mtf, 1, Value::Float(0.49)),
                 4 => (Kind::Blend, 1, Value::Float(0.3)),
                 7 => (Kind::Blur, 0, Value::Float(2.0)),
@@ -703,6 +714,19 @@ impl Doc {
             Edit::SetAll { id, values } => {
                 for (param, v) in values {
                     self.apply(&Edit::Set { id: *id, param: *param, value: Value::Float(*v) })?;
+                }
+            }
+            Edit::Reset { id, params } => {
+                let n = self.node_mut(*id)?;
+                let all: Vec<usize> = (0..n.params.len()).collect();
+                for i in if params.is_empty() { &all } else { params } {
+                    if *i >= n.params.len() {
+                        return Err(format!("{} has no such parameter", n.name));
+                    }
+                    n.params[*i] = n.param(*i).default();
+                }
+                if n.kind == Kind::Input {
+                    self.drop_misfits();
                 }
             }
             Edit::Mix { id, value } => {
@@ -1090,7 +1114,7 @@ mod tests {
             h.run(&mut d, Edit::Set { id: 1, param: 0, value: Value::Float(i as f32 * 0.1) }).unwrap();
         }
         h.end_gesture();
-        h.run(&mut d, Edit::Set { id: 1, param: 0, value: Value::Float(9.0) }).unwrap();
+        h.run(&mut d, Edit::Set { id: 1, param: 0, value: Value::Float(-3.0) }).unwrap();
         h.undo(&mut d);
         assert_eq!(d.nodes[&1].float(0), 4.9);
         h.undo(&mut d);

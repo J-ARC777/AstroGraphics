@@ -1,5 +1,7 @@
 //! What a node declares. The files in `src/nodes` use this, the parameter library and `nodes::prelude`,
 //! and nothing else of the app. The app in turn knows nodes only by their [`Spec`].
+use std::ops::Range;
+
 use egui::{TextureHandle, Ui};
 
 use crate::application::graph::doc::{Node, plain};
@@ -267,6 +269,8 @@ pub struct Panel {
     /// Draws the node's input, so the app has to look at that.
     pub shows_input: bool,
     pub draw: Draw,
+    /// Which parameters get a slider below it, when not all do.
+    pub sliders: Option<fn(&Ui, &Node) -> Range<usize>>,
 }
 
 /// What the node gets as its input.

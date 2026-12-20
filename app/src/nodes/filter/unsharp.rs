@@ -8,7 +8,7 @@ pub const NODE: Spec = Spec {
     words: "sharpen detail",
     params: &[
         float("radius", 0.3, 50.0, 2.0, 1),
-        float("amount", 0.0, 5.0, 0.8, 2),
+        float("amount", 0.0, 3.0, 0.8, 2).was(0.0, 5.0),
         float("threshold", 0.0, 0.1, 0.0, 4),
     ],
     work: Work::Passes(passes),
