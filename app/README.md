@@ -2,7 +2,7 @@
 
     cargo run --release -- image.tif
 
-A node-based image editor for TIFF and FITS. M3 state: a real graph that cooks on the GPU, with A/B and AOI
+A node-based image editor for TIFF and FITS. M4 state: a real graph that cooks on the GPU, with A/B and AOI
 previews, a command line, project files, stretches, star detection, masks, merging and StarNet.
 
 | Group | Nodes |
@@ -77,20 +77,33 @@ The ` key moves to it. The console shows every edit as a command, and each can b
 | `stretch.rs`, `stars.rs` | Stretch curves; star detection and star masks (on the CPU) |
 | `starnet.rs` | Runs the user's StarNet |
 | `viewer.rs` | Image view, A/B and AOI |
-| `engine.rs`, `*.wgsl` | Cooks on two threads (viewer and export), with a cache of a quarter of the memory |
+| `engine.rs`, `*.wgsl` | Cooks on two threads (viewer and export), with a cache |
 | `image_io.rs` | TIFF and FITS |
 | `graph.rs`, `canvas.rs` | Node canvas |
 | `props.rs` | Parameter controls drawn from the manifests |
 
-A slider move cooks a preview of at most 2048 px first, then the full image. A newer move stops the full
-cook but never a preview, so a fast drag keeps showing results. Exports always use the full image.
+A slider move cooks what is in sight first, as sharp as the screen can show it, and then the full image. Zoomed in
+to 1:1, that first picture has the real pixels. A newer move stops the full cook but never the first one, so a fast
+drag keeps showing results. Until the full image is in, the older one shows around the new part. Exports always use
+the full image.
+
+Exposure, Curves, the stretches, Layer Blend and StarNet's result run together: one pass over the image does up to
+32 nodes in a row. Their times are then shares of one pass, marked `~`. A run ends at a node that several others read,
+at the input of the node you edit, and at every other kind of node (blur, masks, Pixel Math). One shader does every
+run from a list of steps, so nothing compiles while you work, and runs give the same bits as single nodes.
+
+The cache keeps what takes longest to make for its size and was used last, and above all what the edited node reads.
+Its size follows the free memory: an eighth of the memory stays free for other programs, and the cache takes at most
+a third. A graphics card with its own memory gets a fixed quarter of the system's memory, up to 8 GB; that is untested.
+It does not use the disk.
 Nothing is clamped between nodes. Integer exports clamp and round; float exports do not.
 
 The view stretch is set when you view another node or open a file, and then stays, so that edits show.
 
 wgpu fails if work is submitted while it resizes the window's surface. `Gate` in `engine.rs` therefore holds the
 engine's GPU work back until the window has painted at its new size. When such a resize fails anyway, wgpu 30.0.2
-also loses the callbacks for finished work, so the engine asks for the submission's state and never waits for one.
+also loses the callbacks for finished work, so the engine takes an empty queue as an answer too. It never asks for a
+single submission: that panics when another thread polls at the same moment.
 
 ## Options
 
@@ -99,6 +112,7 @@ also loses the callbacks for finished work, so the engine asks for the submissio
 | `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. Repeat it to play more scripts in the same window, which stays behind the others. See `src/play.rs` |
 | `--make-sample out.tif` | Writes a synthetic 6000 x 4000 RGB 32-bit float TIFF (288 MB) |
 | `--bench --report out.txt` | Runs the scripted benchmark at 2560 x 1440 (about 40 s) and writes the results |
+| `--nodes 200` | A chain of that many nodes for `--bench`, instead of 50 nodes in branches |
 | `--vsync` | Turns vsync on (off by default) |
 | `--screenshot out.tif` | Saves one frame with the whole graph in view |
 | `--graph-zoom 0.55` | Graph zoom for `--screenshot`, instead of fitting every node |
@@ -111,18 +125,34 @@ Set `WGPU_BACKEND` to `vulkan` or `dx12` to choose a backend.
 Core i7-1270P, Iris Xe, 32 GB, Vulkan, 2560 x 1440, 6000 x 4000 x 3 float image, 50 real nodes, `--bench`.
 This is not the 16 GB reference machine.
 
-| Median / p95 | Vsync off (default) | Vsync on |
+| Median / p95 | M3 | M4 |
 | --- | --- | --- |
-| View stretch, single move | 9.1 / 11.3 ms | 8.4 / 12.1 ms |
-| View stretch, 125 Hz drag | 7.1 / 8.5 ms | 28.5 / 33.8 ms |
-| Exposure node, single move | 12.0 / 15.0 ms | 43.9 / 50.8 ms |
-| Exposure node, 125 Hz drag | 11.2 / 13.7 ms | 45.6 / 51.5 ms |
-| Frame interval, all in motion | 4.0 / 4.8 ms | 16.7 / 18.4 ms |
+| View stretch, single move | 9.2 / 12.7 ms | 9.5 / 13.1 ms |
+| View stretch, 125 Hz drag | 10.5 / 15.2 ms | 10.1 / 14.6 ms |
+| Exposure node, single move | 16.0 / 22.0 ms | 15.9 / 21.1 ms |
+| Exposure node, 125 Hz drag | 19.2 / 27.2 ms | 20.9 / 31.3 ms |
+| Frame interval, all in motion | 6.8 / 10.3 ms | 7.0 / 12.0 ms |
 
-Times run from the input to the finished GPU frame that shows its result. For the Exposure node that frame
-shows the preview. The compositor and display add more. M2 gave the same times when run right before M3. Both were
-slower than on the day before, so compare versions only in one sitting. Windows halves the speed of background
-apps; test runs turn that off for themselves and never take the focus.
+Vsync is off, as by default. Times run from the input to the finished GPU frame that shows its result. For the
+Exposure node that frame shows the preview. The compositor and display add more. Both versions ran one after the
+other. M3 took about 11 ms for the Exposure drag earlier that day, so compare versions only in one sitting. Windows
+halves the speed of background apps; test runs turn that off for themselves and never take the focus.
+
+Larger graphs are where M4 pays. These are chains with a blend and a blur in every ten nodes, with the whole image in
+view and no window (`NODES=50 cargo test --release graph_cost -- --ignored --nocapture`), one run each, M3 → M4:
+
+| Nodes, edited node | First move | Median move in a drag | Full image |
+| --- | --- | --- | --- |
+| 12, second | 485 → 18 ms | 25 → 15 ms | 914 → 520 ms |
+| 12, last exposure | 111 → 11 ms | 3 → 2 ms | 112 → 122 ms |
+| 50, second | 877 → 93 ms | 77 → 39 ms | 3952 → 829 ms |
+| 50, last exposure | 912 → 93 ms | 14 → 9 ms | 1877 → 352 ms |
+| 200, second | 2460 → 719 ms | 926 → 154 ms | 8494 → 2913 ms |
+| 200, last exposure | 2089 → 478 ms | 20 → 9 ms | 7249 → 326 ms |
+
+In the window, a move at the top of 200 nodes shows after about 330 ms (`--bench --nodes 200`). While full images cook
+there, single frames can take up to 0.1 s: the first use of a new 300 MB texture holds up all other GPU work. The
+engine therefore submits at most one such texture at a time.
 
 Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and about 220 ms for a blur of radius 6
 (`cargo test --release cook_cost -- --ignored --nocapture`). The first cooks after opening a file can take some
@@ -131,4 +161,4 @@ Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and abou
 ## Not real yet
 
 The disabled items arrive with their milestones. StarNet was tested only with a stand-in program so far.
-AOI still cooks the whole image, not only the region. Compressed FITS does not load.
+Compressed FITS does not load.

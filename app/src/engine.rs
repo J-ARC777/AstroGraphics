@@ -220,6 +220,8 @@ type Owner = (NodeId, u32);
 /// Results kept of the viewed node: the current one, one the viewer may still show, and one to undo to.
 /// Of other nodes only the current one stays. While a slider moves, the ones before are of no use.
 const KEEP: usize = 3;
+/// Most bytes of new textures in one submission, unless a single one is larger.
+const FRESH: u64 = 128 << 20;
 /// How much more a reduced result counts than a full one: a slider waits for it.
 const QUICK: f32 = 16.0;
 
@@ -241,6 +243,8 @@ struct Cache {
     map: HashMap<u64, Entry>,
     /// Textures to reuse. A new one costs a full clear.
     spare: Vec<Tex>,
+    /// Textures thrown out. Drop them after unlocking: that can take long, and the GUI thread reads the cache.
+    gone: Vec<Tex>,
     clock: u64,
     age: f64,
     budget: u64,
@@ -292,7 +296,7 @@ impl Cache {
         let largest = self.spare.iter().enumerate().max_by_key(|(_, t)| t.bytes()).map(|(i, t)| (i, t.bytes()));
         // Small ones serve the previews, and would not help much here.
         if let Some((i, _)) = largest.filter(|(_, size)| size * 8 >= need) {
-            self.spare.swap_remove(i);
+            self.gone.push(self.spare.swap_remove(i));
             return true;
         }
         // What somebody still holds, such as the viewer, gives no memory back.
@@ -301,7 +305,7 @@ impl Cache {
         let worst = (self.map.iter().filter(|(_, e)| free(e)))
             .min_by(|a, b| rank(a.0, a.1).partial_cmp(&rank(b.0, b.1)).expect("scores are numbers"));
         let Some((&key, e)) = worst else {
-            largest.map(|(i, _)| self.spare.swap_remove(i));
+            self.gone.extend(largest.map(|(i, _)| self.spare.swap_remove(i)));
             return largest.is_some();
         };
         self.age = self.age.max(e.score);
@@ -315,9 +319,11 @@ impl Cache {
         self.spare.extend(Arc::into_inner(e.img).and_then(|i| Arc::into_inner(i.tex)));
     }
 
-    fn set_budget(&mut self, budget: u64) {
+    /// Returns what no longer fits.
+    fn set_budget(&mut self, budget: u64) -> Vec<Tex> {
         self.budget = budget;
         while self.used() > self.budget && self.shrink(0) {}
+        std::mem::take(&mut self.gone)
     }
 }
 
@@ -676,6 +682,8 @@ struct Cooker<'a> {
     keys: Keys<'a>,
     encoder: Option<wgpu::CommandEncoder>,
     cost: f32,
+    /// Bytes of new textures since the last submission.
+    fresh: u64,
     batch: f32,
     running: VecDeque<Work>,
     /// Finished nodes whose GPU work is not submitted yet. Other threads must not see them before.
@@ -709,6 +717,7 @@ impl<'a> Cooker<'a> {
             keys: Keys::new(&stat),
             encoder: None,
             cost: 0.0,
+            fresh: 0,
             batch: BATCH,
             running: VecDeque::new(),
             ready: vec![],
@@ -727,12 +736,17 @@ impl<'a> Cooker<'a> {
         if (self.stop.cook)() { Err(Fail::Cancelled) } else { Ok(()) }
     }
 
-    /// Hands recorded work to the GPU, then waits until at most `pending` submissions are unfinished.
-    fn flush(&mut self, pending: usize) -> Cook<()> {
+    /// Hands recorded work to the GPU.
+    fn submit(&mut self) {
         if let Some(encoder) = self.encoder.take() {
             self.running.push_back(self.shared.gpu.submit(encoder));
-            self.cost = 0.0;
+            (self.cost, self.fresh) = (0.0, 0);
         }
+    }
+
+    /// Hands recorded work to the GPU, then waits until at most `pending` submissions are unfinished.
+    fn flush(&mut self, pending: usize) -> Cook<()> {
+        self.submit();
         {
             let mut cache = self.shared.cache.lock().unwrap();
             self.ready.drain(..).for_each(|(key, img, owner, cost)| cache.insert(key, img, owner, cost));
@@ -783,14 +797,24 @@ impl<'a> Cooker<'a> {
                 drop(c);
                 let _ = gpu.device.poll(wgpu::PollType::Poll); // frees the dropped textures
             }
-            if let Some(t) = self.shared.cache.lock().unwrap().make_room(shape, levels) {
+            let (room, gone) = {
+                let mut c = self.shared.cache.lock().unwrap();
+                (c.make_room(shape, levels), std::mem::take(&mut c.gone))
+            };
+            drop(gone);
+            if let Some(t) = room {
                 return Ok(t);
+            }
+            // The first use of 300 MB takes some 50 ms, and the window cannot paint during a submission.
+            if self.fresh + bytes(shape) > FRESH {
+                self.submit();
             }
             let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let texture = gpu.device.create_texture(&texture(shape, levels));
             let mut failed = std::pin::pin!(scope.pop());
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             if !matches!(failed.as_mut().poll(&mut cx), std::task::Poll::Ready(Some(_))) {
+                self.fresh += bytes(shape);
                 return Ok(Tex { texture, levels });
             }
         }
@@ -2156,7 +2180,10 @@ impl Engine {
 
     /// Changes the cache size. Throws results out when it gets smaller.
     pub fn set_budget(&self, bytes: u64) {
-        self.shared.cache.lock().unwrap().set_budget(bytes);
+        let gone = self.shared.cache.lock().unwrap().set_budget(bytes);
+        if !gone.is_empty() {
+            std::thread::spawn(move || drop(gone)); // too slow for the GUI thread
+        }
     }
 
     /// Cache use and budget in bytes.
