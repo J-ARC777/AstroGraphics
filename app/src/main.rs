@@ -34,6 +34,8 @@ use eframe::wgpu;
 pub struct Args {
     pub file: Option<PathBuf>,
     pub bench: bool,
+    /// Size of the chain of nodes for `bench`, instead of the graph with branches.
+    pub nodes: Option<usize>,
     pub vsync: bool,
     pub report: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
@@ -49,6 +51,7 @@ fn main() -> eframe::Result {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--bench" => args.bench = true,
+            "--nodes" => args.nodes = it.next().and_then(|s| s.parse().ok()).filter(|n| (2..=2000).contains(n)),
             "--vsync" => args.vsync = true,
             "--report" => args.report = it.next().map(Into::into),
             "--screenshot" => args.screenshot = it.next().map(Into::into),

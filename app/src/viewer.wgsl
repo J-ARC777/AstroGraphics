@@ -9,6 +9,8 @@ struct View {
     level: u32,      // mip level to read
     channels: u32,
     exact: u32,      // show single data pixels
+    dims: vec2i,     // size of the image at that level
+    start: vec2i,    // where the texture starts in it, when it holds only a part
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var image: texture_2d_array<f32>; // one layer per channel, R32Float
@@ -19,11 +21,11 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 }
 
 fn load(p: vec2i, ch: u32, dims: vec2i) -> f32 {
-    return textureLoad(image, clamp(p, vec2i(0), dims - 1), ch, view.level).r;
+    return textureLoad(image, clamp(p, vec2i(0), dims - 1) - view.start, ch, view.level).r;
 }
 
 fn sample_channel(img: vec2f, ch: u32) -> f32 {
-    let dims = vec2i(textureDimensions(image, view.level));
+    let dims = view.dims;
     if (view.exact != 0u) { return load(vec2i(floor(img)), ch, dims); } // exact pixels
     let p = img / view.size * vec2f(dims) - 0.5;
     let b = vec2i(floor(p));

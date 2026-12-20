@@ -711,6 +711,33 @@ impl Doc {
         d
     }
 
+    /// One long chain of working nodes, with a side branch and a blur in every ten. The last is viewed.
+    pub fn long(count: usize) -> Self {
+        let mut d = Self::default();
+        let mut ids = vec![d.add(Kind::Read, pos2(24.0, 80.0))];
+        for i in 0..count - 1 {
+            let at = pos2(24.0 + 360.0 * ((i + 1) % 20) as f32, 80.0 + 160.0 * ((i + 1) / 20) as f32);
+            let (kind, param, value) = match i % 10 {
+                1 | 5 => (Kind::Curves, 1, Value::Curve(vec![[0.0, 0.0], [0.4, 0.41], [1.0, 1.0]])),
+                2 => (Kind::Mtf, 1, Value::Float(0.49)),
+                4 => (Kind::Blend, 1, Value::Float(0.3)),
+                7 => (Kind::Blur, 0, Value::Float(2.0)),
+                _ => (Kind::Exposure, 0, Value::Float(if i % 2 == 0 { 0.02 } else { -0.02 })),
+            };
+            let id = d.add(kind, at);
+            let n = d.node_mut(id).unwrap();
+            n.params[param] = value;
+            n.mix = if i % 10 == 8 { 0.8 } else { 1.0 };
+            n.inputs[0] = ids.last().copied();
+            if kind == Kind::Blend {
+                n.inputs[1] = Some(ids[i - 2]);
+            }
+            ids.push(id);
+        }
+        d.viewed = ids.last().copied();
+        d
+    }
+
     pub fn add(&mut self, kind: Kind, pos: Pos2) -> NodeId {
         let taken = |s: &str| self.nodes.values().any(|n| n.name == s);
         let name = (1..).map(|i| format!("{} {i}", kind.name())).find(|s| !taken(s)).unwrap();

@@ -5,12 +5,14 @@ use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use eframe::{egui_wgpu, wgpu};
-use egui::{Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{
+    Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
 
 use crate::bench::Bench;
 use crate::cli::{self, Line};
 use crate::doc::{DEPTHS, Doc, Edit, History, Keys, Kind, NodeId, Ran, Value, sources};
-use crate::engine::{Engine, Gate, Img, Msg, Status, Summary, Tool};
+use crate::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::expr::{self, Program};
 use crate::graph::{Class, Graph, Node, State, Ty, Wire, kinds_menu};
 use crate::image_io::{self, is_image};
@@ -40,6 +42,8 @@ pub struct App {
     status: Status,
     /// What the viewer shows.
     shown: Option<Arc<Img>>,
+    /// Newer than `shown`, but done only where the viewer looks.
+    part: Option<viewer::Part>,
     /// What it is compared with.
     reference: Option<Arc<Img>>,
     stars: Option<Arc<Stars>>,
@@ -57,6 +61,8 @@ pub struct App {
     since: u64,
     /// The last request, until its full image, its failure or a cancel arrives.
     waiting: Option<u64>,
+    /// What was in sight at that request.
+    looked: Option<Look>,
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
@@ -178,8 +184,7 @@ impl App {
         let info = gpu.adapter.get_info();
         let kind = if info.device_type == wgpu::DeviceType::IntegratedGpu { "iGPU" } else { "GPU" };
         let memory = win::memory_gb();
-        // A quarter of the memory: the graphics chip shares it with everything else.
-        let budget = (memory.map_or(16.0, |m| m.1) / 4.0).clamp(1.0, 8.0) as f64 * (1u64 << 30) as f64;
+        let budget = fair_budget(memory, 0, info.device_type == wgpu::DeviceType::IntegratedGpu);
         use wgpu::rwh::{HasWindowHandle as _, RawWindowHandle};
         let window = match cc.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -198,15 +203,20 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let wake = Arc::new(move || ctx.request_repaint());
         let mut app = Self {
-            engine: Engine::new(gpu.device.clone(), gpu.queue.clone(), budget as u64, wake, gate.clone()),
+            engine: Engine::new(gpu.device.clone(), gpu.queue.clone(), budget, wake, gate.clone()),
             gate,
             size: [0; 2],
-            doc: if args.bench { Doc::fifty() } else { Doc::starter() },
+            doc: match args.nodes {
+                _ if !args.bench => Doc::starter(),
+                Some(n) => Doc::long(n),
+                None => Doc::fifty(),
+            },
             live: Live::default(),
             settings: Settings::load(),
             history: History::default(),
             status: Status::default(),
             shown: None,
+            part: None,
             reference: None,
             stars: None,
             layout: Layout::default(),
@@ -217,6 +227,7 @@ impl App {
             asked: None,
             since: 0,
             waiting: None,
+            looked: None,
             subject: Default::default(),
             restretch: true,
             errors: HashMap::new(),
@@ -370,7 +381,7 @@ impl App {
         (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
         self.history = History::default();
         self.refresh();
-        (self.shown, self.reference, self.summary) = (None, None, None);
+        (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
         self.errors.clear();
         self.written.clear();
@@ -809,21 +820,31 @@ impl App {
 
     fn receive(&mut self, m: Msg) {
         match &m {
-            Msg::Image { id, img, .. } if img.reduced == 0 => self.waiting = self.waiting.filter(|w| w != id),
+            Msg::Image { id, img, part: None, .. } if img.reduced == 0 => {
+                self.waiting = self.waiting.filter(|w| w != id)
+            }
             Msg::Failed { export: false, .. } | Msg::Cancelled("cook") => self.waiting = None,
             _ => {}
         }
         match m {
             // An answer to a request that no longer stands.
             Msg::Image { id, .. } | Msg::Summary { id, .. } if self.asked.is_none() || id < self.since => {}
-            Msg::Image { id, img, reference, stars, at, summary } => {
+            Msg::Image { id, img, reference, part, stars, at, summary } => {
                 self.stars = stars;
                 if let Some(v) = self.gpu.renderer.write().callback_resources.get_mut::<viewer::Gpu>() {
-                    v.set_image(&self.gpu.device, 0, &img.view);
+                    let first = if part.is_some() { 2 } else { 0 };
+                    v.set_image(&self.gpu.device, first, &img.view);
                     if let Some(r) = &reference {
-                        v.set_image(&self.gpu.device, 1, &r.view);
+                        v.set_image(&self.gpu.device, first + 1, &r.view);
                     }
                 }
+                if let Some([l, t, r, b]) = part {
+                    let rect = Rect::from_min_max(pos2(l, t), pos2(r, b));
+                    self.part = Some(viewer::Part { img, reference, rect });
+                    self.changed_at = at.or(self.changed_at);
+                    return;
+                }
+                self.part = None;
                 if self.shown.as_ref().is_none_or(|s| s.full != img.full) {
                     let [w, h] = img.full;
                     self.log(format!("image {w} × {h} × {} · {}", img.channels, img.depth), TEXT);
@@ -845,7 +866,7 @@ impl App {
                 let name = self.doc.nodes.get(&outer).map_or("merged node", |n| &n.name).to_owned();
                 self.log(format!("error {name}: {text}"), ERROR);
                 if !export {
-                    (self.shown, self.reference, self.summary) = (None, None, None);
+                    (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
                     self.hint = format!("{name}: {text}");
                 }
                 self.errors.insert(outer, (text, export));
@@ -872,7 +893,7 @@ impl App {
     /// Asks the engine for the viewed node when its pixels can have changed.
     fn request(&mut self) {
         let Some((id, reference)) = self.target() else {
-            (self.shown, self.summary, self.asked) = (None, None, None);
+            (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
             self.hint = "Click V on a node to view it".into();
             return;
         };
@@ -881,13 +902,24 @@ impl App {
         let flat = &self.live.flat;
         let key = |id| Keys::of(flat, id);
         let want = (id, key(id), reference.map(|r| (r, key(r))));
+        let look = self.look();
+        self.engine.look(look);
         if self.asked == Some(want) {
+            // Somebody moved on to pixels that the first cook left out, and the whole image did not come yet.
+            if let Some(p) = &self.part
+                && self.looked != Some(look)
+                && (!p.rect.contains_rect(self.view.seen) || look.level() < p.img.reduced)
+            {
+                self.looked = Some(look);
+                self.waiting = Some(self.engine.view(flat.clone(), id, reference, None, false));
+            }
             return;
         }
+        self.looked = Some(look);
         let files = sources(flat, id);
         self.errors.retain(|n, (_, job)| *job && self.doc.nodes.contains_key(n));
         if !files.is_empty() && files.iter().all(|f| f.as_os_str().is_empty()) {
-            (self.shown, self.summary, self.asked) = (None, None, None);
+            (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
             self.hint = WELCOME.into();
             return;
         }
@@ -909,6 +941,15 @@ impl App {
         }
     }
 
+    /// What the viewer shows now, so that the engine can do that first.
+    fn look(&self) -> Look {
+        let s = self.view.seen;
+        // Without a whole reference on screen, a part would have nothing around it.
+        let missing = self.layout.compare != Compare::Off && self.reference.is_none();
+        let s = if missing { viewer::WHOLE } else { s };
+        Look { part: [s.min.x, s.min.y, s.max.x, s.max.y], zoom: self.view.zoom }
+    }
+
     /// Fills the canvas from the graph and the engine's progress.
     fn fill_canvas(&mut self) {
         let index: HashMap<NodeId, usize> = self.doc.nodes.keys().enumerate().map(|(i, id)| (*id, i)).collect();
@@ -924,8 +965,9 @@ impl App {
             if n.is_merged() {
                 detail = format!("MERGED · {detail}");
             }
-            if let Some((ms, _)) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Stars)) {
-                detail += &format!(" · {ms:.0} ms");
+            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Stars)) {
+                let about = if c.shared { "~" } else { "" };
+                detail += &format!(" · {about}{:.0} ms", c.ms);
             }
             let mut state = State::Idle;
             if n.kind == Kind::Write && !n.path().as_os_str().is_empty() {
@@ -960,7 +1002,7 @@ impl App {
                 name: n.name.clone(),
                 detail,
                 depth: match n.kind {
-                    Kind::Read => cooked.map_or("", |c| c.1),
+                    Kind::Read => cooked.map_or("", |c| c.depth),
                     Kind::Write => DEPTHS[n.choice(1)],
                     _ if n.output() == Some(Ty::Image) => "32F",
                     _ => "",
@@ -1026,8 +1068,13 @@ impl App {
             let info = self.gpu.adapter.get_info();
             let px = ctx.content_rect().size() * ctx.pixels_per_point();
             let text = format!(
-                "{} · {:?} · {}x{} px · vsync {} · 50 nodes\n{report}",
-                info.name, info.backend, px.x, px.y, self.args.vsync
+                "{} · {:?} · {}x{} px · vsync {} · {} nodes\n{report}",
+                info.name,
+                info.backend,
+                px.x,
+                px.y,
+                self.args.vsync,
+                self.doc.nodes.len()
             );
             match &self.args.report {
                 Some(p) => std::fs::write(p, text).expect("could not write the report"),
@@ -1158,6 +1205,8 @@ impl eframe::App for App {
         self.fill_canvas();
         if self.memory_at.elapsed().as_secs() >= 2 {
             self.memory = win::memory_gb();
+            let shared = self.gpu.adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
+            self.engine.set_budget(fair_budget(self.memory, self.engine.memory().0, shared));
             self.memory_at = Instant::now();
         }
 
@@ -1213,7 +1262,8 @@ impl eframe::App for App {
                 let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
                 let (view, layout) = (&mut self.view, &mut self.layout);
                 let stars = self.stars.as_deref();
-                viewer::ui(ui, view, layout, image, names, stars, &self.stretch, self.changed_at, &self.latency);
+                let part = self.part.as_ref();
+                viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
             });
         });
         self.add_dialog(&ctx);
@@ -1622,7 +1672,7 @@ impl App {
             let out = self.doc.viewed.and_then(|i| self.doc.nodes.get(&i)).map_or("none", |n| &n.name);
             ui.label(quiet(format!("OUT: {out}")));
             ui.with_layout(rtl(), |ui| {
-                if let Some(img) = &self.shown {
+                if let Some(img) = self.part.as_ref().map(|p| &p.img).or(self.shown.as_ref()) {
                     let label = match (img.reduced > 0, self.view.zoom >= 1.0) {
                         (true, _) => quiet("PREVIEW").color(WARN),
                         (_, true) => small("EXACT"),

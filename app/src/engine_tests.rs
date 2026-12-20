@@ -435,6 +435,215 @@ fn the_same_graph_gives_the_same_bits() {
     });
 }
 
+/// Pixels as bits, because `==` takes -0 for 0 and no two NaN are equal.
+fn bits(p: &Planes) -> Vec<Vec<u32>> {
+    p.data.iter().map(|c| c.iter().map(|v| v.to_bits()).collect()).collect()
+}
+
+/// Every pixel op, masks, mono layers and more extra images than one pass can read.
+fn crowded(f: &File) -> Doc {
+    let mut d = with(&Doc::default(), &[Edit::Add { kind: Kind::Read, pos: Default::default() }]);
+    let mut add = |kind, inputs: &[(usize, NodeId)], params: &[(usize, Value)], mix| {
+        let id = d.add(kind, Default::default());
+        let n = d.node_mut(id).unwrap();
+        if kind == Kind::Blend && inputs.len() > 3 {
+            let rows = inputs.len() / 2;
+            n.params = (0..rows).flat_map(|r| [Value::Choice(r % MODES.len()), Value::Float(0.6)]).collect();
+            n.inputs = vec![None; 1 + rows * 2];
+        }
+        inputs.iter().for_each(|(i, from)| n.inputs[*i] = Some(*from));
+        params.iter().for_each(|(i, v)| n.params[*i] = v.clone());
+        n.mix = mix;
+        id
+    };
+    let v = Value::Float;
+    let mut masks = vec![];
+    for i in 0..5 {
+        masks.push(add(Kind::Luma, &[(0, 0)], &[(0, v(0.1 * i as f32)), (2, v(0.2))], 1.0));
+    }
+    let mut at = add(Kind::Exposure, &[(0, 0), (1, masks[0])], &[(0, v(0.37)), (1, v(-0.011)), (2, v(1.31))], 0.83);
+    at = add(
+        Kind::Curves,
+        &[(0, at)],
+        &[(0, Value::Choice(2)), (1, Value::Curve(vec![[0.0, 0.02], [0.3, 0.41], [1.0, 0.97]]))],
+        1.0,
+    );
+    at = add(Kind::Mtf, &[(0, at), (1, masks[1])], &[(0, v(0.013)), (1, v(0.31))], 1.0);
+    at = add(Kind::Ghs, &[(0, at)], &[(0, v(1.7)), (1, v(0.6)), (2, v(0.21))], 0.91);
+    at = add(Kind::Asinh, &[(0, at), (1, masks[2])], &[(0, v(1.2)), (1, v(0.004))], 1.0);
+    let layers = [(0, at), (1, 0), (2, masks[0]), (3, masks[3]), (4, masks[1]), (5, 0), (6, masks[2])];
+    at = add(Kind::Blend, &layers, &[], 1.0);
+    let more = [(0, at), (1, masks[4]), (2, masks[0]), (3, 0), (4, masks[3])];
+    at = add(Kind::Blend, &more, &[], 1.0);
+    for i in 0..40 {
+        let by = v(if i % 2 == 0 { 0.137 } else { -0.129 });
+        at = add(Kind::Exposure, &[(0, at), (1, masks[i % 5])], &[(0, by), (2, v(1.01))], 0.97);
+    }
+    d.viewed = Some(at);
+    with(&d, &[set(0, 0, Value::Path(f.0.clone()))])
+}
+
+#[test]
+fn a_run_gives_the_same_bits_as_its_ops_one_by_one() {
+    // Also numbers at the edge of what a float holds, where a register could keep more than a texture.
+    let (f, mut img) = image("runs", [211, 97], 3);
+    let odd = [0.0, -0.0, 1e-42, -1e-42, 1e-38, 3e38, -3e38, 1e-20, 1.0, f32::MIN_POSITIVE];
+    img.data.iter_mut().for_each(|c| c[..10].copy_from_slice(&odd));
+    image_io::write(&f.0, &img, "32F", &|_| Ok(())).unwrap();
+    for d in [crowded(&f), busy(&f)] {
+        let id = d.viewed.unwrap();
+        let id = if d.nodes.len() < 10 { 5 } else { id };
+        let cook = |longest, budget| {
+            let e = engine(budget);
+            let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+            k.longest = longest;
+            bits(&k.render(&d, id).unwrap())
+        };
+        let want = cook(1, 1 << 30);
+        for (longest, budget) in [(2, 1 << 30), (7, 0), (RUN, 1 << 30), (RUN, 0)] {
+            assert!(cook(longest, budget) == want, "runs of {longest}, budget {budget}");
+        }
+    }
+}
+
+/// Checks an area of a part against the whole image.
+fn same_part(got: &Planes, img: &Img, want: &[Vec<u32>], area: Area) {
+    let (w, [x0, y0], [left, top]) = (img.size[0], area.at, img.start());
+    for (plane, want) in bits(got).iter().zip(want) {
+        for y in y0..area.to[1] {
+            for x in x0..area.to[0] {
+                let g = plane[((y - top) * got.size[0] + x - left) as usize];
+                assert!(g == want[(y * w + x) as usize], "{area:?} at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parts_are_the_same_as_in_the_whole() {
+    let (f, _) = image("parts", [403, 301], 3);
+    let mut d = with(&busy(&f), &[Edit::Add { kind: Kind::Luma, pos: Default::default() }]);
+    let refine = d.add(Kind::MaskRefine, Default::default());
+    let luma = refine - 1;
+    d.node_mut(luma).unwrap().inputs[0] = Some(2);
+    d.node_mut(refine).unwrap().inputs[0] = Some(luma);
+    d = with(&d, &[set(refine, 0, Value::Float(5.0)), set(refine, 1, Value::Float(3.0))]);
+    d.node_mut(4).unwrap().inputs[2] = Some(refine);
+    let want = bits(&render(&engine(1 << 30), &d, 5).unwrap());
+    let e = engine(1 << 30);
+    let cooker = || Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    for (at, to) in [([130, 90], [200, 160]), ([210, 100], [290, 140]), ([0, 250], [60, 301]), ([390, 20], [403, 29])] {
+        let area = Area { at, to };
+        let mut k = cooker();
+        k.timed = false;
+        k.count(&d, &[5]);
+        let img = k.cook_part(&d, 5, area).unwrap();
+        let got = k.read_back(5, &img).unwrap();
+        assert!(img.has(area) && !img.has(Area::ALL));
+        assert!(img.tex.shape()[0] <= to[0] - at[0] + 80, "a part takes little memory");
+        same_part(&got, &img, &want, area);
+    }
+    assert!(bits(&cooker().render(&d, 5).unwrap()) == want);
+}
+
+#[test]
+fn what_is_in_sight_comes_first_and_sharp() {
+    let (f, _) = image("sight", [3000, 2000], 3);
+    let d = busy(&f);
+    let want = bits(&render(&engine(2 << 30), &d, 5).unwrap());
+    let e = engine(2 << 30);
+    e.view(Arc::new(with(&d, &[set(1, 0, Value::Float(0.5))])), 5, None, None, true);
+    let Msg::Image { part: None, .. } = next(&e, LONG) else { panic!("the first image is always whole") };
+    let read = |img: &Arc<Img>| {
+        let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+        k.read_back(5, img).unwrap()
+    };
+    e.look(Look { part: [0.5, 0.25, 0.75, 0.5], zoom: 1.0 });
+    for (stops, same) in [(0.9, false), (0.7, true)] {
+        let doc = with(&d, &[set(1, 0, Value::Float(stops))]);
+        e.view(Arc::new(doc.clone()), 5, Some(3), None, false);
+        let Msg::Image { img, part: Some(part), reference: Some(r), .. } = next(&e, LONG) else { panic!("no part") };
+        assert_eq!((img.reduced, r.reduced), (0, 0), "one to one shows real pixels");
+        assert!(part[0] <= 0.5 && part[1] <= 0.25 && part[2] >= 0.75 && part[3] >= 0.5, "{part:?}");
+        assert!(part[2] - part[0] < 0.27 && part[3] - part[1] < 0.27, "{part:?}");
+        let got = read(&img);
+        if same {
+            same_part(&got, &img, &want, Area { at: [1500, 500], to: [2250, 1000] });
+        }
+        let Msg::Image { img, part: None, .. } = next(&e, LONG) else { panic!("the whole image must follow") };
+        assert_eq!(bits(&read(&img)) == want, same);
+        let Msg::Summary { .. } = next(&e, LONG) else { panic!("statistics come last") };
+        // What the edited node reads stays at hand, at full size and for the preview.
+        assert!(e.shared.cache.lock().unwrap().pinned.contains(&Keys::new(&stat).key(&doc, 0)));
+    }
+}
+
+#[test]
+fn the_first_look_is_sharp_but_never_too_much() {
+    let first = |part, zoom, full| Look::first(Some(Look { part, zoom }), full);
+    let all = [0.0, 0.0, 1.0, 1.0];
+    assert_eq!(first(all, 0.225, [6000, 4000]), (2, Area::ALL));
+    assert_eq!(first(all, 1.0, [6000, 4000]), (2, Area::ALL), "all of it does not fit at full size");
+    assert_eq!(first(all, 1.0, [1500, 1000]), (0, Area::ALL));
+    assert_eq!(first([0.25, 0.25, 0.5, 0.5], 1.0, [6000, 4000]).0, 0);
+    assert_eq!(first([0.0, 0.0, 0.5, 0.5], 0.4, [6000, 4000]).0, 1);
+    assert_eq!(first([1.2, 0.0, 1.5, 1.0], 8.0, [6000, 4000]), (2, Area::ALL), "nothing in sight");
+    for zoom in [0.01, 0.3, 0.6, 1.0, 32.0] {
+        for wide in [0.01, 0.3, 0.8, 1.0] {
+            let (level, area) = first([0.0, 0.0, wide, 1.0], zoom, [20_000, 9000]);
+            let size = [20_000 >> level, 9000 >> level];
+            let a = area.inside(size);
+            assert!(a.to[0] * a.to[1] <= PREVIEW_SIZE * PREVIEW_SIZE && a.to[0] > 0, "{zoom} {wide}: {level} {a:?}");
+        }
+    }
+}
+
+#[test]
+fn the_budget_leaves_room_for_others() {
+    let gb = |used, total, held: f32, shared| fair_budget(Some((used, total)), (held * GB) as u64, shared) as f32 / GB;
+    assert!((gb(8.0, 16.0, 0.0, true) - 16.0 / 3.0).abs() < 0.01, "no more than a third");
+    assert!((gb(12.0, 16.0, 1.0, true) - 3.0).abs() < 0.01, "4 free and 1 held, less 2");
+    assert_eq!(gb(15.9, 16.0, 0.0, true), 1.0, "never nothing");
+    assert_eq!(gb(30.0, 64.0, 0.0, false), 8.0);
+    let e = engine(1 << 30);
+    let (f, _) = image("budget", [2000, 1000], 3);
+    render(&e, &busy(&f), 5).unwrap();
+    assert!(e.memory().0 > 100 << 20);
+    e.set_budget(50 << 20);
+    assert!(e.memory().0 <= 50 << 20, "a smaller budget takes effect at once");
+}
+
+#[test]
+fn the_cache_keeps_what_is_dear_to_make() {
+    let e = engine(0);
+    let gpu = &e.shared.gpu;
+    let img = || {
+        let t = gpu.device.create_texture(&texture([64, 64, 1], 7));
+        Arc::new(Img::new(Arc::new(Tex { texture: t, levels: 7 }), 0, [64, 64], 0, "32F", false))
+    };
+    let one = bytes([64, 64, 1]);
+    let mut c = Cache { budget: one * 4, ..Default::default() };
+    for (key, cost) in [(1, 300.0), (2, 1.0), (3, 2.0), (4, 1.0)] {
+        c.insert(key, img(), (key as u32, 0), cost);
+    }
+    c.pinned.insert(2);
+    let held = c.get(4).unwrap(); // the viewer shows it
+    assert!(c.make_room([64, 64, 1], 7).is_some());
+    assert!(!c.map.contains_key(&3), "the cheapest that is neither held nor read by the edited node goes");
+    assert_eq!(c.map.len(), 3);
+    drop(held);
+    // Something dear still leaves once enough other work has passed without it.
+    let mut rounds = 0;
+    while c.map.contains_key(&1) {
+        rounds += 1;
+        assert!(rounds < 2000, "unused results must age");
+        c.spare.clear();
+        c.make_room([64, 64, 1], 7);
+        c.insert(100 + rounds, img(), (100 + rounds as u32, 0), 1.0);
+    }
+    assert!(rounds > 100 && c.map.contains_key(&2), "{rounds}");
+}
+
 fn next(e: &Engine, limit: Duration) -> Msg {
     let start = Instant::now();
     loop {
@@ -778,7 +987,7 @@ fn cook_cost() {
     let d = busy(&f);
     for id in 0..5 {
         let times = Mutex::new(vec![]);
-        let report = |n, _, ms: Option<(f32, &str)>| times.lock().unwrap().extend(ms.filter(|_| n == id).map(|m| m.0));
+        let report = |n, _, ms: Option<Cooked>| times.lock().unwrap().extend(ms.filter(|_| n == id).map(|m| m.ms));
         for i in 0..6 {
             let d = if id == 1 { with(&d, &[set(1, 0, Value::Float(i as f32 * 0.01 + 0.01))]) } else { d.clone() };
             let d = if id == 3 { with(&d, &[set(3, 0, Value::Float(6.0 + 0.1 * (i + 1) as f32))]) } else { d };
@@ -794,5 +1003,59 @@ fn cook_cost() {
             v[0],
             crate::metrics::percentile(&v, 0.5)
         );
+    }
+}
+
+/// `cargo test --release -- --ignored --nocapture graph_cost`
+#[test]
+#[ignore = "measurement, not a check"]
+fn graph_cost() {
+    crate::win::full_speed();
+    let f = File(std::env::temp_dir().join(format!("node-editor-{}-graphs.tif", std::process::id())));
+    image_io::write_sample(&f.0, 6000, 4000).unwrap();
+    let ms = |t: Instant| t.elapsed().as_secs_f32() * 1e3;
+    let only = std::env::var("NODES").ok().map(|n| n.parse().unwrap());
+    for count in [12, 50, 200].into_iter().filter(|c| only.is_none_or(|o: usize| o == *c)) {
+        let e = engine(4 << 30);
+        let mut d = with(&Doc::long(count), &[set(0, 0, Value::Path(f.0.clone()))]);
+        let last = d.viewed.unwrap();
+        // Until the first picture, or until the full one.
+        let ask = |d: &Doc, fresh: bool, all: bool| -> f32 {
+            let t = Instant::now();
+            e.view(Arc::new(d.clone()), last, None, None, fresh);
+            let id = e.mail.latest.load(SeqCst);
+            loop {
+                match next(&e, LONG) {
+                    Msg::Image { id: i, img, part, .. } if i == id => {
+                        if !all || img.reduced == 0 && part.is_none() {
+                            return ms(t);
+                        }
+                    }
+                    Msg::Failed { text, .. } => panic!("{text}"),
+                    _ => {}
+                }
+            }
+        };
+        e.view(Arc::new(d.clone()), 0, None, None, true);
+        while !matches!(next(&e, LONG), Msg::Image { .. }) {}
+        println!("{count} nodes: first cook {:.0} ms", ask(&d, true, true));
+        let last_exposure = (count as u32 - 2) / 10 * 10 + 1;
+        for (place, at) in [("second", 1), ("middle", count as u32 / 20 * 10 + 7), ("last exposure", last_exposure)] {
+            for (view, look) in [("whole", None), ("1:1", Some(Look { part: [0.4, 0.4, 0.63, 0.62], zoom: 1.0 }))] {
+                *e.mail.look.lock().unwrap() = look;
+                // A drag: every move right after the picture of the one before, then a rest.
+                let mut moves: Vec<f32> = vec![];
+                for i in 0..10 {
+                    let v = (0.03 + 0.01 * i as f32) * if look.is_some() { -1.0 } else { 1.0 };
+                    d = with(&d, &[set(at, 0, Value::Float(v))]);
+                    moves.push(ask(&d, false, false));
+                }
+                d = with(&d, &[set(at, 0, Value::Float(if look.is_some() { -0.5 } else { 0.5 }))]);
+                let full = ask(&d, false, true);
+                let mid = crate::metrics::percentile(&moves[1..], 0.5);
+                println!("  {place:<14} {view:<6} first move {:6.1}  drag {mid:6.1}  full {full:7.1} ms", moves[0]);
+            }
+        }
+        println!("  cache {:.2} GB", e.memory().0 as f32 / 1e9);
     }
 }

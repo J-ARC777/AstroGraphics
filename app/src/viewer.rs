@@ -95,15 +95,27 @@ impl Stretch {
     }
 }
 
+pub const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
+
+/// A newer image that is done only in a part. It covers the older whole one there.
+pub struct Part {
+    pub img: Arc<Img>,
+    pub reference: Option<Arc<Img>>,
+    /// As fractions of the image.
+    pub rect: Rect,
+}
+
 pub struct View {
     pub zoom: f32,    // physical pixels per image pixel
     pub center: Vec2, // image center relative to the viewer center, physical pixels
     pub fit: bool,
+    /// The part of the image in sight, as fractions of it.
+    pub seen: Rect,
 }
 
 impl View {
     pub fn start() -> Self {
-        Self { zoom: 1.0, center: Vec2::ZERO, fit: true }
+        Self { zoom: 1.0, center: Vec2::ZERO, fit: true, seen: WHOLE }
     }
 
     pub fn set_zoom(&mut self, zoom: f32, about: Vec2) {
@@ -200,6 +212,7 @@ pub fn ui(
     view: &mut View,
     layout: &mut Layout,
     image: Result<(&Img, Option<&Img>), &str>,
+    part: Option<&Part>,
     names: [String; 2],
     stars: Option<&Stars>,
     stretch: &Stretch,
@@ -301,14 +314,21 @@ pub fn ui(
             view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - over.center()) * ppp);
         }
     }
-    let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
+    let whole = on_screen(view, WHOLE);
+    let sight = whole.intersect(pane);
+    view.seen = Rect::from_min_max(
+        ((sight.min - whole.min) / whole.size()).to_pos2(),
+        ((sight.max - whole.min) / whole.size()).to_pos2(),
+    );
+    let paint_one = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
         let clip = clip.intersect(rect);
         if !clip.is_positive() {
             return;
         }
         let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
         let plain = [[0.0; 4], [1.0; 4], [0.5; 4]];
-        let [lo, hi, mid] = if stretch.masks[slot] { plain } else { stretch.params() };
+        let [lo, hi, mid] = if stretch.masks[slot % 2] { plain } else { stretch.params() };
+        let level = if slot < 2 { level.saturating_sub(img.reduced).min(img.levels - 1) } else { 0 };
         let uniforms = Uniforms {
             origin: origin(view, pane).into(),
             size: size.into(),
@@ -316,14 +336,25 @@ pub fn ui(
             hi,
             mid,
             zoom: view.zoom,
-            level: level.saturating_sub(img.reduced).min(img.levels - 1),
+            // A part has no smaller versions.
+            level,
             channels: img.channels,
             exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
+            dims: img.size.map(|v| (v >> level).max(1) as i32),
+            start: img.start().map(|v| v as i32),
         };
         // Only the image itself answers an input.
         let input_at = input_at.filter(|_| slot == 0);
         let paint = Paint { slot, uniforms, input_at, latency: latency.clone() };
         p.with_clip_rect(clip).add(egui_wgpu::Callback::new_paint_callback(rect, paint));
+    };
+    let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
+        paint_one(slot, img, pane, clip);
+        let Some(part) = part else { return };
+        let Some(img) = (if slot == 0 { Some(&part.img) } else { part.reference.as_ref() }) else { return };
+        let at = |p: Pos2| (origin(view, pane) + p.to_vec2() * size * view.zoom).round();
+        let done = Rect::from_min_max((at(part.rect.min) / ppp).to_pos2(), (at(part.rect.max) / ppp).to_pos2());
+        paint_one(slot + 2, img, pane, clip.intersect(done));
     };
     let x = split(layout);
     let region = on_screen(view, layout.region);
@@ -396,15 +427,17 @@ struct Uniforms {
     level: u32,
     channels: u32,
     exact: u32,
+    dims: [i32; 2],
+    start: [i32; 2],
 }
 
 /// GPU objects kept by egui's renderer between frames.
 pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    /// For the image and its reference.
-    uniforms: [wgpu::Buffer; 2],
-    bind: [Option<wgpu::BindGroup>; 2],
+    /// For the image and its reference, then for the same two of a [`Part`].
+    uniforms: [wgpu::Buffer; 4],
+    bind: [Option<wgpu::BindGroup>; 4],
 }
 
 impl Gpu {
@@ -463,7 +496,7 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        let uniforms = [0, 1].map(|_| {
+        let uniforms = [(); 4].map(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("viewer"),
                 size: size_of::<Uniforms>() as u64,
@@ -471,10 +504,10 @@ impl Gpu {
                 mapped_at_creation: false,
             })
         });
-        Self { pipeline, layout, uniforms, bind: [None, None] }
+        Self { pipeline, layout, uniforms, bind: [const { None }; 4] }
     }
 
-    /// Slot 0 is the image, slot 1 its reference.
+    /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part.
     pub fn set_image(&mut self, device: &wgpu::Device, slot: usize, texture: &wgpu::TextureView) {
         self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viewer"),
