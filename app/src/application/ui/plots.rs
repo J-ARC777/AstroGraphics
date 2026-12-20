@@ -22,6 +22,7 @@ pub struct Area {
     clip: Rect,
     /// How much of 0 to 1 is in sight.
     pub wide: f32,
+    color: Color32,
 }
 
 impl Area {
@@ -31,14 +32,18 @@ impl Area {
         let clip = ui.clip_rect(); // the panel scrolls
         let p = ui.painter().with_clip_rect(r.intersect(clip));
         p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-        Self { r, resp, p, clip, wide }
+        Self { r, resp, p, clip, wide, color: TEXT }
     }
     /// For a curve over brightness: with the histogram of the input, and buttons that spread out the dark end.
-    pub fn tone(ui: &mut Ui, behind: Option<&Behind>) -> Self {
+    /// `channel` is 0 for all of them, or 1 to 3.
+    pub fn tone(ui: &mut Ui, behind: Option<&Behind>, channel: usize) -> Self {
+        Self::tone_of(ui, behind, channel, 0.6)
+    }
+    fn tone_of(ui: &mut Ui, behind: Option<&Behind>, channel: usize, tall: f32) -> Self {
         let wide = zoom(ui);
-        let a = Self::new(ui, 0.6, wide);
+        let a = Self { color: color_of(channel), ..Self::new(ui, tall, wide) };
         if let Some(b) = behind {
-            a.histogram(&b.bins);
+            a.histogram(&b.bins, channel);
         }
         a.grid();
         a
@@ -94,15 +99,29 @@ impl Area {
         }
     }
     /// Logarithmic height: linear astro data has nearly every pixel at the dark end.
-    fn histogram(&self, bins: &[Vec<u32>]) {
+    fn histogram(&self, bins: &[Vec<u32>], channel: usize) {
         // One column for each pixel of the screen.
         let px = 1.0 / self.p.pixels_per_point();
         let columns = (self.r.width() / px).round().max(1.0) as usize;
         let log = |v: u32| (v as f32 + 1.0).ln();
-        for (c, all) in bins.iter().enumerate() {
+        // The channel being edited comes last, over the others.
+        let mut order: Vec<usize> = (0..bins.len()).collect();
+        order.sort_by_key(|c| c + 1 == channel);
+        for c in order {
+            let all = &bins[c];
             let seen = ((all.len() as f32 * self.wide) as usize).clamp(1, all.len());
             let top = log(all[..seen].iter().copied().max().unwrap_or(0)).max(1.0);
-            let color = if bins.len() < 3 { BORDER } else { CHANNELS[c % 3].gamma_multiply(0.3) };
+            let color = if bins.len() < 3 {
+                BORDER
+            } else {
+                CHANNELS[c % 3].gamma_multiply(if channel == 0 {
+                    0.3
+                } else if c + 1 == channel {
+                    0.55
+                } else {
+                    0.12
+                })
+            };
             for x in 0..columns {
                 let [a, b] = [x, x + 1].map(|x| x * seen / columns);
                 let v = all[a..b.max(a + 1).min(all.len())].iter().copied().max().unwrap_or(0);
@@ -113,7 +132,11 @@ impl Area {
         }
     }
     pub fn curve(&self, f: &dyn Fn(f32) -> f32) {
-        self.draw(f, Stroke::new(1.5, TEXT));
+        self.draw(f, Stroke::new(1.5, self.color));
+    }
+    /// A curve of another channel, behind the one being edited.
+    pub fn faint(&self, f: &dyn Fn(f32) -> f32, channel: usize) {
+        self.draw(f, Stroke::new(1.0, color_of(channel).gamma_multiply(0.45)));
     }
     fn draw(&self, f: &dyn Fn(f32) -> f32, line: Stroke) {
         let points = (0..=200).map(|i| i as f32 / 200.0 * self.wide).map(|x| self.at([x, f(x).clamp(-9.0, 9.0)]));
@@ -154,6 +177,46 @@ fn knob(p: &Painter, q: Pos2, hot: bool) {
 /// Whether the last handle was double-clicked, which brings back its defaults. Forgets it.
 pub fn was_reset(ui: &Ui) -> bool {
     ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("handle reset"))).is_some()
+}
+
+/// Gives parameters their defaults. The panel returns what this does.
+pub fn reset(ui: &Ui, params: std::ops::Range<usize>) -> Vec<(usize, f32)> {
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("handle reset"), true));
+    params.map(|i| (i, 0.0)).collect()
+}
+
+/// The color of all channels (0), or of one (1 to 3).
+pub fn color_of(channel: usize) -> Color32 {
+    channel.checked_sub(1).map_or(TEXT, |c| CHANNELS[c])
+}
+
+/// The channel that the properties edit: 0 for all, or 1 to 3. All nodes with such a choice share it. It
+/// belongs to the window and changes no image.
+pub fn channel(ui: &Ui) -> usize {
+    ui.data(|d| d.get_temp(egui::Id::unique("channel in use"))).unwrap_or(0)
+}
+
+/// Buttons that choose the channel to edit. `changed` ones get a mark. A mono image has no channels.
+pub fn channels(ui: &mut Ui, changed: [bool; 4], behind: Option<&Behind>) -> usize {
+    let [picked, used] = ["channel picked", "channel in use"].map(egui::Id::unique);
+    let mut now = ui.data(|d| d.get_temp::<usize>(picked)).unwrap_or(0);
+    if behind.is_some_and(|b| b.bins.len() < 3) {
+        now = 0;
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 8.0;
+            for (c, name) in ["RGB", "RED", "GREEN", "BLUE"].into_iter().enumerate() {
+                let mark = if changed[c] { "*" } else { "" };
+                if toggle(ui, now == c, &format!("{name}{mark}")).clicked() {
+                    now = c;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(picked, now));
+    }
+    ui.data_mut(|d| d.insert_temp(used, now));
+    now
 }
 
 /// How close to a handle the mouse must be, in points.
@@ -221,24 +284,19 @@ pub fn snap(v: f32) -> f32 {
 pub fn curve(
     ui: &mut Ui,
     points: &[[f32; 2]],
-    color: Color32,
-    others: &[(&[[f32; 2]], Color32)],
+    channel: usize,
+    others: &[(&[[f32; 2]], usize)],
     behind: Option<&Behind>,
 ) -> Option<Vec<[f32; 2]>> {
-    let wide = zoom(ui);
-    let a = Area::new(ui, 0.8, wide);
-    if let Some(b) = behind {
-        a.histogram(&b.bins);
-    }
-    a.grid();
+    let a = Area::tone_of(ui, behind, channel, 0.8);
     let m = slopes(points);
     let f = |x: f32| curve_at(points, &m, x);
     a.p.line(vec![a.at([0.0, 0.0]), a.at([1.0, 1.0])], Stroke::new(1.0, BORDER));
-    for (points, color) in others {
+    for (points, channel) in others {
         let m = slopes(points);
-        a.draw(&|x| curve_at(points, &m, x), Stroke::new(1.0, color.gamma_multiply(0.45)));
+        a.faint(&|x| curve_at(points, &m, x), *channel);
     }
-    a.draw(&f, Stroke::new(1.5, color));
+    a.curve(&f);
     a.readout(&f);
     edit_points(ui, &a, points, false, &[[0.0, 0.0], [1.0, 1.0]])
 }

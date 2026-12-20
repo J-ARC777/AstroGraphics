@@ -1118,6 +1118,11 @@ fn color_nodes_match_their_formulas() {
             x.signum() * x.abs().sqrt() * 0.5
         })
     });
+    // All channels first, then each by itself.
+    check(Kind::Levels, &[("white", F(0.5)), ("red_out_white", F(0.5)), ("blue_gamma", F(0.5))], &|v| {
+        let [r, g, b] = v.map(|v| v * 2.0);
+        [r * 0.5, g, b.signum() * b * b]
+    });
     check(Kind::Invert, &[], &|v| v.map(|v| 1.0 - v));
     check(Kind::Saturation, &[("saturation", F(1.7))], &|v| v.map(|x| lum(v) + (x - lum(v)) * 1.7));
     check(Kind::BlackWhite, &[("red", F(1.0)), ("green", F(0.0)), ("blue", F(0.0))], &|v| [v[0]; 3]);

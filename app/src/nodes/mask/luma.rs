@@ -31,7 +31,7 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 ";
 
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let a = Area::tone(ui, behind);
+    let a = Area::tone(ui, behind, 0);
     let [low, high, soft] = [0, 1, 2].map(|i| n.float(i));
     let invert = n.choice(3) == 1;
     let step = |e: f32, x: f32| {

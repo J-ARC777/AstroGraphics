@@ -134,7 +134,7 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 ";
 
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let a = Area::tone(ui, behind);
+    let a = Area::tone(ui, behind, 0);
     let g = of(n);
     let f = |x: f32| g.at(x as f64) as f32;
     a.curve(&f);

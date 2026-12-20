@@ -54,6 +54,7 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
 - Double-click a slider, a name or a handle to get its default back. ÷10 next to a slider, or Shift while you drag,
   makes it ten times finer.
 - Curves has four curves: RGB for all channels, then one each for R, G and B. The buttons only choose which one you edit.
+- Levels has the same four sets: black, gamma, white and the range to put out.
 - HSL shifts hue, saturation and lightness for all colors, and for eight regions of hue. Drag a region's handles to
   change where it begins and ends.
 - Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.
@@ -142,7 +143,7 @@ its own controls if it has any. `src/application` is the app around them, and kn
 | `graph/doc.rs` | Graph, graph commands with undo, cache keys |
 | `graph/expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
 | `graph/merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
-| `graph/project.rs`, `settings.rs` | Project files (version 3; older ones are converted when opened), and what the app remembers on this computer |
+| `graph/project.rs`, `settings.rs` | Project files (version 4; older ones are converted when opened), and what the app remembers on this computer |
 | `app.rs`, `app/*.rs` | The window: files, panels, sizes, scripted runs |
 | `engine/*.rs` | Cooks on two threads (viewer and export): `cook.rs` makes a node's result, `cache.rs` keeps it, `gpu.rs` runs it |
 | `engine/kernels.rs`, `*.wgsl` | Puts the nodes' code into shaders, and the passes that several nodes use |

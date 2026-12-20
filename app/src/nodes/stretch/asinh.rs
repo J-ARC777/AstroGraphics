@@ -55,7 +55,7 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 ";
 
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let a = Area::tone(ui, behind);
+    let a = Area::tone(ui, behind, 0);
     let (stretch, black) = (n.float(0), n.float(1));
     let of = |stretch: f32, x: f32| asinh(stretch as f64, ((x - black) / (1.0 - black)) as f64) as f32;
     let f = |x: f32| of(stretch, x);

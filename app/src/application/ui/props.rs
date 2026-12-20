@@ -74,7 +74,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             (&ParamKind::Float { min, max, default, decimals, scale, .. }, Value::Float(v)) => {
                 let range = Slide { min, max, default, decimals, scale };
                 // The panel says which group of sliders this is, so the names need not.
-                let name = p.name.split_once('_').filter(|_| shown.is_some()).map_or(p.name, |s| s.1);
+                let name = p.name.split_once('_').filter(|s| shown.is_some() && s.0 != "out").map_or(p.name, |s| s.1);
                 match slider(ui, Id::unique(("slider", id, i)), &format!("{name:<10}"), *v, range) {
                     Some(Change::To(v)) => set(Value::Float(v)),
                     Some(Change::Reset) => edits.push(Edit::Reset { id, params: vec![i] }),
@@ -163,32 +163,14 @@ fn curves(ui: &mut Ui, n: &Node, id: NodeId, behind: Option<&Behind>) -> Option<
         .filter_map(|(i, v)| if let Value::Curve(c) = v { Some((i, &c[..])) } else { None })
         .collect();
     let changed = |i: usize| n.params[i] != n.param(i).default();
-    let key = egui::Id::unique("curve");
-    let mut now = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0).min(all.len() - 1);
     let mut edit = None;
-    if all.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 8.0;
-            for (k, (i, _)) in all.iter().enumerate() {
-                let mark = if changed(*i) { "*" } else { "" };
-                if toggle(ui, now == k, &format!("{}{mark}", n.param(*i).name.to_uppercase())).clicked() {
-                    now = k;
-                }
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(key, now));
-    }
-    let color = |i: usize| match n.param(i).name {
-        "red" => CHANNELS[0],
-        "green" => CHANNELS[1],
-        "blue" => CHANNELS[2],
-        _ => TEXT,
-    };
+    let now = if all.len() == 4 { plots::channels(ui, [0, 1, 2, 3].map(|c| changed(all[c].0)), behind) } else { 0 };
     let (active, points) = all[now];
-    let others: Vec<_> =
-        all.iter().filter(|(i, _)| *i != active && changed(*i)).map(|(i, c)| (*c, color(*i))).collect();
-    if let Some(points) = plots::curve(ui, points, color(active), &others, behind) {
+    let others: Vec<_> = (all.iter().enumerate())
+        .filter(|(_, (i, _))| *i != active && changed(*i))
+        .map(|(channel, (_, points))| (*points, channel))
+        .collect();
+    if let Some(points) = plots::curve(ui, points, now, &others, behind) {
         edit = Some(Edit::Set { id, param: active, value: Value::Curve(points) });
     }
     if all.len() > 1 && ui.add_enabled(all.iter().any(|(i, _)| changed(*i)), egui::Button::new("RESET ALL")).clicked() {
