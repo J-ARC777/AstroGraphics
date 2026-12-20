@@ -463,8 +463,8 @@ pub fn ui(
     // Which channels one looks at.
     let (color, says) = match (img.channels, layout.channel) {
         _ if stretch.masks[0] => (MASK, "MASK"),
-        (1, _) => (TEXT, "MONO"),
-        (_, n) => [(Color32::WHITE, "RGB"), (RED, "RED"), (GREEN, "GREEN"), (BLUE, "BLUE")][n.min(3)],
+        (1, _) => (MONO, "MONO"),
+        (_, n) => [(RGB, "RGB"), (RED, "RED"), (GREEN, "GREEN"), (BLUE, "BLUE")][n.min(3)],
     };
     let text = label(says, color);
     let chip = Rect::from_min_size(rect.min + vec2(8.0, 8.0), text.size() + vec2(28.0, 4.0));

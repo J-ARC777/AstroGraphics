@@ -39,7 +39,7 @@ impl Ty {
         match (self, channels) {
             (Ty::Image, Some(1)) => (Square, MONO),
             (Ty::Image, Some(_)) => (Square, RGB),
-            (Ty::Image, None) => (Square, WIRE),
+            (Ty::Image, None) => (Square, UNKNOWN),
             (Ty::Mask, _) => (Circle, theme::MASK),
             (Ty::Data, _) => (Diamond, ANALYSIS),
             (Ty::Points, _) => (Triangle, TEXT),
@@ -891,7 +891,7 @@ impl Graph {
                 (Some(Drag::Wire { from, .. }), _) | (_, Some((Hook::From(from), _))) => self.index(from),
                 _ => None,
             };
-            let color = from.map_or(MONO, |i| self.wire_color(i));
+            let color = from.map_or(WIRE, |i| self.wire_color(i));
             c.line(&ends, 2.0, color);
         }
         if let Some(g) = &self.ghost {
@@ -1109,7 +1109,7 @@ impl Graph {
         let n = &self.nodes[from];
         // White lines next to white text would be too loud.
         match n.output.unwrap_or(Ty::Image).socket(n.channels).1 {
-            MONO => WIRE_MONO,
+            theme::MASK => WIRE_MASK,
             c => c,
         }
     }
@@ -1162,7 +1162,7 @@ impl Graph {
     }
 }
 
-const WIRE_MONO: Color32 = hex(0xd8d8d8);
+const WIRE_MASK: Color32 = hex(0xd8d8d8);
 
 /// Why a node does nothing to a mono image.
 pub const NO_COLORS: &str = "This node works on colors. A mono image goes through it unchanged.";
@@ -1177,7 +1177,7 @@ fn fade(c: &Canvas, line: &[Pos2], whole: &[Pos2]) {
             let [from, to] = [k, k + 1].map(|k| q[0].lerp(q[1], k as f32 / parts as f32));
             let mid = from.lerp(to, 0.5);
             let t = mid.distance(a) / (mid.distance(a) + mid.distance(b)).max(1.0);
-            c.line(&[from, to], 2.0, WIRE_MONO.lerp_to_gamma(RGB, t));
+            c.line(&[from, to], 2.0, MONO.lerp_to_gamma(RGB, t));
         }
     }
 }
