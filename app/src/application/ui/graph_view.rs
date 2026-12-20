@@ -698,8 +698,7 @@ impl Graph {
             if let Some(n) = self.node_at(p).filter(|n| !more && !n.is_data() && p.y < n.pos.y + FLAG_H) {
                 match flag_at(p.x - n.pos.x) {
                     0 => self.flagged = Some(n.id),
-                    1 => edits.push(Edit::Bypass(n.id)),
-                    _ => edits.push(Edit::Freeze(n.id)),
+                    _ => edits.push(Edit::Bypass(n.id)),
                 }
             }
         }
@@ -984,11 +983,11 @@ impl Graph {
                 let top = Rect::from_min_max(r.min, pos2(r.right(), bar)).shrink(1.0);
                 c.fill(top, [5.0, 5.0, 0.0, 0.0], RAISED);
             }
-            let flags = [("V", viewed), ("B", n.bypass), ("F", n.freeze)];
+            let flags = [("V", viewed), ("B", n.bypass)];
             for (k, (label, on)) in flags.into_iter().enumerate().filter(|_| !n.is_data()) {
-                let cell = Rect::from_min_size(r.min + vec2(W / 3.0 * k as f32, 0.0), vec2(W / 3.0, FLAG_H));
+                let cell = Rect::from_min_size(r.min + vec2(W / 2.0 * k as f32, 0.0), vec2(W / 2.0, FLAG_H));
                 if on {
-                    let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 2 { 5.0 } else { 0.0 }, 0.0, 0.0];
+                    let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 1 { 5.0 } else { 0.0 }, 0.0, 0.0];
                     c.fill(cell.shrink(1.0), radii, TEXT);
                 }
                 if k > 0 {
@@ -1016,7 +1015,9 @@ impl Graph {
             };
             let out = (self.out == Some(n.id)).then_some(("OUT", BUFFER, true));
             let reference = (self.template == Some(n.id)).then_some(("REF", FOCUS, true));
-            let marks: Vec<_> = [mark, out, reference].into_iter().flatten().collect();
+            // F, or the node's menu, freezes a node. A baked one says so in its own way.
+            let frozen = (n.freeze && !n.group).then_some(("FREEZE", TEXT, false));
+            let marks: Vec<_> = [mark, out, reference, frozen].into_iter().flatten().collect();
             // 13 px Roboto Mono is 7.8 units wide per character.
             let wide = |s: &str| (s.chars().count() as f32 * 7.8).round();
             let room = marks.iter().map(|m| wide(m.0) + 14.0).sum::<f32>() + wide(n.depth) + 8.0;
@@ -1212,9 +1213,9 @@ pub fn kinds_menu(ui: &mut Ui) -> Option<Kind> {
     pick
 }
 
-/// Which flag button a click landed on: view, bypass or freeze.
+/// Which flag button a click landed on: view or bypass.
 fn flag_at(x: f32) -> usize {
-    ((x / W * 3.0) as usize).min(2)
+    ((x / W * 2.0) as usize).min(1)
 }
 
 /// Precision of a depth label. An empty one accepts anything.

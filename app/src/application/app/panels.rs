@@ -263,12 +263,6 @@ impl App {
                 let flags = [
                     (self.level.viewed == Some(id), "VIEW", Edit::View(id), !node.is_data()),
                     (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
-                    (
-                        node.frozen.is_some(),
-                        "FREEZE",
-                        Edit::Freeze(id),
-                        node.output().is_some() && node.kind != Kind::Output,
-                    ),
                 ];
                 for (on, label, edit, possible) in flags {
                     if ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner.clicked() {

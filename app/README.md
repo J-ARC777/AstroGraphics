@@ -41,7 +41,8 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 - Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
   After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the
   selected node. The viewer moves to a new node as soon as it has an image.
-- V, B and F view, bypass and freeze the selected node; so do the flags on it. A light flag is on and a dark one is off.
+- V, B and F view, bypass and freeze the selected node. The V and B flags on a node do the same, and a frozen node has
+  a FREEZE tag; F again, or Freeze node in its menu, unfreezes it. A light flag is on and a dark one is off.
   The viewed node is light. V on it goes back to the node that was viewed before.
 - With PREVIEW SELECTED over the image, a node is viewed as soon as you select it. Otherwise only V changes the view.
 - With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V,
