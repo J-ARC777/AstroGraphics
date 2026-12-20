@@ -149,6 +149,7 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     let mut node = Node::new(kind, name.into(), pos2(number(x)?, number(y)?));
                     node.inputs.clear();
                     node.params.clear();
+                    node.group = None;
                     last = Some((id(n)?, node));
                     return Ok(());
                 }
@@ -263,7 +264,7 @@ mod tests {
         ] {
             h.run(&mut d, e).unwrap();
         }
-        for k in KINDS.into_iter().filter(|k| *k != Kind::Input) {
+        for k in KINDS.into_iter().filter(|k| !matches!(k, Kind::Input | Kind::Output)) {
             h.run(&mut d, Edit::Add { kind: k, pos: pos2(0.0, 900.0) }).unwrap();
         }
         assert!(KINDS.iter().all(|k| !d.find_all(&|n| n.kind == *k).is_empty()));

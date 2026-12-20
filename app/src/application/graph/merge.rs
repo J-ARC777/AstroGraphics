@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use egui::vec2;
+use egui::{pos2, vec2};
 
 use crate::application::graph::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, resolve};
 use crate::application::spec::Ty;
@@ -27,6 +27,21 @@ pub struct Group {
 }
 
 impl Group {
+    /// What a new subgraph holds: a way in and a way out.
+    pub fn empty() -> Self {
+        let mut d = Doc::default();
+        let from = d.add(Kind::Input, pos2(24.0, 80.0));
+        let out = d.add(Kind::Output, pos2(744.0, 80.0));
+        d.node_mut(out).expect("just added").inputs[0] = Some(from);
+        Self { doc: Arc::new(d), out, fixed: false }
+    }
+
+    /// The node that the output comes from. An Output node only says which one that is.
+    pub fn end(&self) -> NodeId {
+        let out = self.doc.nodes.get(&self.out).filter(|n| n.kind == Kind::Output);
+        out.and_then(|n| n.inputs[0]).unwrap_or(self.out)
+    }
+
     pub fn inputs(&self) -> Vec<Ty> {
         self.doc.doors().iter().filter_map(|i| self.doc.nodes[i].output()).collect()
     }
@@ -37,7 +52,7 @@ impl Group {
 
     /// Number of operations, those in inner subgraphs included.
     pub fn ops(&self) -> usize {
-        let real = self.doc.nodes.values().filter(|n| n.kind != Kind::Input);
+        let real = self.doc.nodes.values().filter(|n| !matches!(n.kind, Kind::Input | Kind::Output));
         real.map(|n| n.group.as_ref().map_or(1, |g| g.ops())).sum()
     }
 
@@ -52,6 +67,17 @@ impl Group {
     /// Finds the output again after its inside changed from `old`. `pick` is a node the user chose for it;
     /// choosing the same one again leaves the choice to the app.
     fn settle(mut self, old: &Group, pick: Option<NodeId>) -> Result<Self, String> {
+        // The user decides with an Output node.
+        if let Some(out) = self.doc.nodes.iter().find(|(_, n)| n.kind == Kind::Output).map(|(i, _)| *i) {
+            let ty = pick.filter(|p| *p != out).and_then(|p| Some((p, self.doc.nodes.get(&p)?.output()?)));
+            if let Some((p, ty)) = ty {
+                let n = Arc::make_mut(&mut self.doc).node_mut(out)?;
+                n.inputs[0] = Some(p);
+                n.follow(ty);
+            }
+            (self.out, self.fixed) = (out, false);
+            return Ok(self);
+        }
         if let Some(p) = pick {
             let again = self.fixed && self.out == p;
             (self.out, self.fixed) = (p, !again);
@@ -107,8 +133,9 @@ impl Doc {
             seen.retain(|i| self.nodes[i].output() == ty);
             seen
         };
-        let ends = below(from).into_iter().filter(|i| below(*i).is_empty());
-        ends.max_by(|a, b| self.nodes[a].pos.x.total_cmp(&self.nodes[b].pos.x)).unwrap_or(from)
+        let ends: Vec<_> = below(from).into_iter().filter(|i| below(*i).is_empty()).collect();
+        // With several ends nobody can know which one is meant.
+        if let [end] = ends[..] { end } else { from }
     }
 
     /// The graph inside the subgraphs on a path. `None` when there is no such place.
@@ -240,7 +267,8 @@ impl Doc {
         Ok(Frozen { id: places.at[&join(path, id)], doc: Arc::new(flat) })
     }
 
-    /// Puts nodes into one subgraph. Returns its number.
+    /// Puts nodes into one subgraph. Returns its number. Where the nodes have several outputs, the last
+    /// node in the list is the one that comes out.
     pub fn group(&mut self, ids: &[NodeId]) -> Result<NodeId, String> {
         let inside: BTreeSet<NodeId> = ids.iter().copied().collect();
         if inside.is_empty() {
@@ -269,9 +297,10 @@ impl Doc {
         let ends: Vec<NodeId> = (inside.iter().copied())
             .filter(|id| fed(*id).any(|(to, _)| !inside.contains(to)) || fed(*id).next().is_none())
             .collect();
-        let [out] = ends[..] else {
-            let names: Vec<_> = ends.iter().map(|i| self.nodes[i].name.as_str()).collect();
-            return Err(format!("the selection has more than one output: {}", names.join(", ")));
+        let chosen = ids.last().copied().filter(|i| self.nodes[i].output().is_some());
+        let out = match ends[..] {
+            [out] => out,
+            _ => chosen.or(ends.first().copied()).ok_or("the selection has no output")?,
         };
         // One input per outside node. The main chain comes first, then left to right.
         let mut order: Vec<NodeId> = inside.iter().copied().collect();
@@ -297,13 +326,20 @@ impl Doc {
         let (from, feeds): (Vec<_>, Vec<_>) = feeds.into_iter().unzip();
         let mut inner = Doc::build(inner, None)?;
         inner.add_doors(&feeds)?;
-        let group = Group { doc: Arc::new(inner), out, fixed: false };
+        let end = inner.add(Kind::Output, pos + vec2(360.0, 0.0));
+        let ty = inner.nodes[&out].output().ok_or("the selection has no output")?;
+        let n = inner.node_mut(end)?;
+        n.inputs[0] = Some(out);
+        n.follow(ty);
+        let group = Group { doc: Arc::new(inner), out: end, fixed: false };
         let new = self.add(Kind::Group, pos);
         let n = self.node_mut(new)?;
         n.group = Some(Arc::new(group));
         n.inputs = from.into_iter().map(Some).collect();
         self.nodes.retain(|i, _| !inside.contains(i));
         self.rewire(out, Some(new));
+        ends.iter().filter(|e| **e != out).for_each(|e| self.rewire(*e, None));
+        self.drop_misfits();
         if self.viewed.is_some_and(|v| inside.contains(&v)) {
             self.viewed = Some(new);
         }
@@ -339,24 +375,24 @@ impl Doc {
         let shell = self.nodes.get(&id).ok_or("that node no longer exists")?.clone();
         let Some(g) = &shell.group else {
             if shell.result.is_none() {
-                return Err(format!("{} is not merged", shell.name));
+                return Err(format!("{} is not baked", shell.name));
             }
             self.node_mut(id)?.result = None;
             return Ok(());
         };
         let doors = g.doc.doors();
-        let contents = || g.doc.nodes.iter().filter(|(i, _)| !doors.contains(i));
+        let contents = || g.doc.nodes.iter().filter(|(i, n)| !doors.contains(i) && n.kind != Kind::Output);
         // Names used before come back, unless a node outside has taken one.
         let mut taken: HashSet<String> =
             self.nodes.iter().filter(|(i, _)| **i != id).map(|(_, n)| n.name.clone()).collect();
         let clash: HashSet<NodeId> =
             contents().filter(|(_, n)| !taken.insert(n.name.clone())).map(|(i, _)| *i).collect();
-        let shift = shell.pos - g.doc.nodes[&g.out].pos;
+        let shift = shell.pos - g.doc.nodes[&g.end()].pos;
         let new: HashMap<NodeId, NodeId> = contents().map(|(i, n)| (*i, self.add(n.kind, n.pos + shift))).collect();
         // What an Input node passed on now comes straight from outside.
         let source = |i: NodeId| match doors.iter().position(|d| *d == i) {
             Some(k) => shell.inputs[k],
-            None => Some(new[&i]),
+            None => new.get(&i).copied(), // an Output node with nothing on it
         };
         for (i, n) in contents() {
             let mut n = Node::clone(n);
@@ -370,9 +406,9 @@ impl Doc {
             self.nodes.insert(new[i], Arc::new(n));
         }
         self.nodes.remove(&id);
-        self.rewire(id, source(g.out));
+        self.rewire(id, source(g.end()));
         if self.viewed == Some(id) {
-            self.viewed = source(g.out);
+            self.viewed = source(g.end());
         }
         self.drop_misfits();
         Ok(())
@@ -441,8 +477,7 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::graph::doc::{Edit, History, Ran, Value};
-    use egui::pos2;
+    use crate::application::graph::doc::{Edit, History, Hook, Ran, Value};
 
     fn run(d: &mut Doc, e: Edit) {
         let mut h = History::default();
@@ -552,10 +587,42 @@ mod tests {
         assert!(merge(&[]).contains("select"));
         assert!(merge(&[4, 5]).contains("WRITE 1"));
         assert!(merge(&[2, 4]).contains("GAUSS BLUR 1 lies between"));
-        assert!(merge(&[2, 3]).contains("more than one output"));
-        assert!(refuse(&d, Edit::Unpack(1)).contains("not merged"));
-        assert!(refuse(&d, Edit::Thaw(1)).contains("not merged"));
-        assert!(refuse(&d, Edit::Add { kind: Kind::Group, pos: pos2(0.0, 0.0) }).contains("select"));
+        assert!(refuse(&d, Edit::Unpack(1)).contains("not baked"));
+        assert!(refuse(&d, Edit::Thaw(1)).contains("not baked"));
+    }
+
+    #[test]
+    fn several_outputs_give_the_last_one_named() {
+        let before = Doc::starter();
+        for (ids, out) in [(vec![2, 3], 3), (vec![3, 2], 2)] {
+            let mut d = before.clone();
+            run(&mut d, Edit::Merge { ids, bake: false });
+            let id = d.last_added().unwrap();
+            assert_eq!(d.nodes[&id].group.as_ref().unwrap().end(), out);
+            assert_eq!(key(&d, id), key(&before, out));
+            // Only what took the chosen one is still wired.
+            let fed = d.nodes[&4].inputs.iter().flatten().count();
+            assert_eq!((fed, d.nodes[&4].inputs.contains(&Some(id))), (1, true));
+        }
+    }
+
+    #[test]
+    fn a_new_subgraph_passes_its_input_on_until_something_is_in_it() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        at(&mut d, &mut h, &[], Edit::Insert { kind: Kind::Group, after: 1 });
+        let id = d.last_added().unwrap();
+        assert_eq!(key(&d, 5), key(&Doc::starter(), 5));
+        at(&mut d, &mut h, &[id], Edit::Insert { kind: Kind::Invert, after: 0 });
+        let g = d.group_at(&[id]).unwrap();
+        assert_eq!((g.end(), g.output()), (2, Some(Ty::Image)));
+        assert_ne!(key(&d, 5), key(&Doc::starter(), 5));
+        // A mask on the Output node makes the subgraph a mask.
+        at(&mut d, &mut h, &[id], Edit::Place { kind: Kind::Luma, pos: pos2(0.0, 0.0), hook: Hook::From(2) });
+        at(&mut d, &mut h, &[id], Edit::Output(3));
+        assert_eq!(d.nodes[&id].output(), Some(Ty::Mask));
+        assert!(h.run_at(&mut d, &[id], Edit::Add { kind: Kind::Output, pos: pos2(0.0, 0.0) }).is_err());
+        at(&mut d, &mut h, &[], Edit::Unpack(id));
+        assert!(d.nodes.values().all(|n| !matches!(n.kind, Kind::Input | Kind::Output)));
     }
 
     #[test]

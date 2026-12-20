@@ -158,7 +158,7 @@ impl App {
     pub(super) fn run_starnet_at(&mut self, ctx: &egui::Context, path: &[NodeId]) {
         let Some((id, above)) = path.split_last() else { return };
         let Some(n) = self.doc.level(above).and_then(|d| d.nodes.get(id)).filter(|n| n.kind == Kind::StarNet) else {
-            return self.log("error only StarNet nodes run; use rerun for merged ones".into(), ERROR);
+            return self.log("error only StarNet nodes run; use rerun for baked ones".into(), ERROR);
         };
         let name = n.name.clone();
         let Some(program) = self.settings.starnet.clone() else {

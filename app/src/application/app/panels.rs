@@ -267,7 +267,7 @@ impl App {
                         if self.live.stale.contains(&path) {
                             badge(ui, "STALE", WARN);
                         } else if n.is_merged() {
-                            badge(ui, "MERGED", BUFFER);
+                            badge(ui, "BAKED", BUFFER);
                         }
                     });
                 }
@@ -304,7 +304,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new(&node.name).font(semibold(17.0)));
                 let class = match node.kind.class() {
-                    _ if node.is_merged() => "MERGED",
+                    _ if node.is_merged() => "BAKED",
                     _ if node.group.is_some() => "SUBGRAPH",
                     Class::Buffer => "BUFFER / I/O",
                     Class::Live => "PIXEL OP",
@@ -336,10 +336,13 @@ impl App {
                     }
                 }
             });
-            if let Some(g) = self.doc.group_at(&self.path).filter(|_| node.output().is_some()) {
+            if let Some(g) =
+                self.doc.group_at(&self.path).filter(|_| node.output().is_some() && node.kind != Kind::Output)
+            {
                 let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
-                let text = if g.out == id && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
-                if toggle(ui, g.out == id, text).on_hover_text(tip).clicked() {
+                let out = g.end() == id;
+                let text = if out && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
+                if toggle(ui, out, text).on_hover_text(tip).clicked() {
                     edits.push(Edit::Output(id));
                 }
             }

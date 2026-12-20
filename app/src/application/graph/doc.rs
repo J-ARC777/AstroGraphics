@@ -73,6 +73,9 @@ impl Node {
             group: None,
             result: None,
         };
+        if kind == Kind::Group {
+            n.group = Some(Arc::new(Group::empty()));
+        }
         n.inputs = vec![None; n.sockets().len()];
         n
     }
@@ -98,7 +101,16 @@ impl Node {
     /// Bypass passes the first input on, so that must be what the node puts out.
     pub fn can_bypass(&self) -> bool {
         let first = self.sockets().first().copied();
-        !matches!(self.kind, Kind::Read | Kind::Write) && first.is_some() && first == self.output()
+        !matches!(self.kind, Kind::Read | Kind::Write | Kind::Output) && first.is_some() && first == self.output()
+    }
+
+    /// Makes an Output node take what it is wired to.
+    pub fn follow(&mut self, ty: Ty) {
+        self.params[0] = Value::Choice(match ty {
+            Ty::Mask => 1,
+            Ty::Points => 2,
+            _ => 0,
+        });
     }
 
     /// Number of rows, for a node whose parameters repeat.
@@ -111,6 +123,9 @@ impl Node {
         if let Some(g) = &self.group {
             return g.inputs();
         }
+        if self.kind == Kind::Output {
+            return self.output().into_iter().collect();
+        }
         let mut all = spec.inputs.to_vec();
         (0..self.rows()).for_each(|_| all.extend([Ty::Image, Ty::Mask]));
         all
@@ -118,7 +133,7 @@ impl Node {
 
     pub fn output(&self) -> Option<Ty> {
         match self.kind.spec().work {
-            Work::Input => Some([Ty::Image, Ty::Mask, Ty::Points][self.choice(0)]),
+            Work::Input | Work::Output => Some([Ty::Image, Ty::Mask, Ty::Points][self.choice(0)]),
             Work::Group => self.group.as_ref().and_then(|g| g.output()),
             _ => self.kind.spec().output,
         }
@@ -613,11 +628,6 @@ impl Doc {
 
     fn apply(&mut self, edit: &Edit) -> Result<(), String> {
         match edit {
-            Edit::Add { kind: Kind::Group, .. }
-            | Edit::Insert { kind: Kind::Group, .. }
-            | Edit::Place { kind: Kind::Group, .. } => {
-                return Err("select nodes and merge them to make a subgraph".into());
-            }
             Edit::Add { kind, pos } => {
                 self.add(*kind, *pos);
             }
@@ -700,7 +710,7 @@ impl Doc {
             Edit::Thaw(id) | Edit::Rerun(id) => {
                 let n = self.node_mut(*id)?;
                 if n.group.is_none() || !n.is_merged() {
-                    return Err(format!("{} is not merged", n.name));
+                    return Err(format!("{} is not baked", n.name));
                 }
                 n.frozen = None;
                 if matches!(edit, Edit::Rerun(_)) {
@@ -762,6 +772,7 @@ impl Doc {
                 let pos = empty.map_or(free, |e| e.1);
                 let id = self.add(Kind::Group, pos);
                 let n = self.node_mut(id)?;
+                n.inputs.clear();
                 (n.name, n.group) = (name, Some(Arc::new(Group { doc: Arc::new(inner), out, fixed: false })));
                 let write = self.nodes.iter().find(|(_, n)| n.kind == Kind::Write && n.inputs[0].is_none());
                 if let Some((read, _)) = empty {
@@ -805,14 +816,26 @@ impl Doc {
             Edit::Connect { from, to, input } => {
                 let (a, b) = (self.nodes.get(from), self.nodes.get(to));
                 let (a, b) = a.zip(b).ok_or("that node no longer exists")?;
-                let socket = *b.sockets().get(*input).ok_or("that input does not exist")?;
+                if a.kind == Kind::Output {
+                    return Err("OUTPUT is the end of a subgraph".into());
+                }
+                let mut socket = *b.sockets().get(*input).ok_or("that input does not exist")?;
+                if b.kind == Kind::Output
+                    && let Some(ty) = a.output()
+                {
+                    socket = ty;
+                }
                 if !a.output().is_some_and(|o| accepts(o, socket)) {
                     return Err(format!("{} cannot feed this input of {}", a.name, b.name));
                 }
                 if self.is_upstream(*to, *from) {
                     return Err("that wire would make a loop".into());
                 }
-                self.node_mut(*to)?.inputs[*input] = Some(*from);
+                let n = self.node_mut(*to)?;
+                n.inputs[*input] = Some(*from);
+                if n.kind == Kind::Output {
+                    n.follow(socket);
+                }
             }
             Edit::Disconnect { to, input } => {
                 *self.node_mut(*to)?.inputs.get_mut(*input).ok_or("that input does not exist")? = None;
@@ -832,7 +855,7 @@ impl Doc {
             }
             Edit::Freeze(id) => {
                 let n = self.node_mut(*id)?;
-                if n.kind == Kind::Write {
+                if matches!(n.kind, Kind::Write | Kind::Output) {
                     return Err(format!("{} has no output to freeze", n.name));
                 }
                 if n.frozen.take().is_none() {
@@ -875,7 +898,7 @@ pub fn resolve(mut doc: &Doc, mut id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
         // A merged node can be switched off; other frozen nodes wait until they are unfrozen.
         if let Some(then) = n.frozen.as_ref().filter(|_| n.group.is_none() || !n.bypass) {
             (doc, id) = (&then.doc, then.id);
-        } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input) {
+        } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output) {
             id = (*n.inputs.first()?)?;
         } else {
             return Some((doc, id, n));
@@ -1173,6 +1196,9 @@ impl History {
                 Edit::Add { kind: Kind::Input, .. }
                 | Edit::Insert { kind: Kind::Input, .. }
                 | Edit::Place { kind: Kind::Input, .. }
+                | Edit::Add { kind: Kind::Output, .. }
+                | Edit::Insert { kind: Kind::Output, .. }
+                | Edit::Place { kind: Kind::Output, .. }
                 | Edit::Output(_),
                 [],
             ) => {
@@ -1189,6 +1215,9 @@ impl History {
         let before = doc.level(path).ok_or_else(gone)?.clone();
         let mut level = before.clone();
         level.apply(&edit)?;
+        if level.nodes.values().filter(|n| n.kind == Kind::Output).count() > 1 {
+            return Err("this subgraph has an OUTPUT already".into());
+        }
         // Viewing the output means to follow it.
         if matches!(edit, Edit::View(v) if doc.group_at(path).is_some_and(|g| g.out == v)) {
             level.viewed = None;

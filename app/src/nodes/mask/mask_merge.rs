@@ -1,11 +1,11 @@
-//! Mask Merge: adds, intersects or subtracts two masks.
+//! Combine Mask: adds, intersects or subtracts two masks.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
-    name: "MASK MERGE",
+    name: "COMBINE MASK",
     group: "MASK",
     about: "Adds, intersects or subtracts two masks.",
-    words: "combine screen product union",
+    words: "mask merge combine screen product union",
     inputs: &[Ty::Mask, Ty::Mask],
     params: &[
         choice("operation", &["Add", "Intersect", "Subtract"]),

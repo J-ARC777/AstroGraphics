@@ -1,11 +1,11 @@
-//! Layer Blend: rows of layers on a base image.
+//! Layer Merge: rows of layers on a base image.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
-    name: "LAYER BLEND",
+    name: "LAYER MERGE",
     group: "CHANNEL",
     about: "Stacks layers on a base image. Each row has a blend mode, opacity and mask.",
-    words: "merge composite screen add multiply layers",
+    words: "layer blend merge composite screen add multiply layers",
     inputs: &[Ty::Image],
     channels: Channels::Most,
     params: &[choice("mode", MODES), float("opacity", 0.0, 1.0, 1.0, 2)],

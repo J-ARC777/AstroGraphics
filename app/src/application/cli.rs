@@ -47,9 +47,9 @@ const USAGE: &[&str] = &[
 pub fn help() -> Vec<String> {
     let kinds: Vec<_> = KINDS.iter().map(|k| k.id()).collect();
     let names: Vec<_> = NAMES.iter().map(|n| n.0).collect();
-    let mut out: Vec<String> = USAGE.iter().map(|s| s.to_string()).collect();
-    out.push(format!("Kinds: {}", kinds.join(" ")));
-    out.push(format!("Without values: {}", names.join(" ")));
+    let mut out: Vec<String> = USAGE.iter().map(|s| format!("- {s}")).collect();
+    out.push(format!("- Kinds: {}", kinds.join(" ")));
+    out.push(format!("- Without values: {}", names.join(" ")));
     out
 }
 
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(line("delete"), Ok(Line::Cmd(Cmd::Delete)));
         assert_eq!(line("connect read_file_1 write_1"), Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0 })));
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
-        assert_eq!(line("set layer_blend_1.opacity v * 2"), Ok(Line::Edit(opacity)));
+        assert_eq!(line("set layer_merge_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
         assert_eq!(line("open a b.tif"), Ok(Line::Open("a b.tif".into())));
         assert_eq!(line("export write_1"), Ok(Line::Export(5)));
@@ -304,7 +304,7 @@ mod tests {
             ("set exposure_1.expo 1", "only exposure, offset, gamma, mix"),
             ("set exposure_1.exposure 99", "goes from -5 to 5"),
             ("set exposure_1.exposure", "usage: set"),
-            ("set layer_blend_1.mode1 glow", "one of: normal"),
+            ("set layer_merge_1.mode1 glow", "one of: normal"),
             ("set pixel_math_1.expression v +", "not finished"),
             ("set curves_1.rgb 0,0 1", "list of points"),
             ("set exposure_1.mix 3", "from 0 to 1"),

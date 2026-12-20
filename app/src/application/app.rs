@@ -448,6 +448,25 @@ impl App {
         use Edit::*;
         let path = if matches!(edit, Import(_)) { vec![] } else { path };
         let here = path == self.path;
+        let edit = match edit {
+            // Where several outputs leave the nodes, the last one named counts: what one sees, or else the
+            // node that was selected last. Write nodes stay outside.
+            Merge { mut ids, bake } if here => {
+                let write = |i: &NodeId| self.level.nodes.get(i).is_some_and(|n| n.kind == Kind::Write);
+                if !ids.iter().all(write) {
+                    ids.retain(|i| !write(i));
+                }
+                let seen = [self.graph.selected, self.level.viewed];
+                for id in seen.into_iter().flatten() {
+                    if let Some(at) = ids.iter().position(|i| *i == id) {
+                        let id = ids.remove(at);
+                        ids.push(id);
+                    }
+                }
+                Merge { ids, bake }
+            }
+            e => e,
+        };
         if here && self.colors_a_mask(&edit) {
             self.log(format!("error {}", crate::application::ui::graph_view::NO_MASK), ERROR);
             return false;
@@ -609,7 +628,8 @@ impl App {
             Cmd::Up => self.leave_level(),
             Cmd::Arrow(dx, 0) if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) => self.step(dx < 0),
             Cmd::Arrow(dx, dy) => self.graph.walk(dx, dy),
-            Cmd::Cook => {
+            Cmd::Clear => self.log.clear(),
+            Cmd::Reload => {
                 self.files.clear();
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
@@ -637,7 +657,7 @@ impl App {
                 match self.settings.set_scale(to) {
                     Ok(scale) => {
                         ctx.set_zoom_factor(scale);
-                        self.log(format!("interface size {:.0}%", scale * 100.0), TEXT);
+                        self.log(format!("zoom {:.0}%", scale * 100.0), TEXT);
                     }
                     Err(e) => self.log(format!("error {e}"), ERROR),
                 }
@@ -857,7 +877,7 @@ impl App {
                 let path = self.live.places.place.get(&node).cloned().unwrap_or(vec![node]);
                 let (id, above) = path.split_last().unwrap();
                 let found = self.doc.level(above).and_then(|d| d.nodes.get(id));
-                let name = found.map_or("merged node", |n| &n.name).to_owned();
+                let name = found.map_or("baked node", |n| &n.name).to_owned();
                 self.log(format!("error {name}: {text}"), ERROR);
                 if !export {
                     (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
@@ -997,10 +1017,10 @@ impl App {
                 };
             }
             if n.is_merged() {
-                detail = format!("MERGED · {detail}");
+                detail = format!("BAKED · {detail}");
             }
             let mut tip = format!("{}\n{detail}", n.name);
-            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Input)) {
+            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
                 let about = if c.shared { "about " } else { "" };
                 tip += &format!("\nlast took {about}{:.0} ms", c.ms);
             }
@@ -1087,6 +1107,9 @@ impl App {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.graph.ghost = None;
             }
+        }
+        if egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            egui::Popup::close_all(ctx);
         }
         for &(m, k, cmd) in SHORTCUTS {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
@@ -1355,7 +1378,7 @@ fn duration(seconds: f32) -> String {
 
 /// Whether a kind of node can be in a subgraph, or in the main graph.
 fn belongs(kind: Kind, inside: bool) -> bool {
-    !matches!((kind, inside), (Kind::Write, true) | (Kind::Input, false) | (Kind::Group, _))
+    !matches!((kind, inside), (Kind::Write, true) | (Kind::Input | Kind::Output, false))
 }
 
 /// How a node looks before it is placed.

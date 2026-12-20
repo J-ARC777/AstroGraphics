@@ -116,6 +116,7 @@ pub enum Work {
     Read,
     Write,
     Input,
+    Output,
     Group,
     Math,
     StarNet(Pixel),
@@ -300,6 +301,10 @@ impl Kind {
         let id = match id.as_str() {
             "read" => "read_file", // names from before
             "remove_green" => "scnr",
+            "combine_rgb" => "channel_bind",
+            "extract_channel" => "channel_extract",
+            "mask_merge" => "combine_mask",
+            "layer_blend" => "layer_merge",
             id => id,
         };
         KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id)

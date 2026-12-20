@@ -58,11 +58,11 @@ pub fn memory_gb() -> Option<(f32, f32)> {
     ok.then(|| (gb(m.total_phys - m.avail_phys), gb(m.total_phys)))
 }
 
-/// Local time like `6:24:15 PM`.
+/// Local time like `18:24:15`.
 pub fn clock() -> String {
     let mut t = [0u16; 8];
     // SAFETY: SYSTEMTIME is eight consecutive u16 values.
     unsafe { GetLocalTime(&mut t) };
     let (h, m, s) = (t[4], t[5], t[6]);
-    format!("{}:{m:02}:{s:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+    format!("{h:02}:{m:02}:{s:02}")
 }

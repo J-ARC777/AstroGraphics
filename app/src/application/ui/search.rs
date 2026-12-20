@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(find("stretch"), [Kind::Mtf, Kind::Ghs, Kind::Asinh]);
         assert_eq!(find("star")[..3], [Kind::StarNet, Kind::StarMask, Kind::Stars]);
         assert_eq!(find("layer screen"), [Kind::Blend]);
-        assert_eq!(find("mask merge"), [Kind::MaskMerge]);
+        assert_eq!(find("mask merge")[..1], [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());
         assert!(KINDS.iter().all(|k| GROUPS.contains(&k.group())));
     }

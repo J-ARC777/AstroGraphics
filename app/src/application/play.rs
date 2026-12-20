@@ -1,6 +1,6 @@
 //! `--play script.txt`: feeds scripted mouse and key input to the real app, for checking the UI.
 //!
-//! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `move x y`,
+//! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `rdrag`, `move x y`,
 //! `key Z [ctrl] [shift]`, `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
 //! Repeat the option to play several scripts, or one many times: each starts afresh in the same window.
@@ -50,11 +50,12 @@ impl Play {
                     let b = if words[0] == "click" { PointerButton::Primary } else { PointerButton::Secondary };
                     acts.extend([moved(at(1)), button(at(1), b, true), button(at(1), b, false)]);
                 }
-                "drag" => {
+                "drag" | "rdrag" => {
                     let (a, b) = (at(1), at(3));
-                    acts.extend([moved(a), button(a, PointerButton::Primary, true)]);
+                    let with = if words[0] == "drag" { PointerButton::Primary } else { PointerButton::Secondary };
+                    acts.extend([moved(a), button(a, with, true)]);
                     acts.extend((1..=20).map(|i| moved(a.lerp(b, i as f32 / 20.0))));
-                    acts.push_back(button(b, PointerButton::Primary, false));
+                    acts.push_back(button(b, with, false));
                 }
                 "dclick" => {
                     acts.push_back(moved(at(1)));

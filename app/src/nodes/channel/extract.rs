@@ -1,11 +1,11 @@
-//! Extract Channel: one channel as a mono image.
+//! Channel Extract: one channel as a mono image.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
-    name: "EXTRACT CHANNEL",
+    name: "CHANNEL EXTRACT",
     group: "CHANNEL",
     about: "Puts out one channel as a mono image, which can be a mask.",
-    words: "split channel to mask",
+    words: "extract split channel to mask",
     inputs: &[Ty::Image],
     channels: Channels::One,
     params: &[choice("channel", &["Red", "Green", "Blue", "Luminance", "Maximum", "Saturation"])],

@@ -4,6 +4,7 @@ pub mod prelude;
 pub mod io {
     pub mod group;
     pub mod input;
+    pub mod output;
     pub mod read;
     pub mod write;
 }
@@ -98,6 +99,7 @@ macro_rules! nodes {
 nodes! {
     Read = io::read,
     Input = io::input,
+    Output = io::output,
     Write = io::write,
     Exposure = adjust::exposure,
     Curves = adjust::curves,

@@ -1379,7 +1379,8 @@ fn the_channels_are_as_foretold() {
     for channels in [1, 3] {
         let (f, _) = image(&format!("foretold{channels}"), [64, 48], channels);
         let file = |_: &Path| Some(image_io::info(&f.0).unwrap().channels);
-        let skip = |k: &Kind| matches!(k, Kind::StarNet | Kind::Write | Kind::Read | Kind::Input | Kind::Group);
+        let skip =
+            |k: &Kind| matches!(k, Kind::StarNet | Kind::Write | Kind::Read | Kind::Input | Kind::Output | Kind::Group);
         for kind in KINDS.into_iter().filter(|k| !skip(k) && k.spec().output != Some(Ty::Points)) {
             let (mut d, id) = only(&f, kind, &[]);
             let sockets = d.nodes[&id].sockets();

@@ -159,6 +159,8 @@ pub struct Graph {
     drag: Option<Drag>,
     /// Where the context menu was opened, and on which node.
     menu: (Pos2, Option<NodeId>),
+    /// The box is drawn with the right button, and its menu comes when that is let go.
+    ask: bool,
 }
 
 /// How a socket is drawn while a wire is dragged.
@@ -205,6 +207,7 @@ impl Graph {
             fit: true,
             drag: None,
             menu: (Pos2::ZERO, None),
+            ask: false,
         }
     }
 
@@ -249,7 +252,7 @@ impl Graph {
         add(5, b, "FLOAT", "amount = 0.65", "", Analysis, Idle, &[], Some(D));
         add(6, t, "CURVES 1", "mix 80% · mask lum_range1", "32F", Live, Idle, &[I, K], Some(I));
         add(6, b, "STAR REDUCE", "min 3px · mix 65%", "32F", Live, Idle, &[I, D], Some(I));
-        add(7, m, "LAYER BLEND", "2 rows · screen", "32F", Live, Stale, &[I, I], Some(I));
+        add(7, m, "LAYER MERGE", "2 rows · screen", "32F", Live, Stale, &[I, I], Some(I));
         add(8, m, "WRITE", "final.tif", "16", Buffer, Stale, &[I], None);
         // Four more branches, so the canvas holds 50 nodes and every state.
         let rows: [&[Row]; 4] = [
@@ -270,7 +273,7 @@ impl Graph {
                 ("STAR DETECT", "2 418 pts", "", Analysis, Idle, &[I], P),
                 ("STAR MASK", "grow 2 px", "", Mask, Idle, &[P], K),
                 ("MASK REFINE", "feather 3.0", "", Mask, Idle, &[K], K),
-                ("MASK MERGE", "max", "", Mask, Idle, &[K], K),
+                ("COMBINE MASK", "max", "", Mask, Idle, &[K], K),
                 ("CHANNEL MIX", "o3 → g, b", "32F", Live, Idle, &[I, K], I),
                 ("HSL", "sat +12%", "32F", Live, Idle, &[I], I),
                 ("VIBRANCE", "+18%", "32F", Live, Idle, &[I], I),
@@ -597,9 +600,16 @@ impl Graph {
             }
         }
         if resp.drag_started() && self.ghost.is_none() {
-            let press = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(PointerButton::Primary));
+            let press = ui.input(|i| i.pointer.press_origin());
+            self.ask = resp.drag_started_by(PointerButton::Secondary);
+            if self.ask {
+                self.drag = press.map(to_graph).map(Drag::Box);
+            }
+            let press = press.filter(|_| resp.drag_started_by(PointerButton::Primary));
             let more = ui.input(|i| i.modifiers.shift);
-            self.drag = press.map(to_graph).and_then(|p| self.begin_drag(p).or(more.then_some(Drag::Box(p))));
+            if !self.ask {
+                self.drag = press.map(to_graph).and_then(|p| self.begin_drag(p).or(more.then_some(Drag::Box(p))));
+            }
             if let (Some(Drag::Node(id, _)), Some(p)) = (self.drag, press.map(to_graph)) {
                 if !self.selection().contains(&id) {
                     self.select(Some(id));
@@ -648,14 +658,20 @@ impl Graph {
                 _ => {}
             }
         }
+        let mut boxed = false;
         if resp.drag_stopped()
             && let (Some(drag), Some(p)) = (self.drag.take(), pointer)
         {
             if let Drag::Box(from) = drag {
                 let area = Rect::from_two_pos(from, p);
                 let inside = self.nodes.iter().filter(|n| area.intersects(n.rect())).map(|n| n.id);
-                let all: Vec<_> = inside.chain(self.selection()).collect();
-                self.select_all(all);
+                let inside: Vec<_> = inside.collect();
+                let ask = std::mem::take(&mut self.ask);
+                if let Some(hit) = inside.first().copied().filter(|_| ask) {
+                    (self.menu, boxed) = ((p, Some(hit)), true);
+                }
+                let keep = if ask { vec![] } else { self.selection() };
+                self.select_all(inside.into_iter().chain(keep));
             }
             edits.extend(self.drop_wire(drag, p));
             let there = resp.interact_pointer_pos().is_some_and(|p| rect.contains(p));
@@ -670,8 +686,24 @@ impl Graph {
                 self.select(hit);
             }
         }
-        resp.context_menu(|ui| {
+        let opens = (resp.secondary_clicked() || boxed).then_some(egui::SetOpenCommand::Bool(true));
+        egui::Popup::menu(&resp).id(resp.id.with("menu")).open_memory(opens).at_pointer_fixed().show(|ui| {
             let (pos, node) = self.menu;
+            let all = self.selection();
+            let mut combine = |ui: &mut Ui| {
+                for (label, bake, tip) in [
+                    ("Combine into Subgraph", false, "Puts the nodes into a subgraph that stays live."),
+                    ("Bake to Image", true, "Keeps the pixels of now as one image. Unpack brings the nodes back."),
+                ] {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        edits.push(Edit::Merge { ids: all.clone(), bake });
+                    }
+                }
+                ui.separator();
+            };
+            if node.is_some() || !all.is_empty() {
+                combine(ui);
+            }
             if let Some(id) = node {
                 let all = self.selection();
                 let delete = if all.len() > 1 { Edit::DeleteAll(all.clone()) } else { Edit::Delete(id) };
@@ -682,8 +714,6 @@ impl Graph {
                 if self.out.is_some() {
                     items.push(("Set as output", Edit::Output(id)));
                 }
-                items.push(("Merge", Edit::Merge { ids: all.clone(), bake: true }));
-                items.push(("Make subgraph", Edit::Merge { ids: all, bake: false }));
                 if let Some(n) = self.nodes.iter().find(|n| n.id == id && n.holds) {
                     if matches!(n.state, State::Merged | State::Stale) && !n.inputs.is_empty() && n.freeze {
                         items.push(("Unpack as subgraph", Edit::Thaw(id)));
@@ -697,6 +727,10 @@ impl Graph {
                     }
                 }
             } else {
+                if self.selection().is_empty() && ui.button("Make Subgraph").clicked() {
+                    self.fit = false;
+                    edits.push(Edit::Add { kind: Kind::Group, pos });
+                }
                 if let Some(kind) = kinds_menu(ui) {
                     self.fit = false; // keep the view still around the cursor
                     edits.push(Edit::Add { kind, pos });
@@ -1000,7 +1034,7 @@ impl Graph {
 const WIRE_MONO: Color32 = hex(0xd8d8d8);
 
 /// Why a wire from a color image to a mask is refused.
-pub const NO_MASK: &str = "A mask has one channel. Put EXTRACT CHANNEL or LUM RANGE in between.";
+pub const NO_MASK: &str = "A mask has one channel. Put CHANNEL EXTRACT or LUM RANGE in between.";
 
 fn paint_socket(c: &Canvas, (g, color): (Glyph, Color32), at: Pos2, lit: Lit) {
     let color = if lit == Lit::Dim { color.lerp_to_gamma(BG, 0.75) } else { color };
@@ -1014,7 +1048,7 @@ fn paint_socket(c: &Canvas, (g, color): (Glyph, Color32), at: Pos2, lit: Lit) {
 pub fn kinds_menu(ui: &mut Ui) -> Option<Kind> {
     let mut pick = None;
     for group in GROUPS {
-        let kinds: Vec<_> = KINDS.into_iter().filter(|k| k.group() == group).collect();
+        let kinds: Vec<_> = KINDS.into_iter().chain([Kind::Group]).filter(|k| k.group() == group).collect();
         ui.add_enabled_ui(!kinds.is_empty(), |ui| {
             ui.menu_button(group, |ui| {
                 for k in kinds {
