@@ -3,6 +3,7 @@ use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, Ui, pos2, vec2};
 
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
+use crate::application::params::Scale;
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
 use crate::application::ui::theme::{self, *};
@@ -26,7 +27,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let mut mix = n.mix * 100.0;
-            if slider(ui, "MIX", &mut mix, 0.0..=100.0, 0, false) {
+            if slider(ui, "MIX", &mut mix, 0.0..=100.0, 0, Scale::Even) {
                 edits.push(Edit::Mix { id, value: mix / 100.0 });
             }
             mask(ui, doc, n.inputs[1]);
@@ -59,9 +60,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         }
         let mut set = |value| edits.push(Edit::Set { id, param: i, value });
         match (&p.kind, value) {
-            (ParamKind::Float { min, max, decimals, dark, .. }, Value::Float(v)) => {
+            (ParamKind::Float { min, max, decimals, scale, .. }, Value::Float(v)) => {
                 let mut v = *v;
-                if slider(ui, p.name, &mut v, *min..=*max, *decimals, *dark) {
+                if slider(ui, p.name, &mut v, *min..=*max, *decimals, *scale) {
                     set(Value::Float(v));
                 }
             }
@@ -140,11 +141,12 @@ fn slider(
     v: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     decimals: usize,
-    dark: bool,
+    scale: Scale,
 ) -> bool {
     ui.horizontal(|ui| {
         ui.label(quiet(format!("{name:<10}")));
         ui.spacing_mut().slider_width = (ui.available_width() - 92.0).max(60.0);
+        let dark = scale == Scale::Dark;
         let speed = (range.end() - range.start()) / 2000.0;
         let speed = if dark { speed.min(v.abs() * 0.01 + 1e-4) } else { speed };
         let bar = Slider::new(v, range.clone()).show_value(false).logarithmic(dark).smallest_positive(1e-4);

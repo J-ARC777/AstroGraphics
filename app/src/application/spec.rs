@@ -50,6 +50,11 @@ pub struct Spec {
     pub work: Work,
     /// A control of its own above the sliders.
     pub panel: Option<Panel>,
+    /// For nodes that change small things only: how large those are, in pixels of the image. Where that is
+    /// less than a pixel on the screen, nothing of the node can show, and the app says so.
+    pub detail: Option<fn(&Node) -> f32>,
+    /// Turns the parameters of a project from before version 2 into those of today, as text.
+    pub old: Option<fn(Vec<String>) -> Vec<String>>,
 }
 
 /// A pixel op with the host's mix and mask. Other specs start from this one.
@@ -67,6 +72,8 @@ pub const OP: Spec = Spec {
     only_color: false,
     work: Work::Group,
     panel: None,
+    detail: None,
+    old: None,
 };
 /// Makes a mask from an image.
 pub const MASK: Spec =

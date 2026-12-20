@@ -8,6 +8,7 @@ pub const NODE: Spec = Spec {
     words: "despeckle cosmetic",
     params: &[float("radius", 1.0, 3.0, 1.0, 0)],
     work: Work::Passes(passes),
+    detail: Some(|n| n.float(0) * 2.0 + 1.0),
     ..OP
 };
 

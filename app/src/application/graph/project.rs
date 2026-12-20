@@ -12,7 +12,9 @@ use egui::pos2;
 use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Value};
 use crate::application::graph::merge::{Group, Socket};
 
-const HEAD: &str = "node-editor project 1";
+const HEAD: &str = "node-editor project 2";
+/// Some nodes had other parameters then. See `Spec::old`.
+const HEAD_1: &str = "node-editor project 1";
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -80,17 +82,30 @@ type Parts = (BTreeMap<NodeId, Arc<Node>>, Option<NodeId>);
 
 fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
     let mut lines = text.lines().enumerate();
-    match lines.next() {
-        Some((_, HEAD)) => {}
+    let old = match lines.next() {
+        Some((_, HEAD)) => false,
+        Some((_, HEAD_1)) => true,
         Some((_, l)) if l.starts_with("node-editor project") => {
             return Err("this project was made by a newer version".into());
         }
         _ => return Err("this is not a project file".into()),
-    }
+    };
+    let number = |s: &str| s.parse::<f32>().map_err(|_| format!("\"{s}\" is not a number"));
+    let set = |n: &mut Node, text: &str| -> Result<(), String> {
+        let mut v = n.param(n.params.len()).read(text, &number)?;
+        if let Value::Path(p) = &mut v
+            && !p.as_os_str().is_empty()
+        {
+            *p = dir.join(&p); // an absolute path stays as it is
+        }
+        n.params.push(v);
+        Ok(())
+    };
     let mut graphs: Vec<Arc<Doc>> = vec![];
     let mut open: Option<Parts> = None;
     let mut last: Option<(NodeId, Node)> = None;
-    let mut param = 0;
+    // Parameters that wait until all of them are there, to be turned into those of today.
+    let mut before: Vec<String> = vec![];
     // An extra "graph" at the end closes the last one.
     for (i, line) in lines.chain([(usize::MAX, "graph")]) {
         let mut step = || -> Result<(), String> {
@@ -99,6 +114,9 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             if matches!(word, "node" | "view" | "graph")
                 && let (Some((id, mut n)), Some((nodes, _))) = (last.take(), &mut open)
             {
+                if let Some(f) = n.kind.spec().old.filter(|_| old) {
+                    f(std::mem::take(&mut before)).iter().try_for_each(|t| set(&mut n, t))?;
+                }
                 // Open inputs are not written.
                 let want = n.sockets().len(); // none for an Input node, which may have one in a snapshot
                 if n.inputs.len() < want {
@@ -108,7 +126,6 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     return Err("two nodes have the same number".into());
                 }
             }
-            let number = |s: &str| s.parse::<f32>().map_err(|_| format!("\"{s}\" is not a number"));
             let id = |s: &str| s.parse::<NodeId>().map_err(|_| format!("\"{s}\" is not a node number"));
             match word {
                 "" => return Ok(()),
@@ -129,7 +146,7 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     let mut node = Node::new(kind, name.into(), pos2(number(x)?, number(y)?));
                     node.inputs.clear();
                     node.params.clear();
-                    (last, param) = (Some((id(n)?, node)), 0);
+                    last = Some((id(n)?, node));
                     return Ok(());
                 }
                 _ => {}
@@ -138,16 +155,8 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             let graph = |s: &str| s.parse().ok().and_then(|i: usize| graphs.get(i)).ok_or("a graph is missing");
             match word {
                 "set" if n.kind == Kind::Group => return Err("a subgraph has no parameters".into()),
-                "set" => {
-                    let mut v = n.param(param).read(rest, &number)?;
-                    if let Value::Path(p) = &mut v
-                        && !p.as_os_str().is_empty()
-                    {
-                        *p = dir.join(&p); // an absolute path stays as it is
-                    }
-                    n.params.push(v);
-                    param += 1;
-                }
+                "set" if old && n.kind.spec().old.is_some() => before.push(rest.into()),
+                "set" => set(n, rest)?,
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
                 "in" => {
@@ -300,7 +309,7 @@ mod tests {
         let good = to_text(&Doc::starter(), Path::new(""));
         for (from, to) in [
             (HEAD, "hello"),
-            (HEAD, "node-editor project 2"),
+            (HEAD, "node-editor project 3"),
             ("node 1 exposure", "node 0 exposure"),
             ("node 1 exposure", "node 1 teapot"),
             ("node 1 exposure", "node x exposure"),
@@ -358,5 +367,19 @@ mod tests {
         let old = from_text(&out.join("\n"), Path::new("")).unwrap();
         assert_eq!(old.group_at(&[6]).unwrap().inputs(), [Ty::Image]);
         assert_eq!(Keys::of(&old.flat().0, 5), want);
+    }
+
+    /// Nodes that got other parameters since.
+    #[test]
+    fn projects_of_version_1_keep_their_look() {
+        let old = |node: &str| {
+            let text = format!("{HEAD_1}\ngraph\nnode 0 read_file 0 0 A\n  set \"\"\nnode 1 {node}  in 0 0\nview 1\n");
+            let d = from_text(&text, Path::new("")).unwrap_or_else(|e| panic!("{e}\n{text}"));
+            assert!(from_text(&to_text(&d, Path::new("")), Path::new("")).unwrap() == d);
+            d.nodes[&1].params.clone()
+        };
+        let f = Value::Float;
+        let p = old("deconvolution 0 0 B\n  set 3\n  set 10\n  set 2\n");
+        assert_eq!(p, [f(3.0), f(10.0), f(2.0), f(0.0)]);
     }
 }

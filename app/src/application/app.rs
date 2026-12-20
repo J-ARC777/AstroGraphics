@@ -1086,7 +1086,9 @@ impl eframe::App for App {
                 let (view, layout) = (&mut self.view, &mut self.layout);
                 let stars = self.stars.as_deref();
                 let part = self.part.as_ref();
+                let room = ui.max_rect();
                 viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
+                self.small_note(ui, room);
             });
         });
         self.add_dialog(&ctx);

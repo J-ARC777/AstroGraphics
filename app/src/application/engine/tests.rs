@@ -1442,3 +1442,56 @@ fn the_properties_get_a_histogram_and_a_picture() {
         assert!(bins[full] == 225 * 100 && bins.iter().sum::<u32>() == 225 * 100, "values below 0 are left out");
     }
 }
+
+/// Two stars, blurred to a known width, on a noisy sky. Returns the peaks of both.
+fn blurred_stars(name: &str, fwhm: f32, noise: f32, stretch: bool) -> (File, Planes) {
+    let s = fwhm / 2.3548;
+    painted(name, [160, 100], 3, move |c, x, y| {
+        let star = |cx: f32, cy: f32, peak: f32| {
+            let r = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+            peak * (-r / (2.0 * s * s)).exp()
+        };
+        let r = (x * 7919 + y * 104729 + c as u32 * 31).wrapping_mul(2654435761);
+        let u = |k: u32| (r.wrapping_mul(k) >> 8) as f32 / (1 << 24) as f32 + 1e-7;
+        let n = (-2.0 * u(1).ln()).sqrt() * (6.2831853 * u(2246822519)).cos();
+        let v = 0.01 + star(40.0, 50.0, 0.5) + star(110.0, 50.0, 0.03) * (1.0 + 0.3 * c as f32) + n * noise;
+        if stretch { (v * 100.0).asinh() / 100f32.asinh() } else { v }
+    })
+}
+
+#[test]
+fn deconvolution_sharpens_stars_as_it_comes() {
+    let e = engine(1 << 30);
+    let at = |p: &Planes, c: usize, x: usize, y: usize| p.data[c][y * 160 + x];
+    for (fwhm, noise, stretch) in [(3.0, 0.0, false), (3.0, 0.0005, false), (3.0, 0.0005, true), (4.5, 0.0005, false)] {
+        let what = format!("fwhm {fwhm} noise {noise} stretch {stretch}");
+        let (f, img) = blurred_stars("deconvolution", fwhm, noise, stretch);
+        let (d, id) = only(&f, Kind::Deconvolve, &[]);
+        let out = render(&e, &d, id).unwrap();
+        let (d, id) = only(&f, Kind::Deconvolve, &[("deringing", F(0.0))]);
+        let rings = render(&e, &d, id).unwrap();
+        for c in 0..3 {
+            for x in [40, 110] {
+                let gain = at(&out, c, x, 50) / at(&img, c, x, 50);
+                assert!(gain > 1.25, "{what}: the star in channel {c} got only {gain} times as bright");
+            }
+            // The lowest value around the bright star, against the sky.
+            let low = |p: &Planes| (32..49).map(|x| at(p, c, x, 50)).fold(f32::MAX, f32::min);
+            let sky = low(&img);
+            assert!(low(&rings) < sky * 0.95, "{what}: there were no rings to hold back");
+            let spread = |p: &Planes| {
+                let v = &p.data[c][..1600];
+                let mean = v.iter().sum::<f32>() / 1600.0;
+                (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / 1600.0).sqrt()
+            };
+            assert!(spread(&out) <= spread(&img) * 1.25 + 1e-6, "{what}: the noise grew");
+            let least = sky * 0.98 - spread(&img) * 2.0;
+            assert!(low(&out) > least, "{what}: a dark ring of {} in a sky of {sky}", low(&out));
+        }
+        // A star keeps its color.
+        if !stretch {
+            let color = |p: &Planes| (at(p, 2, 110, 50) - 0.01) / (at(p, 0, 110, 50) - 0.01);
+            assert!((color(&out) / color(&img) - 1.0).abs() < 0.2, "{what}: {} {}", color(&out), color(&img));
+        }
+    }
+}

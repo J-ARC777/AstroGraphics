@@ -21,8 +21,9 @@ pub enum ParamKind {
         max: f32,
         default: f32,
         decimals: usize,
-        /// The useful values are close to zero, so the slider gives those more room.
-        dark: bool,
+        scale: Scale,
+        /// What project files may hold. Older versions had wider sliders, and their values still count.
+        loads: [f32; 2],
     },
     Choice(&'static [&'static str]),
     Open,
@@ -31,6 +32,16 @@ pub enum ParamKind {
     /// A curve over the hue circle. One half changes nothing.
     Hue,
     Expr,
+}
+
+/// How a slider spreads out its values.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Scale {
+    Even,
+    /// The useful values are close to zero, as in linear data.
+    Dark,
+    /// Much room at the low end, and a far high end.
+    Wide,
 }
 
 pub struct Param {
@@ -50,10 +61,29 @@ impl Param {
         }
     }
 
+    /// What project files may hold from before the range of the slider got smaller.
+    pub const fn was(mut self, min: f32, max: f32) -> Self {
+        if let ParamKind::Float { loads, .. } = &mut self.kind {
+            *loads = [min, max];
+        }
+        self
+    }
+
+    /// Whether a command may set this value.
     pub fn check(&self, v: &Value) -> Result<(), String> {
+        match (&self.kind, v) {
+            (ParamKind::Float { min, max, .. }, Value::Float(v)) if !(min..=max).contains(&v) => {
+                Err(format!("{} goes from {min} to {max}", self.name))
+            }
+            _ => self.check_loaded(v),
+        }
+    }
+
+    /// Whether a project may hold this value.
+    pub fn check_loaded(&self, v: &Value) -> Result<(), String> {
         let ok = match (&self.kind, v) {
-            (ParamKind::Float { min, max, .. }, Value::Float(v)) => {
-                return if (min..=max).contains(&v) {
+            (ParamKind::Float { min, max, loads: [a, b], .. }, Value::Float(v)) => {
+                return if (min.min(*a)..=max.max(*b)).contains(v) {
                     Ok(())
                 } else {
                     Err(format!("{} goes from {min} to {max}", self.name))
@@ -84,7 +114,7 @@ impl Param {
         }
     }
 
-    /// Reads what [`Param::show`] writes. `number` reads a number.
+    /// Reads what [`Param::show`] writes. The range is that of project files; the command checks its own. `number` reads a number.
     pub fn read(&self, text: &str, number: &dyn Fn(&str) -> Result<f32, String>) -> Result<Value, String> {
         let text = text.trim();
         let bare = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
@@ -106,7 +136,7 @@ impl Param {
                 Value::Curve(points.ok_or("a curve is a list of points, such as 0,0 0.5,0.6 1,1")?)
             }
         };
-        self.check(&value)?;
+        self.check_loaded(&value)?;
         Ok(value)
     }
 }
@@ -115,11 +145,14 @@ impl Param {
 pub const MAX_POINTS: usize = 16;
 
 pub const fn float(name: &'static str, min: f32, max: f32, default: f32, decimals: usize) -> Param {
-    Param { name, kind: ParamKind::Float { min, max, default, decimals, dark: false } }
+    scaled(name, min, max, default, decimals, Scale::Even)
 }
 /// A number whose useful values are close to zero, as in linear data.
 pub const fn dark(name: &'static str, min: f32, max: f32, default: f32, decimals: usize) -> Param {
-    Param { name, kind: ParamKind::Float { min, max, default, decimals, dark: true } }
+    scaled(name, min, max, default, decimals, Scale::Dark)
+}
+pub const fn scaled(name: &'static str, min: f32, max: f32, default: f32, decimals: usize, scale: Scale) -> Param {
+    Param { name, kind: ParamKind::Float { min, max, default, decimals, scale, loads: [min, max] } }
 }
 /// The first option is the default.
 pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Param {

@@ -12,6 +12,7 @@ pub const NODE: Spec = Spec {
         float("scales", 1.0, 6.0, 4.0, 0),
     ],
     work: Work::Passes(passes),
+    detail: Some(|n| n.float(2).exp2()),
     ..OP
 };
 

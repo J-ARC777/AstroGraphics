@@ -312,6 +312,9 @@ impl App {
             for (_, (e, _)) in self.errors.iter().filter(|(p, _)| p.starts_with(&path)) {
                 ui.label(small(e).color(ERROR));
             }
+            if self.too_small().is_some_and(|(i, _)| i == id) {
+                ui.label(small("Too small to see at this zoom. Look at 100%.").color(WARN));
+            }
             if self.live.stale.contains(&path) {
                 ui.label(small("STALE: what is above it changed after it was made.").color(WARN));
             }
@@ -482,6 +485,44 @@ impl App {
                 }
             });
         });
+    }
+
+    /// The selected or the viewed node, when all it does is smaller than a pixel of the screen, and how large
+    /// the image is shown.
+    pub(super) fn too_small(&self) -> Option<(NodeId, f32)> {
+        let (viewed, zoom) = (self.level.viewed?, self.view.zoom);
+        self.shown.as_ref()?;
+        let hidden = |id: &NodeId| {
+            let Some(n) = self.level.nodes.get(id).filter(|n| !n.bypass && n.mix > 0.0) else { return false };
+            n.kind.spec().detail.is_some_and(|f| f(n) * zoom < 1.0)
+        };
+        let selected = self.graph.selected.filter(|s| self.level.is_upstream(*s, viewed));
+        selected.into_iter().chain([viewed]).find(hidden).map(|id| (id, zoom))
+    }
+
+    /// Says over the image why nothing seems to happen.
+    pub(super) fn small_note(&mut self, ui: &mut Ui, viewer: Rect) {
+        let Some((id, zoom)) = self.too_small() else { return };
+        let text = format!("{} IS TOO FINE TO SEE AT {:.0}%", self.level.nodes[&id].name, zoom * 100.0);
+        let size = vec2(viewer.width().min(540.0), 40.0);
+        let at = Rect::from_min_size(pos2(viewer.center().x - size.x / 2.0, viewer.bottom() - 48.0), size);
+        let mut full = false;
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                let frame =
+                    Frame::NONE.fill(PANEL).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(8, 4));
+                frame.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        full = ui.button("VIEW AT 100%").clicked();
+                        ui.add(egui::Label::new(small(text).color(WARN)).truncate());
+                    })
+                });
+            },
+        );
+        if full {
+            self.run(&ui.ctx().clone(), Cmd::Actual);
+        }
     }
 
     pub(super) fn stretch_strip(&mut self, ui: &mut Ui) {

@@ -481,7 +481,7 @@ impl Doc {
                 return Err(wrong("wrong number of rows or inputs"));
             }
             for (i, v) in n.params.iter().enumerate() {
-                n.param(i).check(v).map_err(|e| wrong(&e))?;
+                n.param(i).check_loaded(v).map_err(|e| wrong(&e))?;
             }
             if !(0.0..=1.0).contains(&n.mix) || !n.pos.is_finite() {
                 return Err(wrong("the mix or position is not valid"));

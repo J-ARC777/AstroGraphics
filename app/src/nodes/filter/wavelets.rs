@@ -15,6 +15,10 @@ pub const NODE: Spec = Spec {
         float("noise", 0.0, 5.0, 0.0, 1),
     ],
     work: Work::Passes(passes),
+    detail: Some(|n| {
+        let last = (0..LAYERS).rfind(|i| n.float(*i) != 0.0);
+        last.map_or(f32::INFINITY, |i| (2 << i) as f32)
+    }),
     panel: Some(Panel { shows_input: false, draw: panel }),
     ..OP
 };

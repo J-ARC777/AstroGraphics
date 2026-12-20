@@ -12,6 +12,7 @@ pub const NODE: Spec = Spec {
         float("threshold", 0.0, 0.1, 0.0, 4),
     ],
     work: Work::Passes(passes),
+    detail: Some(|n| n.float(0) * 2.0),
     ..OP
 };
 
