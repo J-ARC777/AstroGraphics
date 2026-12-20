@@ -159,7 +159,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     ui.label(quiet(format!("{:<10}", p.name)));
                     let mut now = text.clone();
                     let field = egui::TextEdit::singleline(&mut now).hint_text("after the image");
-                    let tip = "Without an ending it becomes a TIFF. End it with .fits for FITS.";
+                    let tip = "Without an ending it becomes a TIFF. Or end it with .fits, .png or .jpg.";
                     ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
                     now.retain(in_name);
                     if now != *text {

@@ -28,6 +28,8 @@ pub struct Stretch {
     pub stats: Vec<Stats>,
     /// Whether the image and its reference are masks. Those always show as they are.
     pub masks: [bool; 2],
+    /// The image was stretched before, so autostretch has nothing to do.
+    pub normalized: bool,
 }
 
 const TARGET: f32 = 0.25; // where autostretch puts the background median
@@ -53,7 +55,12 @@ fn average(stats: &[Stats]) -> Stats {
 
 impl Stretch {
     pub fn start() -> Self {
-        Self { mode: Mode::Linear, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] }
+        Self { mode: Mode::Linear, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2], normalized: false }
+    }
+
+    /// Whether autostretch is on and has something to do.
+    pub fn auto(&self) -> bool {
+        self.mode == Mode::Autostretch && !self.normalized
     }
 
     /// An image with these numbers is nearly black as it is shown.
@@ -76,7 +83,7 @@ impl Stretch {
             return [0.0, 1.0];
         }
         let all = average(&self.stats);
-        let lo = if self.mode == Mode::Linear { 0.0 } else { black_point(&all) };
+        let lo = if self.auto() { black_point(&all) } else { 0.0 };
         [lo, all.max.max(1.0)]
     }
 
@@ -96,7 +103,7 @@ impl Stretch {
         for ch in 0..4 {
             let own = if self.linked { all } else { stats[ch.min(stats.len() - 1)] };
             let mut lo = self.lo;
-            if self.mode == Mode::Autostretch {
+            if self.auto() {
                 lo += black_point(&own) - black_point(&all);
                 let x = ((own.median - lo) / (self.hi - lo).max(1e-7)).clamp(1e-5, 1.0);
                 out[2][ch] = mtf(TARGET, x).clamp(1e-5, 1.0 - 1e-5);
@@ -615,7 +622,15 @@ mod tests {
             Stats { median: 0.012, madn: 0.0009, max: 0.8 },
         ];
         for linked in [true, false] {
-            let mut s = Stretch { mode: Mode::Autostretch, linked, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
+            let mut s = Stretch {
+                mode: Mode::Autostretch,
+                linked,
+                lo: 0.0,
+                hi: 1.0,
+                stats: vec![],
+                masks: [false; 2],
+                normalized: false,
+            };
             s.reset(&stats);
             let [lo, hi, mid] = s.params();
             for ch in 0..3 {
@@ -629,8 +644,15 @@ mod tests {
     #[test]
     fn the_node_shows_what_the_view_shows() {
         let stats = [Stats { median: 0.012, madn: 0.0009, max: 1.0 }];
-        let mut s =
-            Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
+        let mut s = Stretch {
+            mode: Mode::Autostretch,
+            linked: true,
+            lo: 0.0,
+            hi: 1.0,
+            stats: vec![],
+            masks: [false; 2],
+            normalized: false,
+        };
         s.reset(&stats);
         let [shadows, midtones, highlights] = s.as_node().map(f64::from);
         let node = crate::application::math::Mtf { shadows, midtones, highlights };
@@ -669,7 +691,15 @@ mod tests {
     #[test]
     fn linear_is_the_identity() {
         let stats = [Stats { median: 0.1, madn: 0.01, max: 0.7 }];
-        let mut s = Stretch { mode: Mode::Linear, linked: true, lo: 0.3, hi: 0.4, stats: vec![], masks: [false; 2] };
+        let mut s = Stretch {
+            mode: Mode::Linear,
+            linked: true,
+            lo: 0.3,
+            hi: 0.4,
+            stats: vec![],
+            masks: [false; 2],
+            normalized: false,
+        };
         s.reset(&stats);
         let [lo, hi, mid] = s.params();
         assert_eq!((lo[0], hi[0], mid[0]), (0.0, 1.0, 0.5));

@@ -213,7 +213,7 @@ struct Cli {
     focus: bool,
 }
 
-const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O. It gets a subgraph of its own";
+const WELCOME: &str = "Drop an image here, or press Ctrl+O. It gets a subgraph of its own";
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
@@ -606,8 +606,11 @@ impl App {
                         self.log("warn  the node uses one curve for all channels".into(), WARN);
                     }
                     if self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() }) {
-                        // Or the image would be stretched twice.
-                        self.stretch.mode = Mode::Linear;
+                        // Or the image would be stretched twice. Where it is known to be linear, the view
+                        // finds out by itself that it no longer is.
+                        if self.linear(after) != Some(true) {
+                            self.stretch.mode = Mode::Linear;
+                        }
                     }
                 }
             }
@@ -934,6 +937,18 @@ impl App {
         }
     }
 
+    /// An image that was stretched already needs no stretch in the view. Waits until that image is there.
+    fn follow_data(&mut self) {
+        let Some((id, _)) = self.target().filter(|_| self.shown.is_some() && self.waiting.is_none()) else { return };
+        let done = is_linear(&self.live.seen, id, &|n| self.file_linear(n)) == Some(false);
+        if std::mem::replace(&mut self.stretch.normalized, done) != done && self.stretch.mode == Mode::Autostretch {
+            if let Some(s) = &self.summary {
+                self.stretch.reset(&s.stats);
+            }
+            self.changed_at = Some(self.frame_start);
+        }
+    }
+
     /// Asks the engine for the viewed node when its pixels can have changed.
     fn request(&mut self) {
         self.request_plot();
@@ -1063,7 +1078,10 @@ impl App {
                 name: n.name.clone(),
                 detail,
                 depth: match n.kind {
-                    Kind::Write if n.inputs[0].is_some() => n.depth(self.depths.get(&flat).copied()),
+                    Kind::Write if n.inputs[0].is_some() => match target(&self.live.flat, id) {
+                        Some(p) => image_io::holds(&p, n.depth(self.depths.get(&flat).copied())),
+                        None => n.depth(self.depths.get(&flat).copied()),
+                    },
                     _ if n.output() == Some(Ty::Image) => self.depths.get(&flat).copied().unwrap_or(""),
                     _ => "",
                 },
@@ -1078,6 +1096,7 @@ impl App {
                 holds: n.group.is_some() || n.result.is_some(),
                 group: n.group.is_some(),
                 bound: n.binds.len(),
+                colors: n.kind.spec().only_color,
             }
         };
         let nodes = self.level.nodes.iter().map(node).collect();
@@ -1185,6 +1204,7 @@ impl eframe::App for App {
         self.run_bench(&ctx, dt, frame.info().cpu_usage.map(|s| s * 1e3));
         self.run_screenshot(&ctx);
         self.request();
+        self.follow_data();
         self.look_at_files(&ctx);
         self.fill_canvas();
         if self.memory_at.elapsed().as_secs() >= 2 {
@@ -1446,6 +1466,7 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         holds: false,
         group: false,
         bound: 0,
+        colors: false,
         name: n.name,
     };
     Ghost { kind, node, after, feeds, now: false }

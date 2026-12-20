@@ -176,21 +176,99 @@ fn has_extension(p: &Path, list: &[&str]) -> bool {
 pub const TIFF: &[&str] = &["tif", "tiff"];
 pub const FITS: &[&str] = &["fits", "fit", "fts"];
 
+pub const PNG: &[&str] = &["png"];
+pub const JPG: &[&str] = &["jpg", "jpeg"];
+
+/// Endings of all files that open.
+pub fn endings() -> Vec<&'static str> {
+    [TIFF, FITS, PNG, JPG].concat()
+}
+
 pub fn is_image(p: &Path) -> bool {
-    has_extension(p, TIFF) || has_extension(p, FITS)
+    has_extension(p, &endings())
+}
+
+/// The depth a file gets when this one is wanted. PNG has no floats, and JPG has 8 bits only.
+pub fn holds(path: &Path, depth: &'static str) -> &'static str {
+    match depth {
+        _ if has_extension(path, JPG) => "8",
+        "8" => "8",
+        _ if has_extension(path, PNG) => "16",
+        d => d,
+    }
 }
 
 pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
-    if has_extension(path, FITS) { read_fits(path, report) } else { read_tiff(path, report) }
+    if has_extension(path, FITS) {
+        read_fits(path, report)
+    } else if has_extension(path, TIFF) {
+        read_tiff(path, report)
+    } else {
+        read_photo(path, report)
+    }
+}
+
+/// The decoder of a PNG or JPG, how the camera was held, and what the file holds.
+fn open_photo(path: &Path) -> Result<(impl image::ImageDecoder, image::metadata::Orientation, Info), String> {
+    use image::ImageDecoder;
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let mut reader = image::ImageReader::open(path).map_err(|e| err(&e))?.with_guessed_format().map_err(|e| err(&e))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(4 << 30);
+    reader.limits(limits);
+    let mut dec = reader.into_decoder().map_err(|e| err(&e))?;
+    let turn = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let (mut w, mut h) = dec.dimensions();
+    if turn.to_exif() > 4 {
+        (w, h) = (h, w);
+    }
+    let color = dec.color_type();
+    let channels = if color.has_color() { 3 } else { 1 };
+    let depth = if color.bytes_per_pixel() / color.channel_count() > 1 { "16" } else { "8" };
+    Ok((dec, turn, Info { size: [w, h], channels, depth, middle: None }))
+}
+
+/// PNG and JPG, turned the way the camera was held.
+fn read_photo(path: &Path, report: Report) -> Result<Planes, String> {
+    let (dec, turn, Info { size, channels, depth, .. }) = open_photo(path)?;
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("{}: {e}", path.display()))?;
+    img.apply_orientation(turn);
+    report(0.5)?;
+    let split = |n: usize, v: &[f32]| -> Vec<Vec<f32>> {
+        (0..n).map(|c| v.iter().skip(c).step_by(n).copied().collect()).collect()
+    };
+    // The same numbers as in a TIFF.
+    let bytes = |v: Vec<u8>| v.into_iter().map(|x| x as f32 / 255.0).collect::<Vec<_>>();
+    let words = |v: Vec<u16>| v.into_iter().map(|x| x as f32 / 65535.0).collect::<Vec<_>>();
+    let all = match (channels, depth) {
+        (1, "8") => bytes(img.into_luma8().into_raw()),
+        (1, _) => words(img.into_luma16().into_raw()),
+        (_, "8") => bytes(img.into_rgb8().into_raw()),
+        _ => words(img.into_rgb16().into_raw()),
+    };
+    Ok(Planes { size, data: split(channels as usize, &all), depth })
 }
 
 /// Looks at the header and at a few pixels.
 pub fn info(path: &Path) -> Result<Info, String> {
     if has_extension(path, FITS) {
         let (mut f, info, stored) = open_fits(path)?;
-        return Ok(Info { middle: stored.some(&mut f, info.size).and_then(middle), ..info });
+        return Ok(Info { middle: stored.some(&mut f, &info).and_then(middle), ..info });
+    }
+    if !has_extension(path, TIFF) {
+        let (_, _, info) = open_photo(path)?;
+        // With 8 bits it cannot be linear anyway, so only the others are worth the time.
+        if info.depth == "8" {
+            return Ok(info);
+        }
+        let img = read_photo(path, &|_| Ok(()))?;
+        let step = img.data[0].len() / 20_000 + 1;
+        let some = (0..img.data[0].len()).step_by(step | 1).map(|i| brightness(&img.data, i)).collect();
+        return Ok(Info { middle: middle(some), ..info });
     }
     let (mut dec, info) = open_tiff(path)?;
+    let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).ok().flatten() == Some(2);
+    let samples = if planar { 1 } else { dec.colortype().map_or(1, |c| c.num_samples() as usize) };
     let (w, h) = dec.chunk_dimensions();
     let count = match &info.size {
         // A file in one piece would have to be read whole.
@@ -206,14 +284,26 @@ pub fn info(path: &Path) -> Result<Info, String> {
         else {
             continue;
         };
-        let step = v.len() / 2000 + 1;
-        some.extend(v.into_iter().step_by(step | 1));
+        let step = v.len() / samples / 2000 + 1;
+        some.extend(v.chunks_exact(samples).step_by(step | 1).map(luminance));
     }
     Ok(Info { middle: middle(some), ..info })
 }
 
+/// The brightness of a pixel: of its first three numbers, or of the only one.
+fn luminance(v: &[f32]) -> f32 {
+    if let [r, g, b, ..] = v { 0.2126 * r + 0.7152 * g + 0.0722 * b } else { v[0] }
+}
+fn brightness(planes: &[Vec<f32>], i: usize) -> f32 {
+    if let [r, g, b] = planes { luminance(&[r[i], g[i], b[i]]) } else { planes[0][i] }
+}
+
 fn middle(mut v: Vec<f32>) -> Option<f32> {
     v.retain(|v| v.is_finite());
+    // A black border, as alignment leaves it, says nothing about the image.
+    if v.iter().filter(|v| **v != 0.0).count() > v.len() / 10 {
+        v.retain(|v| *v != 0.0);
+    }
     let at = v.len() / 2;
     (!v.is_empty()).then(|| *v.select_nth_unstable_by(at, f32::total_cmp).1)
 }
@@ -230,9 +320,10 @@ pub fn list_folder(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![] };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).take(200).collect())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect())
         .unwrap_or_default();
     v.sort();
+    v.truncate(5000);
     v
 }
 
@@ -293,17 +384,22 @@ impl Stored {
         ((self.zero + self.scale * raw) / range) as f32
     }
 
-    /// Numbers from a few rows.
-    fn some(&self, f: &mut BufReader<std::fs::File>, [w, h]: [u32; 2]) -> Option<Vec<f32>> {
+    /// The brightness of pixels from a few rows.
+    fn some(&self, f: &mut BufReader<std::fs::File>, info: &Info) -> Option<Vec<f32>> {
+        let [w, h] = info.size;
         let bytes = self.bitpix.unsigned_abs() as usize / 8;
         let at = f.stream_position().ok()?;
         let mut row = vec![0u8; w as usize * bytes];
         let mut all = vec![];
         for i in 0..9u64 {
             let y = (2 * i + 1) * h as u64 / 18;
-            f.seek(std::io::SeekFrom::Start(at + y * row.len() as u64)).ok()?;
-            f.read_exact(&mut row).ok()?;
-            all.extend(row.chunks_exact(bytes).step_by(w as usize / 2000 + 1).map(|b| self.value(b)));
+            let mut planes: Vec<Vec<f32>> = vec![];
+            for c in 0..info.channels as u64 {
+                f.seek(std::io::SeekFrom::Start(at + (c * h as u64 + y) * row.len() as u64)).ok()?;
+                f.read_exact(&mut row).ok()?;
+                planes.push(row.chunks_exact(bytes).step_by(w as usize / 2000 + 1).map(|b| self.value(b)).collect());
+            }
+            all.extend((0..planes[0].len()).map(|i| brightness(&planes, i)));
         }
         Some(all)
     }
@@ -390,15 +486,18 @@ pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
     Ok(Planes { size, data, depth })
 }
 
-/// Writes TIFF or FITS, by extension. `depth` is "32F", "16" or "8". Integers clamp and round;
+/// Writes TIFF, FITS, PNG or JPG, by extension. `depth` is "32F", "16" or "8"; PNG and JPG make the best of
+/// it, see [`holds`]. Integers clamp and round;
 /// floats are written as they are. The file appears under its name only once it is complete.
 pub fn write(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
     if !is_image(path) {
-        return Err(format!("{}: use a .tif or .fits file name", path.display()));
+        return Err(format!("{}: use a .tif, .fits, .png or .jpg file name", path.display()));
     }
     let part = path.with_added_extension(format!("{}.part", std::process::id()));
     let result = if has_extension(path, FITS) {
         write_fits(&part, img, depth, report)
+    } else if !has_extension(path, TIFF) {
+        write_photo(&part, img, has_extension(path, PNG), depth, report)
     } else {
         write_tiff(&part, img, depth, report)
     };
@@ -448,6 +547,37 @@ fn write_tiff(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<
     };
     saved?;
     file.flush().map_err(|e| e.to_string()) // a full disk shows up here
+}
+
+fn write_photo(path: &Path, img: &Planes, png: bool, depth: &str, report: Report) -> Result<(), String> {
+    use image::{ExtendedColorType as Color, ImageEncoder, codecs};
+    let err = |e: image::ImageError| e.to_string();
+    let [w, h] = img.size;
+    let mono = img.data.len() == 1;
+    let values = || (0..img.data[0].len()).flat_map(|i| img.data.iter().map(move |p| p[i]));
+    let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
+    if !png && w.max(h) > 65535 {
+        return Err("a JPG cannot have more than 65535 pixels along a side".into());
+    }
+    if png && depth != "8" {
+        // The encoder takes words in the order of this computer.
+        let words: Vec<u16> = values().map(|v| quantize(v, 65535.0) as u16).collect();
+        report(0.3)?;
+        let color = if mono { Color::L16 } else { Color::Rgb16 };
+        let enc = codecs::png::PngEncoder::new(&mut file);
+        enc.write_image(bytemuck::cast_slice(&words), w, h, color).map_err(err)?;
+    } else {
+        let bytes: Vec<u8> = values().map(|v| quantize(v, 255.0) as u8).collect();
+        report(0.3)?;
+        let color = if mono { Color::L8 } else { Color::Rgb8 };
+        if png {
+            codecs::png::PngEncoder::new(&mut file).write_image(&bytes, w, h, color).map_err(err)?;
+        } else {
+            codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95).write_image(&bytes, w, h, color).map_err(err)?;
+        }
+    }
+    report(1.0)?;
+    file.flush().map_err(|e| e.to_string())
 }
 
 fn write_fits(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
@@ -661,6 +791,50 @@ mod tests {
     fn stats_ignore_non_finite() {
         let s = stats(&[1.0, 2.0, 3.0, f32::NAN, f32::INFINITY]);
         assert_eq!((s.median, s.max), (2.0, 3.0));
+    }
+
+    #[test]
+    fn png_and_jpg_go_out_and_come_back() {
+        for channels in [1, 3] {
+            let data: Vec<Vec<f32>> =
+                (0..channels).map(|c| (0..60 * 40).map(|i| (i + c * 500) as f32 / 4000.0).collect()).collect();
+            let img = Planes { size: [60, 40], data, depth: "32F" };
+            for (ext, depth, want, off) in
+                [("png", "32F", "16", 1.0 / 65535.0), ("png", "8", "8", 1.0 / 255.0), ("jpg", "16", "8", 0.03)]
+            {
+                let path = std::env::temp_dir().join(format!("photo-{}-{channels}-{depth}.{ext}", std::process::id()));
+                write(&path, &img, depth, &|_| Ok(())).unwrap();
+                let (i, got) = (info(&path), read(&path, &|_| Ok(())));
+                std::fs::remove_file(&path).unwrap();
+                let (i, got) = (i.unwrap(), got.unwrap());
+                assert_eq!((i.size, i.channels, i.depth), ([60, 40], channels as u32, want));
+                assert_eq!(
+                    (got.size, got.data.len(), got.depth, holds(&path, "32F")),
+                    ([60, 40], channels, want, if ext == "png" { "16" } else { "8" })
+                );
+                for (a, b) in img.data.iter().flatten().zip(got.data.iter().flatten()) {
+                    assert!((a - b).abs() <= off, "{ext} {depth}: {a} {b}");
+                }
+                assert_eq!(i.linear(), Some(false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_black_border_and_a_single_color_do_not_fool_the_guess() {
+        // Bright, but half of it is an empty border. Then one with nothing but blue, which is dark to the eye.
+        let border = vec![(0..40_000).map(|i| if i % 200 < 120 { 0.0 } else { 0.4 }).collect(); 3];
+        let blue = vec![vec![0.01; 40_000], vec![0.01; 40_000], vec![0.6; 40_000]];
+        for (data, linear) in [(border, false), (blue, true)] {
+            for ext in ["tif", "fits"] {
+                let path = std::env::temp_dir().join(format!("border-{}-{linear}.{ext}", std::process::id()));
+                write(&path, &Planes { size: [200, 200], data: data.clone(), depth: "32F" }, "32F", &|_| Ok(()))
+                    .unwrap();
+                let i = info(&path);
+                std::fs::remove_file(&path).unwrap();
+                assert_eq!(i.unwrap().linear(), Some(linear), "{ext}");
+            }
+        }
     }
 
     #[test]

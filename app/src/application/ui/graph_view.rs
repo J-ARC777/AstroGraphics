@@ -95,6 +95,8 @@ pub struct Node {
     pub group: bool,
     /// How many parameters data nodes drive.
     pub bound: usize,
+    /// Works on colors, so it leaves a mono image alone.
+    pub colors: bool,
 }
 
 impl Node {
@@ -254,6 +256,7 @@ impl Graph {
                 holds: false,
                 group: false,
                 bound: 0,
+                colors: false,
             });
         };
         // The graph from the Main window artboard.
@@ -509,6 +512,9 @@ impl Graph {
             let mut says = from.output?.says(from.channels, from.depth);
             if node.inputs[input] == Ty::Mask && from.channels.is_some_and(|c| c > 1) {
                 says = format!("{says}\n{NO_MASK}");
+            }
+            if self.lost(wire?) {
+                says = format!("{says}\n{NO_COLORS}");
             }
             return Some(format!("{says}\nfrom {}", from.name));
         }
@@ -1020,6 +1026,11 @@ impl Graph {
         self.nodes[w.to].inputs.get(w.input) == Some(&Ty::Mask) && self.nodes[w.from].channels.is_some_and(|c| c > 1)
     }
 
+    /// A mono image into a node that works on colors. It goes through unchanged.
+    fn lost(&self, w: &Wire) -> bool {
+        self.nodes[w.to].colors && w.input == 0 && self.nodes[w.from].channels == Some(1)
+    }
+
     fn wire_color(&self, from: usize) -> Color32 {
         let n = &self.nodes[from];
         // White lines next to white text would be too loud.
@@ -1060,6 +1071,10 @@ impl Graph {
             let color = if self.wrong(w) { ERROR } else { self.wire_color(w.from) };
             for run in split_at_crossings(pts, w.from, &verticals) {
                 let line = round_corners(&run, 6.0);
+                if self.lost(w) {
+                    fade(c, &line, pts);
+                    continue;
+                }
                 match ty.dash() {
                     Some((d, g)) => c.dashed(&line, 1.25, color, d, g),
                     None => c.line(&line, 1.25, color),
@@ -1074,6 +1089,24 @@ impl Graph {
 }
 
 const WIRE_MONO: Color32 = hex(0xd8d8d8);
+
+/// Why a node does nothing to a mono image.
+pub const NO_COLORS: &str = "This node works on colors. A mono image goes through it unchanged.";
+
+/// A wire that turns from mono to RGB on its way. `whole` is the wire, and `line` a part of it.
+fn fade(c: &Canvas, line: &[Pos2], whole: &[Pos2]) {
+    // Wires go from left to right, or around. How far a point is from both ends tells where it is.
+    let (a, b) = (whole[0], whole[whole.len() - 1]);
+    for q in line.windows(2) {
+        let parts = (q[0].distance(q[1]) / 12.0).ceil().max(1.0) as usize;
+        for k in 0..parts {
+            let [from, to] = [k, k + 1].map(|k| q[0].lerp(q[1], k as f32 / parts as f32));
+            let mid = from.lerp(to, 0.5);
+            let t = mid.distance(a) / (mid.distance(a) + mid.distance(b)).max(1.0);
+            c.line(&[from, to], 2.0, WIRE_MONO.lerp_to_gamma(RGB, t));
+        }
+    }
+}
 
 /// Why a wire from a color image to a mask is refused.
 pub const NO_MASK: &str = "A mask has one channel. Put CHANNEL EXTRACT or LUM RANGE in between.";

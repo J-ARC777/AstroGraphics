@@ -4,7 +4,7 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "WRITE",
     group: "BUFFER / IO",
-    about: "Saves its input as TIFF or FITS in a folder when you press EXPORT. It never writes over a file.",
+    about: "Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT. It never writes over a file.",
     words: "save export output file",
     class: Class::Buffer,
     inputs: &[Ty::Image],

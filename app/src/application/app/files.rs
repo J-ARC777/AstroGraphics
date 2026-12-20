@@ -20,7 +20,7 @@ impl App {
         } else if is_image(&path) {
             self.open(ctx, None, path);
         } else {
-            self.log(format!("error {}: only projects, TIFF and FITS open for now", path.display()), ERROR);
+            self.log(format!("error {}: only projects, TIFF, FITS, PNG and JPG open", path.display()), ERROR);
         }
     }
 
@@ -125,10 +125,10 @@ impl App {
     pub(super) fn pick_file(&mut self, ctx: &egui::Context, pick: Pick) {
         let name = self.project.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         self.background(ctx, move || {
-            let both: Vec<&str> = image_io::TIFF.iter().chain(image_io::FITS).copied().collect();
+            let all = image_io::endings();
             let dialog = rfd::FileDialog::new();
             let path = match pick {
-                Pick::Open(_) => dialog.add_filter("TIFF and FITS images", &both).pick_file(),
+                Pick::Open(_) => dialog.add_filter("Images", &all).pick_file(),
                 Pick::Folder { .. } => dialog.pick_folder(),
                 Pick::Project => dialog.add_filter("Projects", &[project::EXTENSION]).pick_file(),
                 Pick::SaveProject => dialog

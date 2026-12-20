@@ -355,6 +355,10 @@ impl App {
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
+            let first = node.inputs.first().copied().flatten().map(|i| self.flat_id(i));
+            if node.kind.spec().only_color && first.and_then(|i| self.channels.get(&i)) == Some(&1) {
+                ui.label(small(crate::application::ui::graph_view::NO_COLORS).color(WARN));
+            }
             ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
             self.about_file(ui, id, node);
             let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
@@ -555,10 +559,15 @@ impl App {
 
     /// Whether the image of a node is linear, if somebody said so or it can be guessed.
     pub(super) fn linear(&self, id: NodeId) -> Option<bool> {
-        is_linear(&self.live.seen, self.flat_id(id), &|n| match n.choice(1) {
+        is_linear(&self.live.seen, self.flat_id(id), &|n| self.file_linear(n))
+    }
+
+    /// What a Read File node says about its file, or what the file looks like.
+    pub(super) fn file_linear(&self, n: &crate::application::graph::doc::Node) -> Option<bool> {
+        match n.choice(1) {
             0 => self.files.get(n.path()).copied().flatten()?.linear(),
             c => Some(c == 1),
-        })
+        }
     }
 
     /// What helps when there is nothing to see: an image to open, or another way to look.
@@ -599,10 +608,17 @@ impl App {
             ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
             badge(ui, "VIEW STRETCH", WARN);
             let before = self.stretch.mode;
+            let normalized = self.stretch.normalized;
             egui::ComboBox::from_id_salt("mode")
                 .width(130.0)
-                .selected_text(if before == Mode::Linear { "LINEAR" } else { "AUTOSTRETCH" })
+                .selected_text(if self.stretch.auto() { "AUTOSTRETCH" } else { "LINEAR" })
                 .show_ui(ui, |ui| {
+                    if normalized {
+                        ui.label(quiet(
+                            "The image is normalized,\nso there is nothing to stretch.\nRead File can say otherwise.",
+                        ));
+                        return;
+                    }
                     ui.selectable_value(&mut self.stretch.mode, Mode::Linear, "LINEAR");
                     ui.selectable_value(&mut self.stretch.mode, Mode::Autostretch, "AUTOSTRETCH");
                 });
