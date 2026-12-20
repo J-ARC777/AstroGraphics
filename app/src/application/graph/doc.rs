@@ -995,6 +995,10 @@ impl<'a> Channels<'a> {
                 crate::application::spec::Channels::Same => first,
                 crate::application::spec::Channels::One => Some(1),
                 crate::application::spec::Channels::Three => Some(3),
+                crate::application::spec::Channels::Count(f) => match [1, 3].map(|c| f(n, c)) {
+                    [a, b] if a == b => Some(a),
+                    _ => first.map(|c| f(n, c)),
+                },
                 crate::application::spec::Channels::Most => most(&|_| true),
             },
             _ => None,
@@ -1042,10 +1046,7 @@ impl<'a> Depths<'a> {
             from.into_iter().filter_map(|i| self.of(doc, i)).max_by_key(|d| bits(d))
         };
         let d = match n.kind {
-            Kind::BitDepth => {
-                let to = if n.float(0) <= 8.0 { "8" } else { "16" };
-                Some(d.filter(|d| bits(d) <= bits(to)).unwrap_or(to))
-            }
+            Kind::BitDepth => Some(["8", "16", "32F"][n.choice(0)]),
             _ => d,
         };
         self.memo.insert(at, d);
@@ -1464,9 +1465,10 @@ mod tests {
         assert_eq!((of(&d, 4), of(&d, 1)), (Some("32F"), Some("16")));
         let round = d.add(Kind::BitDepth, Pos2::ZERO);
         d.node_mut(round).unwrap().inputs[0] = Some(1);
-        assert_eq!(of(&d, round), Some("8"));
-        d.node_mut(round).unwrap().params[0] = Value::Float(16.0);
-        assert_eq!(of(&d, round), Some("16"));
+        for (i, want) in ["8", "16", "32F"].into_iter().enumerate() {
+            d.node_mut(round).unwrap().params[0] = Value::Choice(i);
+            assert_eq!(of(&d, round), Some(want));
+        }
         assert_eq!(d.nodes[&5].depth(None), "32F");
     }
 

@@ -3,7 +3,7 @@ use egui::{Frame, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
-use crate::application::params::{Scale, in_name};
+use crate::application::params::{OFF_ON, Scale, in_name};
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
 use crate::application::ui::slider::{Change, Slide, slider};
@@ -80,6 +80,14 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     Some(Change::Reset) => edits.push(Edit::Reset { id, params: vec![i] }),
                     None => {}
                 }
+            }
+            (ParamKind::Choice(options), Value::Choice(v)) if *options == OFF_ON => {
+                ui.horizontal(|ui| {
+                    ui.label(quiet(format!("{:<10}", p.name)));
+                    if toggle(ui, *v == 1, options[*v]).clicked() {
+                        set(Value::Choice(1 - v));
+                    }
+                });
             }
             (ParamKind::Choice(options), Value::Choice(v)) => {
                 ui.horizontal(|ui| {

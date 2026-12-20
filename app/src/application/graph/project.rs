@@ -14,7 +14,7 @@ use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -113,6 +113,16 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             if matches!(word, "node" | "view" | "graph")
                 && let (Some((id, mut n)), Some((nodes, _))) = (last.take(), &mut open)
             {
+                // Until version 4, Channel Extract made these too.
+                if version <= 4 && n.kind == Kind::Extract {
+                    match before.first().map_or("", |s| s.as_str()) {
+                        "luminance" | "maximum" => n.kind = Kind::ToLuminance,
+                        "saturation" => {
+                            return Err(format!("{}: the app can no longer extract the saturation", n.name));
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(f) = older(&n) {
                     f(std::mem::take(&mut before)).iter().try_for_each(|t| set(&mut n, t))?;
                 }
@@ -146,6 +156,8 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     let w: Vec<&str> = rest.splitn(5, ' ').collect();
                     let [n, kind, x, y, name] = w[..] else { return Err("a node line is incomplete".into()) };
                     let kind = Kind::from_id(kind).ok_or_else(|| format!("unknown kind of node \"{kind}\""))?;
+                    // What Bit Depth did until version 4 is the job of Threshold now.
+                    let kind = if version <= 4 && kind == Kind::BitDepth { Kind::Threshold } else { kind };
                     let mut node = Node::new(kind, name.into(), pos2(number(x)?, number(y)?));
                     node.inputs.clear();
                     node.params.clear();
@@ -334,7 +346,7 @@ mod tests {
         let head = format!("{HEAD} {VERSION}");
         for (from, to) in [
             (head.as_str(), "hello"),
-            (&head, "node-editor project 5"),
+            (&head, "node-editor project 6"),
             ("node 1 exposure", "node 0 exposure"),
             ("node 1 exposure", "node 1 teapot"),
             ("node 1 exposure", "node x exposure"),
@@ -422,5 +434,26 @@ mod tests {
         let mut d = Doc::starter();
         let mut set = |v| History::default().run(&mut d, Edit::Set { id: 1, param: 0, value: f(v) }).is_ok();
         assert!(set(5.0) && !set(-9.5));
+    }
+
+    #[test]
+    fn nodes_that_were_split_up_still_open() {
+        let old = |node: &str| {
+            let text =
+                format!("{HEAD} 4\ngraph\nnode 0 read_file 0 0 A\n  set \"\"\n  set auto\nnode 1 {node}  in 0 0\n");
+            let d = from_text(&text, Path::new(""))?;
+            assert!(from_text(&to_text(&d, Path::new("")), Path::new("")).unwrap() == d);
+            Ok::<_, String>(d.nodes[&1].clone())
+        };
+        let (c, f) = (Value::Choice, Value::Float);
+        let n = old("bit_depth 0 0 B\n  set 4\n  set on\n").unwrap();
+        assert_eq!((n.kind, &n.params[..]), (Kind::Threshold, &[f(4.0), c(1), f(0.5)][..]));
+        let n = old("extract_channel 0 0 B\n  set green\n").unwrap();
+        assert_eq!((n.kind, &n.params[..]), (Kind::Extract, &[c(0), c(1), c(0)][..]));
+        let n = old("extract_channel 0 0 B\n  set luminance\n").unwrap();
+        assert_eq!((n.kind, &n.params[0]), (Kind::ToLuminance, &c(0)));
+        let n = old("extract_channel 0 0 B\n  set maximum\n").unwrap();
+        assert_eq!((n.kind, &n.params[0]), (Kind::ToLuminance, &c(3)));
+        assert!(old("extract_channel 0 0 B\n  set saturation\n").unwrap_err().contains("saturation"));
     }
 }

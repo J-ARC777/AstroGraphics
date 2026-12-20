@@ -800,6 +800,7 @@ impl<'a> Cooker<'a> {
             Channels::Same => channels,
             Channels::One => 1,
             Channels::Three => 3,
+            Channels::Count(f) => f(node, channels),
             Channels::Most => inputs.iter().skip(1).flatten().map(|i| i.channels).fold(channels, u32::max),
         };
         let code = node.kind as usize;

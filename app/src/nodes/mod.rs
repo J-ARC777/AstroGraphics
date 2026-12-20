@@ -28,6 +28,7 @@ pub mod adjust {
     pub mod saturation;
     pub mod scnr;
     pub mod shadows_highlights;
+    pub mod threshold;
     pub mod vignette;
     pub mod white_balance;
 }
@@ -61,6 +62,8 @@ pub mod channel {
     pub mod extract;
     pub mod lum_insert;
     pub mod mixer;
+    pub mod swizzle;
+    pub mod to_luminance;
 }
 pub mod mask {
     pub mod color_range;
@@ -122,6 +125,7 @@ nodes! {
     Rotate = adjust::rotate,
     Resample = adjust::resample,
     BitDepth = adjust::bit_depth,
+    Threshold = adjust::threshold,
     Blur = filter::blur,
     StarNet = filter::starnet,
     BoxBlur = filter::box_blur,
@@ -142,7 +146,9 @@ nodes! {
     Asinh = stretch::asinh,
     Blend = channel::blend,
     Extract = channel::extract,
+    ToLuminance = channel::to_luminance,
     Combine = channel::combine,
+    Swizzle = channel::swizzle,
     Mixer = channel::mixer,
     LumInsert = channel::lum_insert,
     Luma = mask::luma,

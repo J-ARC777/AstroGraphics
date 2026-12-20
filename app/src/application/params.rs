@@ -74,19 +74,26 @@ impl Scale {
 pub struct Param {
     pub name: &'static str,
     pub kind: ParamKind,
+    /// The option that a new node has.
+    first: usize,
 }
 
 impl Param {
     pub fn default(&self) -> Value {
         match self.kind {
             ParamKind::Float { default, .. } => Value::Float(default),
-            ParamKind::Choice(_) => Value::Choice(0),
+            ParamKind::Choice(_) => Value::Choice(self.first),
             ParamKind::Open | ParamKind::Folder => Value::Path(PathBuf::new()),
             ParamKind::Name => Value::Expr(String::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
             ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
         }
+    }
+
+    pub const fn first(mut self, option: usize) -> Self {
+        self.first = option;
+        self
     }
 
     /// What project files may hold from before the range of the slider got smaller.
@@ -189,13 +196,13 @@ pub const fn dark(name: &'static str, min: f32, max: f32, default: f32, decimals
     scaled(name, min, max, default, decimals, Scale::Dark)
 }
 pub const fn scaled(name: &'static str, min: f32, max: f32, default: f32, decimals: usize, scale: Scale) -> Param {
-    Param { name, kind: ParamKind::Float { min, max, default, decimals, scale, loads: [min, max] } }
+    param(name, ParamKind::Float { min, max, default, decimals, scale, loads: [min, max] })
 }
-/// The first option is the default.
+/// The first option is the default, or the one that [`Param::first`] names.
 pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Param {
-    Param { name, kind: ParamKind::Choice(options) }
+    param(name, ParamKind::Choice(options))
 }
 pub const fn param(name: &'static str, kind: ParamKind) -> Param {
-    Param { name, kind }
+    Param { name, kind, first: 0 }
 }
 pub const OFF_ON: &[&str] = &["Off", "On"];

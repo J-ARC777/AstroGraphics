@@ -25,7 +25,7 @@ use crate::application::menus::{Cmd, MENUS, NODES, SHORTCUTS};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
-use crate::application::spec::{self, Behind, Class, Ty};
+use crate::application::spec::{Behind, Class, Ty};
 use crate::application::ui::graph_view::{Ghost, Graph, Node, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
 use crate::application::ui::search::{Did, Search};
@@ -1353,7 +1353,7 @@ impl App {
                 let new = crate::application::graph::doc::Node::new(kind, String::new(), egui::Pos2::ZERO);
                 let fits = new.output().zip(socket).is_some_and(|(o, s)| crate::application::graph::doc::accepts(o, s));
                 // Of the nodes that make images, only those whose result can do as a mask.
-                let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels == spec::Channels::One;
+                let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels.of_new(kind) == Some(1);
                 fits && (socket != Some(Ty::Mask) || one)
             }
         }

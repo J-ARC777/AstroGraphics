@@ -1133,7 +1133,14 @@ fn color_nodes_match_their_formulas() {
     check(Kind::ColorBalance, &[("lift_r", F(0.1)), ("gain_g", F(1.5)), ("gamma_b", F(2.0))], &|v| {
         [v[0] + 0.1 * (1.0 - v[0]), v[1] * 1.5, v[2].sqrt()]
     });
-    check(Kind::BitDepth, &[("bits", F(4.0))], &|v| v.map(|v| (v * 15.0 + 0.5).floor() / 15.0));
+    check(Kind::Threshold, &[("bits", F(4.0))], &|v| v.map(|v| (v * 15.0 + 0.5).floor() / 15.0));
+    check(Kind::Threshold, &[("threshold", F(0.3))], &|v| v.map(|v| if v >= 0.3 { 1.0 } else { 0.0 }));
+    for (i, top) in [(0, 255.0f32), (1, 65535.0)] {
+        check(Kind::BitDepth, &[("depth", C(i))], &|v| v.map(|v| (v * top + 0.5).floor() / top));
+    }
+    check(Kind::BitDepth, &[("depth", C(2))], &|v| v);
+    check(Kind::Swizzle, &[("red", C(2)), ("green", C(3)), ("blue", C(5))], &|v| [v[2], lum(v), 1.0]);
+    check(Kind::Extract, &[("blue", C(1))], &|v| [v[0], 0.0, v[2]]);
     // A turn by a third moves the channels on; the brightness stays.
     let (d, id) = only(&f, Kind::Hsl, &[("hue", F(120.0))]);
     let got = render(&e, &d, id).unwrap();
@@ -1265,10 +1272,25 @@ fn channels_come_apart_and_together() {
     let e = engine(1 << 30);
     let (mut d, r) = only(&f, Kind::Extract, &[]);
     let mut ids = vec![r];
-    for c in 1..4 {
+    for c in 1..3 {
         let id = d.add(Kind::Extract, Default::default());
         let n = d.node_mut(id).unwrap();
-        (n.inputs[0], n.params[0]) = (Some(0), C(c));
+        n.inputs[0] = Some(0);
+        n.params = (0..3).map(|i| C((i == c) as usize)).collect();
+        ids.push(id);
+    }
+    let lum = |v: [f32; 3]| 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+    for (mode, want) in
+        [(1, &|v: [f32; 3]| (v[0] + v[1] + v[2]) / 3.0), (2, &|v| v[0]), (3, &|v| v[0].max(v[1]).max(v[2])), (0, &lum)]
+            as [(usize, &dyn Fn([f32; 3]) -> f32); 4]
+    {
+        let id = d.add(Kind::ToLuminance, Default::default());
+        let n = d.node_mut(id).unwrap();
+        (n.inputs[0], n.params) = (Some(0), vec![C(mode), F(1.0), F(0.0), F(0.0)]);
+        let got = render(&e, &d, id).unwrap();
+        assert_eq!(got.data.len(), 1);
+        close(&got, |_, i| want([0, 1, 2].map(|c| img.data[c][i])), 1e-6);
+        ids.truncate(3);
         ids.push(id);
     }
     let all = d.add(Kind::Combine, Default::default());

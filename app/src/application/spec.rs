@@ -83,7 +83,7 @@ pub const MASK: Spec =
     Spec { class: Class::Mask, inputs: &[Ty::Image], output: Some(Ty::Mask), channels: Channels::One, ..OP };
 
 /// Channels of the result.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy)]
 pub enum Channels {
     /// As the first input.
     Same,
@@ -91,6 +91,20 @@ pub enum Channels {
     Three,
     /// As the image input that has most.
     Most,
+    /// The parameters decide, with the channels of the first input.
+    Count(fn(&Node, u32) -> u32),
+}
+
+impl Channels {
+    /// How many a new node of this kind makes from a color image, unless that depends on more.
+    pub fn of_new(self, kind: Kind) -> Option<u32> {
+        match self {
+            Channels::One => Some(1),
+            Channels::Three => Some(3),
+            Channels::Count(f) => Some(f(&Node::new(kind, String::new(), Default::default()), 3)),
+            Channels::Same | Channels::Most => None,
+        }
+    }
 }
 
 pub type Older = fn(Vec<String>) -> Vec<String>;

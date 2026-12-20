@@ -3,7 +3,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
-use crate::application::spec::{Channels, Class, Ty};
+use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::*;
 
 pub struct Search {
@@ -333,11 +333,11 @@ fn detail(ui: &mut Ui, k: Kind) {
     });
     line(ui, "OUT", &mut |ui| match node.output() {
         Some(ty) => {
-            let (channels, name) = match (ty, k.spec().channels) {
+            let (channels, name) = match (ty, k.spec().channels.of_new(k)) {
                 (Ty::Mask, _) => (None, "MASK"),
                 (Ty::Points, _) => (None, "POINTS"),
-                (_, Channels::One) => (Some(1), "MONO"),
-                (_, Channels::Three) => (Some(3), "RGB"),
+                (_, Some(1)) => (Some(1), "MONO"),
+                (_, Some(_)) => (Some(3), "RGB"),
                 _ => (None, "IMAGE"),
             };
             let (glyph, color) = ty.socket(channels);
