@@ -93,7 +93,14 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "add" => {
             count(1..=3)?;
             let pos = match words[1..] {
-                [] => middle,
+                [] => {
+                    // Not over another node.
+                    let mut p = middle;
+                    while doc.nodes.values().any(|n| (n.pos.x - p.x).abs() < 320.0 && (n.pos.y - p.y).abs() < 130.0) {
+                        p.y += 150.0;
+                    }
+                    p
+                }
                 [x, y] => pos2(number(x)?, number(y)?),
                 _ => return Err(usage()),
             };
@@ -271,14 +278,14 @@ mod tests {
         d
     }
     fn line(s: &str) -> Result<Line, String> {
-        parse(&doc(), s, pos2(7.0, 8.0))
+        parse(&doc(), s, pos2(7.0, 2000.0))
     }
 
     #[test]
     fn the_console_text_of_every_edit_can_be_typed() {
         let d = doc();
         for e in [
-            Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 8.0) },
+            Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 2000.0) },
             Edit::Insert { kind: Kind::Math, after: 1 },
             Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::After(1) },
             Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::From(1) },
@@ -322,6 +329,13 @@ mod tests {
             let text = e.text(&d);
             assert_eq!(line(&text), Ok(Line::Edit(e)), "{text}");
         }
+    }
+
+    #[test]
+    fn a_new_node_does_not_cover_another() {
+        let d = doc();
+        let Ok(Line::Edit(Edit::Add { pos, .. })) = parse(&d, "add curves", Pos2::ZERO) else { panic!() };
+        assert!(d.nodes.values().all(|n| (n.pos.x - pos.x).abs() >= 320.0 || (n.pos.y - pos.y).abs() >= 130.0));
     }
 
     #[test]
