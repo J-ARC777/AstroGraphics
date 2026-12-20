@@ -223,77 +223,6 @@ impl App {
         }
     }
 
-    pub(super) fn filmstrip(&mut self, ui: &mut Ui) {
-        header(ui, "FILMSTRIP", |_| ());
-        let (mut open, mut pick) = (None, None);
-        section(ui, "FILES", |ui| {
-            let (current, files) = &self.folder;
-            let Some(dir) = current.parent() else {
-                ui.label(quiet("No folder open"));
-                return;
-            };
-            ui.add(egui::Label::new(quiet(dir.display().to_string())).truncate());
-            egui::ScrollArea::vertical().max_height(ui.available_height() * 0.6).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
-                    for path in files {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        if thumb(ui, &name, path == current) {
-                            open = Some(path.clone());
-                        }
-                    }
-                });
-            });
-        });
-        section(ui, "SUBGRAPHS", |ui| {
-            // StarNet results hold finished pixels, as merged subgraphs do.
-            let all = self.doc.find_all(&|n| n.group.is_some() || n.result.is_some());
-            if all.is_empty() {
-                ui.label(quiet("None yet"))
-                    .on_hover_text("Drop an image here, or select nodes and press Ctrl+G or F9.");
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for path in all {
-                    let (id, above) = path.split_last().unwrap();
-                    let n = &self.doc.level(above).unwrap().nodes[id];
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0 * above.len() as f32);
-                        let on = self.path.starts_with(&path) || self.path == above && self.level.viewed == Some(*id);
-                        let tip = "Click to view it. Double-click to open it.";
-                        let button = toggle(ui, on, &n.name).on_hover_text(format!("{}\n{tip}", n.summary()));
-                        // Quick clicks elsewhere just before count as well.
-                        if (button.double_clicked() || button.triple_clicked()) && n.group.is_some() {
-                            pick = Some((path.clone(), true));
-                        } else if button.clicked() {
-                            pick = Some((path.clone(), false));
-                        }
-                        if self.live.stale.contains(&path) {
-                            badge(ui, "STALE", WARN);
-                        } else if n.is_merged() {
-                            badge(ui, "BAKED", BUFFER);
-                        }
-                    });
-                }
-            });
-        });
-        match pick {
-            Some((path, true)) => self.go(path, None),
-            Some((path, false)) => {
-                let (id, above) = path.split_last().unwrap();
-                if self.path != above {
-                    self.go(above.to_vec(), None);
-                }
-                self.graph.select(Some(*id));
-                let ctx = ui.ctx().clone();
-                self.run_edits(&ctx, vec![Edit::View(*id)]);
-            }
-            None => {}
-        }
-        if let Some(p) = open {
-            self.open(ui.ctx(), None, p);
-        }
-    }
-
     pub(super) fn properties(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
         let (mut edits, mut ask, mut enter) = (vec![], None, None);
@@ -650,7 +579,10 @@ impl App {
             if changed {
                 self.changed_at = Some(self.frame_start);
             }
-            let button = ui.add_enabled(self.shown.is_some(), egui::Button::new("APPLY AS NODE"));
+            let button = ui.add_enabled(
+                self.shown.is_some(),
+                egui::Button::new(if room > 340.0 { "APPLY AS NODE" } else { "APPLY" }),
+            );
             if button.on_hover_text("Adds an MTF Stretch node that does what the view does (Ctrl+Shift+A)").clicked() {
                 let ctx = ui.ctx().clone();
                 self.run(&ctx, Cmd::ApplyView);
@@ -701,7 +633,7 @@ impl App {
         header(ui, "GRAPH", |ui| {
             // The buttons at the right keep their place.
             let all = ui.available_width();
-            let room = (all - if all > 500.0 { 360.0 } else { 220.0 }).max(90.0);
+            let room = (all - if all > 500.0 { 390.0 } else { 250.0 }).max(90.0);
             let strip = egui::ScrollArea::horizontal().id_salt("tabs").max_width(room).auto_shrink([true, true]);
             strip.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -723,9 +655,10 @@ impl App {
                         }
                         ui.add_space(4.0);
                     }
-                    new = ui.button("+").on_hover_text("New graph, next to the others in MAIN").clicked();
                 });
             });
+            // Always in reach, however many tabs there are.
+            new = ui.button("+").on_hover_text("New graph, next to the others in MAIN").clicked();
             ui.with_layout(rtl(), |ui| {
                 let g = &mut self.graph;
                 let mid = vec2(ui.max_rect().width() * 0.5, 150.0);
@@ -791,46 +724,6 @@ pub(super) fn hotkey(name: &str) -> egui::text::LayoutJob {
     job.append(&name[..1], 0.0, first);
     job.append(&name[1..], 0.0, format);
     job
-}
-
-pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    let id = ui.make_persistent_id(title);
-    let mut open = ui.data(|d| d.get_temp(id).unwrap_or(true));
-    let frame = Frame::NONE.fill(RAISED).inner_margin(Margin::symmetric(10, 4));
-    let bar = frame.show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = 20.0;
-            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            let tri =
-                if open { [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)] } else { [(-2.0, -4.0), (3.0, 0.0), (-2.0, 4.0)] };
-            let points = tri.map(|(x, y)| r.center() + vec2(x, y)).into();
-            ui.painter().add(egui::Shape::convex_polygon(points, QUIET, Stroke::NONE));
-            ui.add(egui::Label::new(quiet(title).extra_letter_spacing(1.0)).selectable(false));
-        });
-    });
-    if ui.interact(bar.response.rect, id, Sense::click()).clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if open {
-        Frame::NONE.inner_margin(Margin::symmetric(10, 8)).show(ui, add);
-    }
-}
-
-/// File tile; returns true when clicked. Thumbnail images come later.
-pub(super) fn thumb(ui: &mut Ui, name: &str, current: bool) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(72.0, 70.0), Sense::click());
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    let edge = if current || resp.hovered() { TEXT } else { BORDER };
-    p.rect(r.with_max_y(r.top() + 48.0), 0.0, CHIP, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let text = r.with_min_y(r.top() + 52.0);
-    if current {
-        p.rect_filled(text, 0.0, TEXT);
-    }
-    let ink = if current { BG } else { TEXT };
-    p.text(text.left_top() + vec2(2.0, 0.0), egui::Align2::LEFT_TOP, name, regular(13.0), ink);
-    resp.on_hover_text(name).clicked()
 }
 
 /// A line of text over the viewer with a button that helps. True when that is pressed.

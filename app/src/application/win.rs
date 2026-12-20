@@ -14,6 +14,8 @@ unsafe extern "system" {
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     fn GetLocalTime(time: *mut [u16; 8]);
     fn GetCurrentProcess() -> isize;
+    fn GetCurrentThread() -> isize;
+    fn SetThreadPriority(thread: isize, priority: i32) -> i32;
     fn SetProcessInformation(process: isize, class: i32, info: *const [u32; 3], size: u32) -> i32;
 }
 
@@ -47,6 +49,13 @@ pub fn full_speed() {
     let state = [1u32, 1, 0];
     // SAFETY: `state` matches PROCESS_POWER_THROTTLING_STATE, three u32 values.
     unsafe { SetProcessInformation(GetCurrentProcess(), POWER_THROTTLING, &state, size_of_val(&state) as u32) };
+}
+
+/// Lets this thread work only where others leave time for it, on the disk too.
+pub fn stay_behind() {
+    const BACKGROUND: i32 = 0x10000;
+    // SAFETY: takes the handle of the current thread, which is always valid, and a documented mode.
+    unsafe { SetThreadPriority(GetCurrentThread(), BACKGROUND) };
 }
 
 /// System memory in GB: (used, total).

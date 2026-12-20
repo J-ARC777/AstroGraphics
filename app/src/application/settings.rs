@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     file: PathBuf,
     pub results: PathBuf,
+    /// Small pictures of files that were in the filmstrip.
+    pub thumbs: PathBuf,
     /// The user's StarNet program.
     pub starnet: Option<PathBuf>,
     /// Size of everything in the window. 1 is the size of the design.
@@ -47,6 +49,7 @@ impl Settings {
         Self {
             file,
             results: data.join("results"),
+            thumbs: data.join("thumbs"),
             starnet,
             scale,
             grid,

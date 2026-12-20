@@ -66,6 +66,7 @@ impl App {
         (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
         self.errors.clear();
+        self.strip.forget();
         self.written.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
@@ -104,7 +105,7 @@ impl App {
             let there = self.doc.find_all(&|n| n.kind == Kind::Read && n.path() == path);
             let inside = there.into_iter().find(|p| p.len() > 1).map(|p| p[..p.len() - 1].to_vec());
             let place = inside.or_else(|| {
-                self.edit(Edit::Import(path.clone())).then(|| self.doc.last_added()).flatten().map(|id| vec![id])
+                self.edit(Edit::Import(path.clone(), None)).then(|| self.doc.last_added()).flatten().map(|id| vec![id])
             });
             let Some(place) = place else { return };
             self.go(place, None);

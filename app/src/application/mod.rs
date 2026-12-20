@@ -12,5 +12,6 @@ pub mod params;
 pub mod play;
 pub mod settings;
 pub mod spec;
+pub mod thumbs;
 pub mod ui;
 pub mod win;

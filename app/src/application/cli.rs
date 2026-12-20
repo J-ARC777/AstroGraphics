@@ -40,7 +40,7 @@ const USAGE: &[&str] = &[
     "connect <node> <node>[:input]",
     "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
     "disconnect <node>[:input]",
-    "import <image>     output <node>",
+    "import <image>     import \"<image>\" x y     output <node>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
     "open <file>     save <file>     export [node]",
@@ -143,7 +143,18 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "bypass" => Edit::Bypass(one()?),
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
-        "import" if !rest.is_empty() => Edit::Import(unquote(rest).into()),
+        "import" if !rest.is_empty() => {
+            // A place comes after the quotes.
+            let parts = rest.strip_prefix('"').and_then(|r| r.split_once('"'));
+            let place = parts.and_then(|(path, after)| {
+                let (x, y) = after.trim().split_once(' ')?;
+                Some((path, pos2(x.parse().ok()?, y.trim().parse().ok()?)))
+            });
+            match place {
+                Some((path, at)) => Edit::Import(path.into(), Some(at)),
+                None => Edit::Import(unquote(rest).into(), None),
+            }
+        }
         "add_row" => Edit::AddRow(one()?),
         "remove_row" => {
             count(2..=2)?;
@@ -294,7 +305,8 @@ mod tests {
             Edit::Bypass(2),
             Edit::Freeze(2),
             Edit::Output(2),
-            Edit::Import(r"D:\my images\m 42.tif".into()),
+            Edit::Import(r"D:\my images\m 42.tif".into(), None),
+            Edit::Import(r"D:\my images\m 42.tif".into(), Some(pos2(-20.0, 300.0))),
             Edit::AddRow(4),
             Edit::RemoveRow { id: 4, row: 1 },
             Edit::DeleteAll(vec![1, 2]),

@@ -1159,6 +1159,19 @@ impl<'a> Cooker<'a> {
         Ok(Plot { bins, picture, size })
     }
 
+    /// A picture for the filmstrip, from a cook at a small size.
+    pub(super) fn thumb(&mut self, doc: &Doc, id: NodeId, linear: Option<bool>) -> Cook<egui::ColorImage> {
+        const SIDE: u32 = crate::application::thumbs::SIDE;
+        let size = self.size(doc, id)?;
+        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 2 * SIDE).unwrap_or(6);
+        self.timed = false;
+        self.count(doc, &[id]);
+        let img = self.cook_part(doc, id, Area::ALL)?;
+        self.flush(1)?;
+        let all = self.read_back(id, &img)?.shrunk(SIDE);
+        Ok(crate::application::ui::viewer::picture(&all.data, all.size, linear))
+    }
+
     /// The largest value of each channel, and an even sample of the pixels with its width and height.
     pub(super) fn samples(&mut self, img: &Arc<Img>) -> Cook<(Vec<f32>, Vec<f32>, [usize; 2])> {
         self.flush(1)?;

@@ -174,6 +174,8 @@ pub struct Graph {
     pub fit: bool,
     /// How strong the lines behind the nodes are, from 0 to 1.
     pub grid: f32,
+    /// The node that takes what is dragged over it.
+    pub mark: Option<NodeId>,
     drag: Option<Drag>,
     /// Where the context menu was opened, and on which node.
     menu: (Pos2, Option<NodeId>),
@@ -226,6 +228,7 @@ impl Graph {
             pan: vec2(14.0, 10.0),
             fit: true,
             grid: 0.0,
+            mark: None,
             drag: None,
             menu: (Pos2::ZERO, None),
             ask: false,
@@ -591,6 +594,10 @@ impl Graph {
         ((p - canvas.min - self.pan) / self.zoom).to_pos2()
     }
 
+    pub fn node_under(&self, canvas: Rect, p: Pos2) -> Option<NodeId> {
+        self.node_at(self.under(canvas, p)).map(|n| n.id)
+    }
+
     /// Center of the canvas in graph units, for nodes added from a menu.
     pub fn center(&self, size: Vec2) -> Pos2 {
         ((size * 0.5 - self.pan) / self.zoom - vec2(W, H) * 0.5).to_pos2()
@@ -832,6 +839,9 @@ impl Graph {
                 self.paint_node(&c, n, readable);
                 self.paint_sockets(&c, i);
             }
+        }
+        if let Some(i) = self.mark.and_then(|id| self.index(id)) {
+            c.frame(self.nodes[i].rect().expand(4.0), [9.0; 4], 3.0, FOCUS);
         }
         if let (Some(Drag::Box(from)), Some(to)) = (self.drag, pointer) {
             c.frame(Rect::from_two_pos(from, to), [0.0; 4], 1.0, FOCUS);

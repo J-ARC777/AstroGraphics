@@ -115,6 +115,24 @@ impl Stretch {
     }
 }
 
+/// A small picture of some data: as autostretch shows it with linked channels, or as it is when it is not
+/// linear.
+pub fn picture(data: &[Vec<f32>], size: [u32; 2], linear: Option<bool>) -> egui::ColorImage {
+    let mut s = Stretch { mode: Mode::Autostretch, normalized: linear == Some(false), ..Stretch::start() };
+    let stats: Vec<Stats> = data.iter().map(|p| crate::application::io::image_io::stats(p)).collect();
+    s.reset(&stats);
+    let [lo, hi, mid] = s.params();
+    let shade = |c: usize, v: f32| {
+        let x = ((v - lo[c]) / (hi[c] - lo[c]).max(1e-7)).clamp(0.0, 1.0);
+        if v.is_finite() { (mtf(mid[c], x) * 255.0).round() as u8 } else { 0 }
+    };
+    let pixel = |i: usize| {
+        let [r, g, b] = [0, 1, 2].map(|c| c.min(data.len() - 1)).map(|c| shade(c, data[c][i]));
+        Color32::from_rgb(r, g, b)
+    };
+    egui::ColorImage::new(size.map(|v| v as usize), (0..data[0].len()).map(pixel).collect())
+}
+
 pub const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
 
 /// A newer image that is done only in a part. It covers the older whole one there.

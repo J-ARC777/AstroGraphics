@@ -38,8 +38,10 @@ mod files;
 mod panels;
 mod script;
 mod sizes;
+mod strip;
 
 use sizes::*;
+use strip::Strip;
 
 pub struct App {
     gpu: egui_wgpu::RenderState,
@@ -160,6 +162,8 @@ pub struct App {
     /// The window with the menu for new nodes.
     search_in: ViewportId,
     graph_rect: Rect,
+    image_rect: Rect,
+    strip: Strip,
     bench: Option<Bench>,
     play: Option<Play>,
     args: Args,
@@ -244,7 +248,9 @@ const WELCOME: &str = "Drop an image here, or press Ctrl+O. It gets a subgraph o
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
         theme::apply(&cc.egui_ctx);
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        // Scripts count on the usual places.
+        settings.graph_first &= args.play.is_empty() && !args.bench;
         let graph_first = settings.graph_first;
         cc.egui_ctx.set_embed_viewports(!args.play.is_empty() && !args.windows); // scripts stay in one window
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false); // it has commands of its own, and is remembered
@@ -273,6 +279,7 @@ impl App {
         }));
         let ctx = cc.egui_ctx.clone();
         let wake = Arc::new(move || ctx.request_repaint());
+        let strip = Strip::new(settings.thumbs.clone(), wake.clone());
         let mut app = Self {
             engine: Engine::new(gpu.device.clone(), gpu.queue.clone(), budget, wake, gate.clone()),
             gate,
@@ -353,6 +360,8 @@ impl App {
             pop_graph: Graph::new(None),
             pop_shot: None,
             search_in: ViewportId::ROOT,
+            image_rect: Rect::NOTHING,
+            strip,
             graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
             play: (!args.play.is_empty()).then(|| Play::load(&args.play.remove(0))),
@@ -469,11 +478,9 @@ impl App {
         }
     }
 
-    /// Next to the tab that is open.
     fn add_tab(&mut self, path: Vec<NodeId>) {
         if !self.tabs.iter().any(|t| t.path == path) {
-            let at = self.tabs.iter().position(|t| t.path == self.path).map_or(self.tabs.len(), |i| i + 1);
-            self.tabs.insert(at, Tab { path, view: None });
+            self.tabs.push(Tab { path, view: None });
         }
     }
 
@@ -517,7 +524,7 @@ impl App {
     /// Everything that changes the graph goes through here.
     fn edit_at(&mut self, path: Vec<NodeId>, edit: Edit) -> bool {
         use Edit::*;
-        let path = if matches!(edit, Import(_)) { vec![] } else { path };
+        let path = if matches!(edit, Import(_, None)) { vec![] } else { path };
         let here = path == self.path;
         let edit = match edit {
             // Where several outputs leave the nodes, the last one named counts: what one sees, or else the
@@ -542,11 +549,11 @@ impl App {
             self.log(format!("error {}", crate::application::ui::graph_view::NO_MASK), ERROR);
             return false;
         }
-        let folds = matches!(edit, Merge { bake: false, .. } | Add { kind: Kind::Group, .. } | Import(_));
+        let folds = matches!(edit, Merge { bake: false, .. } | Add { kind: Kind::Group, .. } | Import(..));
         let added = here
             && matches!(
                 edit,
-                Add { .. } | Insert { .. } | Place { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(_)
+                Add { .. } | Insert { .. } | Place { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(..)
             );
         // A new node is shown as soon as it has an image.
         let new = here && matches!(edit, Add { .. } | Insert { .. } | Place { .. });
@@ -713,6 +720,7 @@ impl App {
             Cmd::Clear => self.log.clear(),
             Cmd::Reload => {
                 self.files.clear();
+                self.strip.thumbs.forget();
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
             }
@@ -940,6 +948,7 @@ impl App {
             self.receive(m);
         }
         self.status = self.engine.status();
+        self.strip.thumbs.poll(ctx);
     }
 
     fn receive(&mut self, m: Msg) {
@@ -1020,6 +1029,7 @@ impl App {
                 self.plotting = false;
             }
             Msg::Plot { .. } => {}
+            Msg::Thumb { key, picture } => self.got_thumb(key, picture),
             Msg::Cancelled(what) => self.log(format!("{what} cancelled"), WARN),
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
@@ -1298,6 +1308,9 @@ impl App {
                 self.graph.ghost = None;
             }
         }
+        if self.strip.carry.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.strip.carry = None;
+        }
         if egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             egui::Popup::close_all(ctx);
         }
@@ -1389,6 +1402,7 @@ impl eframe::App for App {
             self.around_image(ui)
         }
         self.windows(&ctx);
+        self.carry(&ctx);
         if self.search_in == ViewportId::ROOT {
             self.add_dialog(&ctx);
         }
@@ -1614,6 +1628,9 @@ impl App {
         let stars = self.stars.as_deref();
         let part = self.part.as_ref();
         let room = ui.max_rect();
+        if !view.copy {
+            self.image_rect = room;
+        }
         viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
         self.small_note(ui, room);
         self.viewer_help(ui, room);

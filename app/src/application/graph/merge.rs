@@ -660,7 +660,7 @@ mod tests {
     #[test]
     fn an_imported_image_is_a_subgraph_that_shows_its_last_node() {
         let (mut d, mut h) = (Doc::blank(), History::default());
-        let file = |s: &str| Edit::Import(s.into());
+        let file = |s: &str| Edit::Import(s.into(), None);
         at(&mut d, &mut h, &[], file("D:/x/M 42 (final).tif"));
         let a = d.last_added().unwrap();
         assert_eq!((d.nodes[&a].name.as_str(), d.viewed), ("M 42 FINAL", Some(a)));
@@ -670,6 +670,13 @@ mod tests {
         let b = d.last_added().unwrap();
         assert_eq!((d.nodes[&b].name.as_str(), d.nodes[&1].inputs[0]), ("M 42 FINAL 2", Some(a)));
         assert_ne!(d.nodes[&a].pos, d.nodes[&b].pos);
+
+        let there = Some(pos2(500.0, 300.0));
+        let mut e = d.clone();
+        at(&mut e, &mut History::default(), &[a], Edit::Import("D:/z/c.png".into(), there));
+        let inner = e.level(&[a]).unwrap();
+        let c = inner.last_added().unwrap();
+        assert!(inner.nodes[&c].pos == there.unwrap() && inner.nodes[&c].name == "C" && e.nodes.len() == d.nodes.len());
 
         let out = |d: &Doc| d.group_at(&[a]).map(|g| (g.out, g.fixed)).unwrap();
         assert_eq!(out(&d), (0, false));

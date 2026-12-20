@@ -212,6 +212,11 @@ pub enum Msg {
         key: u64,
         plot: Plot,
     },
+    /// The answer to [`Engine::thumb`], with the key that was asked for.
+    Thumb {
+        key: u64,
+        picture: Result<egui::ColorImage, String>,
+    },
     /// A StarNet run is done.
     Ran {
         node: NodeId,
@@ -266,6 +271,8 @@ struct Mailbox {
     waiting: Mutex<Option<Request>>,
     /// The graph, node and key for the next [`Plot`]. Images go first. Written while `waiting` is locked.
     plot: Mutex<Option<(Arc<Doc>, NodeId, u64)>>,
+    /// The same for a picture in the filmstrip, and whether its data is linear. These come last.
+    thumb: Mutex<Option<(Arc<Doc>, NodeId, u64, Option<bool>)>>,
     wake: Condvar,
     /// Counts requests and cancels; a cook that sees it change gives up.
     latest: AtomicU64,
@@ -340,7 +347,8 @@ impl Worker {
     fn view_loop(&self, mail: &Mailbox) {
         loop {
             let mut waiting = mail.waiting.lock().unwrap();
-            while waiting.is_none() && mail.plot.lock().unwrap().is_none() && !mail.quit.load(SeqCst) {
+            let nothing = || mail.plot.lock().unwrap().is_none() && mail.thumb.lock().unwrap().is_none();
+            while waiting.is_none() && nothing() && !mail.quit.load(SeqCst) {
                 waiting = mail.wake.wait(waiting).unwrap();
             }
             if mail.quit.load(SeqCst) {
@@ -348,7 +356,23 @@ impl Worker {
             }
             let (id, stops) = (mail.latest.load(SeqCst), mail.stops.load(SeqCst));
             let Some(req) = waiting.take() else {
-                let Some((doc, node, key)) = mail.plot.lock().unwrap().take() else { continue };
+                let Some((doc, node, key)) = mail.plot.lock().unwrap().take() else {
+                    let Some((doc, node, key, linear)) = mail.thumb.lock().unwrap().take() else { continue };
+                    drop(waiting);
+                    let newer = || {
+                        mail.latest.load(SeqCst) != id || mail.quit.load(SeqCst) || mail.plot.lock().unwrap().is_some()
+                    };
+                    let load = |_: &Path| newer();
+                    let mut k = Cooker::new(&self.shared, Stop { cook: &newer, load: &load }, &|_, _, _| ());
+                    match k.thumb(&doc, node, linear) {
+                        Ok(picture) => self.post(Msg::Thumb { key, picture: Ok(picture) }),
+                        Err(Fail::Node(_, e)) => self.post(Msg::Thumb { key, picture: Err(e) }),
+                        Err(Fail::Cancelled) => {
+                            _ = mail.thumb.lock().unwrap().get_or_insert((doc, node, key, linear));
+                        }
+                    }
+                    continue;
+                };
                 drop(waiting);
                 let newer = || mail.latest.load(SeqCst) != id || mail.quit.load(SeqCst);
                 let load = |_: &Path| newer();
@@ -608,6 +632,15 @@ impl Engine {
     pub fn plot(&self, doc: Arc<Doc>, node: NodeId, key: u64) {
         let waiting = self.mail.waiting.lock().unwrap();
         *self.mail.plot.lock().unwrap() = Some((doc, node, key));
+        self.mail.wake.notify_all();
+        drop(waiting);
+    }
+
+    /// Asks for a small picture of what a node makes. The answer is [`Msg::Thumb`]. The last one asked for
+    /// counts.
+    pub fn thumb(&self, doc: Arc<Doc>, node: NodeId, key: u64, linear: Option<bool>) {
+        let waiting = self.mail.waiting.lock().unwrap();
+        *self.mail.thumb.lock().unwrap() = Some((doc, node, key, linear));
         self.mail.wake.notify_all();
         drop(waiting);
     }

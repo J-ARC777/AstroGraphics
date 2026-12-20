@@ -289,8 +289,8 @@ pub enum Edit {
     Freeze(NodeId),
     /// Inside a subgraph: makes this node its output. Again: back to the last node of the stack.
     Output(NodeId),
-    /// Puts an image into the main graph as a subgraph of its own.
-    Import(PathBuf),
+    /// Puts an image into the main graph as a subgraph of its own. With a place, into the graph that is open.
+    Import(PathBuf, Option<Pos2>),
     /// Lets a data node drive a parameter.
     Bind {
         from: NodeId,
@@ -397,7 +397,8 @@ impl Edit {
             Edit::Bypass(id) => format!("bypass {}", name(id)),
             Edit::Freeze(id) => format!("freeze {}", name(id)),
             Edit::Output(id) => format!("output {}", name(id)),
-            Edit::Import(path) => format!("import \"{}\"", path.display()),
+            Edit::Import(path, None) => format!("import \"{}\"", path.display()),
+            Edit::Import(path, Some(p)) => format!("import \"{}\" {:.0} {:.0}", path.display(), p.x, p.y),
             Edit::Bind { from, part, to, param } => {
                 let part = match doc.nodes.get(from) {
                     Some(n) if n.params.len() > 1 => format!(".{}", n.param(*part).name),
@@ -795,7 +796,7 @@ impl Doc {
                     return Err(format!("{} puts nothing out", n.name));
                 }
             }
-            Edit::Import(path) => {
+            Edit::Import(path, at) => {
                 let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_uppercase();
                 // Only what commands can name.
                 let clean: String =
@@ -807,18 +808,19 @@ impl Doc {
                 inner.node_mut(out)?.params[0] = Value::Path(path.clone());
                 // One that nobody touched waits for an image.
                 let fresh = |n: &Node| n.kind == Kind::Read && *n == Node::new(n.kind, n.name.clone(), n.pos);
-                let empty = self.nodes.iter().find(|(_, n)| fresh(n)).map(|(i, n)| (*i, n.pos));
+                let empty = self.nodes.iter().find(|(_, n)| at.is_none() && fresh(n)).map(|(i, n)| (*i, n.pos));
                 // Images go below each other at the left.
                 let near = |p: Pos2| {
                     self.nodes.values().any(|n| (n.pos.x - p.x).abs() < 330.0 && (n.pos.y - p.y).abs() < 130.0)
                 };
                 let free = (0..).map(|k| pos2(24.0, 80.0 + 150.0 * k as f32)).find(|p| !near(*p)).unwrap();
-                let pos = empty.map_or(free, |e| e.1);
+                let pos = at.unwrap_or(empty.map_or(free, |e| e.1));
                 let id = self.add(Kind::Group, pos);
                 let n = self.node_mut(id)?;
                 n.inputs.clear();
                 (n.name, n.group) = (name, Some(Arc::new(Group { doc: Arc::new(inner), out, fixed: false })));
-                let write = self.nodes.iter().find(|(_, n)| n.kind == Kind::Write && n.inputs[0].is_none());
+                let write =
+                    self.nodes.iter().find(|(_, n)| at.is_none() && n.kind == Kind::Write && n.inputs[0].is_none());
                 if let Some((read, _)) = empty {
                     let fed: Vec<_> =
                         self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(read))).map(|(i, _)| *i).collect();
@@ -1260,7 +1262,7 @@ impl History {
             ) => {
                 return Err("only a subgraph has inputs and an output; open one with I".into());
             }
-            (Edit::Import(_), [_, ..]) => return Err("images are imported into the main graph".into()),
+            (Edit::Import(_, None), [_, ..]) => return Err("images are imported into the main graph".into()),
             _ => {}
         }
         let gone = || "that subgraph no longer exists".to_owned();

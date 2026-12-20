@@ -67,7 +67,7 @@ impl App {
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
         raw.focused = true;
         let jobs = self.status.jobs.iter().flatten().count() + self.status.queue.len();
-        let idle = self.waiting.is_none() && !self.plotting && self.busy == 0 && jobs == 0;
+        let idle = self.waiting.is_none() && !self.strip.busy() && !self.plotting && self.busy == 0 && jobs == 0;
         if idle {
             self.idle_at = Instant::now();
         } else if self.idle_at.elapsed().as_secs() >= 30 {

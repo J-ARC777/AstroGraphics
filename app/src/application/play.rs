@@ -1,6 +1,7 @@
 //! `--play script.txt`: feeds scripted mouse and key input to the real app, for checking the UI.
 //!
 //! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `rdrag`, `move x y`,
+//! `hold x0 y0 x1 y1` and `release x y` (a drag in two parts), `wheel x y points`,
 //! `key Z [ctrl] [shift]`, `down Z`, `up Z`, `wait` (some frames more), `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
 //! Repeat the option to play several scripts, or one many times: each starts afresh in the same window.
@@ -56,6 +57,21 @@ impl Play {
                     acts.extend([moved(a), button(a, with, true)]);
                     acts.extend((1..=20).map(|i| moved(a.lerp(b, i as f32 / 20.0))));
                     acts.push_back(button(b, with, false));
+                }
+                "hold" => {
+                    let (a, b) = (at(1), at(3));
+                    acts.extend([moved(a), button(a, PointerButton::Primary, true)]);
+                    acts.extend((1..=20).map(|i| moved(a.lerp(b, i as f32 / 20.0))));
+                }
+                "release" => acts.push_back(button(at(1), PointerButton::Primary, false)),
+                "wheel" => {
+                    let delta = egui::vec2(0.0, words[3].parse::<f32>().unwrap() / 40.0);
+                    let unit = egui::MouseWheelUnit::Line;
+                    let (phase, source) = (egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+                    acts.extend([
+                        moved(at(1)),
+                        Act::Input(vec![Event::MouseWheel { unit, delta, phase, source, modifiers }]),
+                    ]);
                 }
                 "dclick" => {
                     acts.push_back(moved(at(1)));
