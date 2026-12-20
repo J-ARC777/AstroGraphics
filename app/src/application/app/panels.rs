@@ -617,11 +617,14 @@ impl App {
                 if ui.button("−").clicked() {
                     g.zoom_about((g.zoom * 10.0).round() / 10.0 - 0.1, mid);
                 }
-                if ui.available_width() > 640.0 {
+                if ui.available_width() > 700.0 {
                     // Right to left, so listed in reverse.
                     legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
-                    legend(ui, Glyph::Circle, theme::MASK, "MASK");
-                    legend(ui, Glyph::Square, TEXT, "IMAGE");
+                    let sockets = [(Ty::Mask, None, "MASK"), (Ty::Image, Some(1), "MONO"), (Ty::Image, Some(3), "RGB")];
+                    for (ty, channels, name) in sockets {
+                        let (glyph, color) = ty.socket(channels);
+                        legend(ui, glyph, color, name);
+                    }
                     ui.label(RichText::new("|").color(BORDER_STRONG));
                     ui.add_space(9.0);
                     legend(ui, Glyph::Open, QUIET, "LIVE OP");

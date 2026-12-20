@@ -14,7 +14,9 @@ use crate::application::bench::Bench;
 use crate::application::cli::{self, Line};
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
-use crate::application::graph::doc::{DEPTHS, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, sources};
+use crate::application::graph::doc::{
+    Channels, DEPTHS, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, sources,
+};
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
@@ -23,7 +25,7 @@ use crate::application::menus::{Cmd, MENUS, NODES, SHORTCUTS};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
-use crate::application::spec::{Behind, Class, Ty};
+use crate::application::spec::{self, Behind, Class, Ty};
 use crate::application::ui::graph_view::{Ghost, Graph, Node, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
 use crate::application::ui::search::{Did, Search};
@@ -111,6 +113,12 @@ pub struct App {
     after_save: Option<Leave>,
     quitting: bool,
     search: Option<Search>,
+    /// What the headers of the files in the graph say. `None` while one is being read, or when it cannot be.
+    files: HashMap<PathBuf, Option<image_io::Info>>,
+    /// Channels of every node in the flat graph that is seen, where they are known.
+    channels: HashMap<NodeId, u32>,
+    /// How long the last StarNet run of a node took, in seconds.
+    took: HashMap<NodeId, f32>,
     /// A node that was added before it had an image to show.
     fresh: Option<NodeId>,
     tab: bool,
@@ -172,6 +180,7 @@ enum Done {
     Picked(Pick, PathBuf),
     Dismissed,
     Listed(Vec<PathBuf>),
+    Info(PathBuf, Option<image_io::Info>),
     Saved(PathBuf, Doc),
     Loaded(PathBuf, Doc),
     Failed(String),
@@ -276,6 +285,9 @@ impl App {
             after_save: None,
             quitting: false,
             search: None,
+            files: HashMap::new(),
+            channels: HashMap::new(),
+            took: HashMap::new(),
             fresh: None,
             tab: false,
             cli: Cli::default(),
@@ -346,6 +358,27 @@ impl App {
             (seen, places) = (Arc::new(doc), all);
         }
         self.live = Live { flat, seen, places, stale };
+        self.foretell();
+    }
+
+    /// Works out how many channels each node will have.
+    fn foretell(&mut self) {
+        let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.channels);
+        let (seen, mut all) = (&self.live.seen, Channels::new(&file));
+        self.channels = seen.nodes.keys().filter_map(|i| Some((*i, all.of(seen, *i)?))).collect();
+    }
+
+    /// Reads the headers of files that are new in the graph, on another thread.
+    fn look_at_files(&mut self, ctx: &egui::Context) {
+        let reads = self.live.seen.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
+        let new = |p: &PathBuf| !p.as_os_str().is_empty() && !self.files.contains_key(p);
+        for path in reads.filter(new).collect::<std::collections::HashSet<_>>() {
+            self.files.insert(path.clone(), None);
+            self.background(ctx, move || {
+                let info = image_io::info(&path).ok();
+                Done::Info(path, info)
+            });
+        }
     }
 
     /// The number in the flat graph of a node on the canvas.
@@ -400,6 +433,10 @@ impl App {
         use Edit::*;
         let path = if matches!(edit, Import(_)) { vec![] } else { path };
         let here = path == self.path;
+        if here && self.colors_a_mask(&edit) {
+            self.log(format!("error {}", crate::application::ui::graph_view::NO_MASK), ERROR);
+            return false;
+        }
         let added = here
             && matches!(
                 edit,
@@ -558,6 +595,7 @@ impl App {
             Cmd::Arrow(dx, 0) if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) => self.step(dx < 0),
             Cmd::Arrow(dx, dy) => self.graph.walk(dx, dy),
             Cmd::Cook => {
+                self.files.clear();
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
             }
@@ -802,6 +840,7 @@ impl App {
                 if self.edit_at(above.to_vec(), Edit::Result { id: *id, path, key: Some(key) }) {
                     self.errors.remove(&at);
                     self.log(format!("starnet done · {seconds:.1} s"), TEXT);
+                    self.took.insert(node, seconds);
                     if cut > 0 {
                         let text = format!("warn  {cut} values outside 0 to 1 were cut off; stretch the input less");
                         self.log(text, WARN);
@@ -924,9 +963,16 @@ impl App {
             if n.is_merged() {
                 detail = format!("MERGED · {detail}");
             }
-            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Stars | Kind::Input)) {
-                let about = if c.shared { "~" } else { "" };
-                detail += &format!(" · {about}{:.0} ms", c.ms);
+            let mut tip = format!("{}\n{detail}", n.name);
+            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Input)) {
+                let about = if c.shared { "about " } else { "" };
+                tip += &format!("\nlast took {about}{:.0} ms", c.ms);
+            }
+            // Only what makes one wait is worth a place on the node.
+            let took = self.took.get(&flat).copied().filter(|_| n.result.is_some());
+            let slow = took.or(cooked.filter(|_| n.kind != Kind::Read).map(|c| c.ms / 1e3).filter(|s| *s >= 1.0));
+            if let Some(s) = slow {
+                detail += &format!(" · {}", duration(s));
             }
             let mut state = State::Idle;
             if n.kind == Kind::Write && !n.path().as_os_str().is_empty() {
@@ -943,6 +989,7 @@ impl App {
                 state = State::Stale;
             }
             if let Some(e) = error(&path) {
+                tip = format!("{}\n{e}", n.name);
                 (state, detail) = (State::Error, e.clone());
             }
             if let Some(place) = self.status.queue.iter().position(|q| *q == flat).filter(|p| *p > 0) {
@@ -950,10 +997,8 @@ impl App {
             }
             if let Some(j) = job(id) {
                 state = State::Running(j.progress);
-                detail = format!("RUNNING {:.0}% · {:.1} s", j.progress * 100.0, j.started.elapsed().as_secs_f32());
-            }
-            if detail.chars().count() > 34 {
-                detail = detail.chars().take(33).chain(['…']).collect();
+                detail =
+                    format!("RUNNING {:.0}% · {}", j.progress * 100.0, duration(j.started.elapsed().as_secs_f32()));
             }
             Node {
                 id,
@@ -961,7 +1006,7 @@ impl App {
                 name: n.name.clone(),
                 detail,
                 depth: match n.kind {
-                    Kind::Read => cooked.map_or("", |c| c.depth),
+                    Kind::Read => self.files.get(n.path()).copied().flatten().map_or("", |f| f.depth),
                     Kind::Write => DEPTHS[n.choice(1)],
                     _ if n.output() == Some(Ty::Image) => "32F",
                     _ => "",
@@ -970,6 +1015,8 @@ impl App {
                 state,
                 inputs: n.sockets(),
                 output: n.output(),
+                channels: self.channels.get(&flat).copied(),
+                tip,
                 bypass: n.bypass,
                 freeze: n.frozen.is_some(),
                 holds: n.group.is_some() || n.result.is_some(),
@@ -1057,6 +1104,7 @@ impl eframe::App for App {
         self.run_bench(&ctx, dt, frame.info().cpu_usage.map(|s| s * 1e3));
         self.run_screenshot(&ctx);
         self.request();
+        self.look_at_files(&ctx);
         self.fill_canvas();
         if self.memory_at.elapsed().as_secs() >= 2 {
             self.memory = win::memory_gb();
@@ -1189,17 +1237,39 @@ impl App {
         }
     }
 
+    /// Whether an edit would put an image with colors into an input for masks.
+    fn colors_a_mask(&self, edit: &Edit) -> bool {
+        let (from, socket) = match edit {
+            Edit::Connect { from, to, input } => {
+                (from, self.level.nodes.get(to).and_then(|n| n.sockets().get(*input).copied()))
+            }
+            Edit::Insert { kind, after } | Edit::Place { kind, hook: Hook::After(after), .. } => {
+                (after, kind.spec().inputs.first().copied())
+            }
+            Edit::Place { kind, hook: Hook::From(from), .. } => {
+                let out = self.level.nodes.get(from).and_then(|n| n.output());
+                (from, out.and_then(|o| kind.takes(o)).and_then(|i| kind.spec().inputs.get(i).copied()))
+            }
+            _ => return false,
+        };
+        socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
+    }
+
     /// Whether a new node of a kind can take a loose wire.
     fn fits(&self, kind: Kind, hook: Hook) -> bool {
         let node = |id: &NodeId| self.level.nodes.get(id);
         match hook {
             Hook::From(id) | Hook::After(id) => {
-                node(&id).and_then(|n| n.output()).and_then(|o| kind.takes(o)).is_some()
+                let fits = node(&id).and_then(|n| n.output()).and_then(|o| kind.takes(o)).is_some();
+                fits && !self.colors_a_mask(&Edit::Place { kind, pos: egui::Pos2::ZERO, hook })
             }
             Hook::Into(id, input) => {
                 let socket = node(&id).and_then(|n| n.sockets().get(input).copied());
                 let new = crate::application::graph::doc::Node::new(kind, String::new(), egui::Pos2::ZERO);
-                new.output().zip(socket).is_some_and(|(o, s)| crate::application::graph::doc::accepts(o, s))
+                let fits = new.output().zip(socket).is_some_and(|(o, s)| crate::application::graph::doc::accepts(o, s));
+                // Of the nodes that make images, only those whose result can do as a mask.
+                let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels == spec::Channels::One;
+                fits && (socket != Some(Ty::Mask) || one)
             }
         }
     }
@@ -1213,6 +1283,12 @@ impl App {
         self.request();
         ctx.request_repaint();
     }
+}
+
+/// Whole seconds, or minutes.
+fn duration(seconds: f32) -> String {
+    let s = seconds.round() as u32;
+    if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
 /// Whether a kind of node can be in a subgraph, or in the main graph.
@@ -1232,6 +1308,8 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         state: State::Idle,
         inputs: n.sockets(),
         output: n.output(),
+        channels: None,
+        tip: String::new(),
         bypass: false,
         freeze: false,
         holds: false,

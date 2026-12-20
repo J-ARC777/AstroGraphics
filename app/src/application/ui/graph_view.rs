@@ -4,7 +4,7 @@ use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, ve
 use crate::application::ui::canvas::{Canvas, outline, round_corners};
 use std::collections::BTreeSet;
 
-use crate::application::graph::doc::{Edit, GROUPS, Hook, KINDS, Kind, NodeId};
+use crate::application::graph::doc::{Edit, GROUPS, Hook, KINDS, Kind, NodeId, accepts};
 use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::{
     self,
@@ -31,22 +31,36 @@ pub enum State {
 }
 
 impl Ty {
-    fn socket(self) -> (Glyph, Color32) {
-        match self {
-            Ty::Image => (Square, TEXT),
-            Ty::Mask => (Circle, theme::MASK),
-            Ty::Data => (Diamond, ANALYSIS),
-            Ty::Points => (Triangle, TEXT),
+    /// The shape says what it is, and the color how many channels it has.
+    pub fn socket(self, channels: Option<u32>) -> (Glyph, Color32) {
+        match (self, channels) {
+            (Ty::Image, Some(1)) => (Square, MONO),
+            (Ty::Image, Some(_)) => (Square, RGB),
+            (Ty::Image, None) => (Square, WIRE),
+            (Ty::Mask, _) => (Circle, MONO),
+            (Ty::Data, _) => (Diamond, ANALYSIS),
+            (Ty::Points, _) => (Triangle, TEXT),
         }
     }
-    /// Wire color, and dash and gap length when not solid.
-    fn wire(self) -> (Color32, Option<(f32, f32)>) {
+    /// Dash and gap length of a wire that is not solid.
+    fn dash(self) -> Option<(f32, f32)> {
         match self {
-            Ty::Image => (WIRE, None),
-            Ty::Mask => (theme::MASK, None),
-            Ty::Data => (ANALYSIS, Some((3.0, 3.0))),
-            Ty::Points => (WIRE, Some((1.0, 3.0))),
+            Ty::Image | Ty::Mask => None,
+            Ty::Data => Some((3.0, 3.0)),
+            Ty::Points => Some((1.0, 3.0)),
         }
+    }
+    /// What goes through, in words.
+    pub fn says(self, channels: Option<u32>, depth: &str) -> String {
+        let image = match (self, channels) {
+            (Ty::Mask, _) => "Mask, 1 channel",
+            (Ty::Data, _) => return "Number".into(),
+            (Ty::Points, _) => return "List of stars".into(),
+            (_, Some(1)) => "Mono, 1 channel",
+            (_, Some(_)) => "RGB, 3 channels",
+            (_, None) => "Image",
+        };
+        if depth.is_empty() { image.into() } else { format!("{image}, {depth}") }
     }
     /// How far right of the source the wire turns. Types turn in separate lanes.
     fn lane(self) -> f32 {
@@ -69,6 +83,10 @@ pub struct Node {
     pub state: State,
     pub inputs: Vec<Ty>,
     pub output: Option<Ty>,
+    /// How many the output has, when that is known.
+    pub channels: Option<u32>,
+    /// Says more when the mouse rests on it.
+    pub tip: String,
     pub bypass: bool,
     pub freeze: bool,
     /// Has contents to unpack: other nodes, or a StarNet result.
@@ -143,6 +161,14 @@ pub struct Graph {
     menu: (Pos2, Option<NodeId>),
 }
 
+/// How a socket is drawn while a wire is dragged.
+#[derive(Clone, Copy, PartialEq)]
+enum Lit {
+    Plain,
+    Fits,
+    Dim,
+}
+
 #[derive(Clone, Copy)]
 enum Drag {
     /// The node, and where in it the pointer holds.
@@ -203,6 +229,8 @@ impl Graph {
                 state,
                 inputs: inputs.to_vec(),
                 output,
+                channels: None,
+                tip: String::new(),
                 bypass: false,
                 freeze: false,
                 holds: false,
@@ -418,6 +446,60 @@ impl Graph {
         self.node_at(p).map(|n| Drag::Node(n.id, p - n.pos))
     }
 
+    /// Whether a wire can go from one node to an input of another.
+    fn can_feed(&self, from: usize, to: usize, input: usize) -> bool {
+        let (a, b) = (&self.nodes[from], &self.nodes[to]);
+        let fits = a.output.is_some_and(|o| accepts(o, b.inputs[input]));
+        let color = b.inputs[input] == Ty::Mask && a.channels.is_some_and(|c| c > 1);
+        fits && !color && !self.feeds(to, from)
+    }
+
+    /// Whether a node is another one, or feeds it.
+    fn feeds(&self, node: usize, of: usize) -> bool {
+        let (mut seen, mut todo) = (BTreeSet::new(), vec![of]);
+        while let Some(n) = todo.pop() {
+            if seen.insert(n) {
+                todo.extend(self.wires.iter().filter(|w| w.to == n).map(|w| w.from));
+            }
+        }
+        seen.contains(&node)
+    }
+
+    fn lit(&self, node: usize, input: Option<usize>) -> Lit {
+        let fits = match (self.drag, input) {
+            (Some(Drag::Wire { from, .. }), Some(i)) => self.index(from).is_some_and(|f| self.can_feed(f, node, i)),
+            (Some(Drag::Wire { from, .. }), None) => self.nodes[node].id == from,
+            (Some(Drag::Back { to, input }), None) => {
+                self.index(to).is_some_and(|t| self.nodes[node].output.is_some() && self.can_feed(node, t, input))
+            }
+            (Some(Drag::Back { to, input }), Some(i)) => self.nodes[node].id == to && i == input,
+            _ => return Lit::Plain,
+        };
+        if fits { Lit::Fits } else { Lit::Dim }
+    }
+
+    /// What to say about the thing under the mouse.
+    fn tip(&self, p: Pos2) -> Option<String> {
+        if let Some((to, input)) = self.input_at(p, false) {
+            let node = &self.nodes[self.index(to)?];
+            let wire = self.wires.iter().find(|w| self.nodes[w.to].id == to && w.input == input);
+            let Some(from) = wire.map(|w| &self.nodes[w.from]) else {
+                let takes = if node.inputs[input] == Ty::Mask { "Mask: one channel" } else { "Not connected" };
+                return Some(takes.into());
+            };
+            let mut says = from.output?.says(from.channels, from.depth);
+            if node.inputs[input] == Ty::Mask && from.channels.is_some_and(|c| c > 1) {
+                says = format!("{says}\n{NO_MASK}");
+            }
+            return Some(format!("{says}\nfrom {}", from.name));
+        }
+        if let Some(n) = self.output_at(p).and_then(|i| self.index(i)).map(|i| &self.nodes[i]) {
+            return Some(n.output?.says(n.channels, n.depth));
+        }
+        let n = self.node_at(p).filter(|n| p.y > n.pos.y + FLAG_H)?;
+        Some(n.tip.clone()).filter(|t| !t.is_empty())
+    }
+
     /// The command for letting go of a wire at a point.
     fn drop_wire(&self, drag: Drag, p: Pos2) -> Vec<Edit> {
         match drag {
@@ -427,7 +509,14 @@ impl Graph {
                 from.filter(|f| *f != to).map(|from| Edit::Connect { from, to, input }).into_iter().collect()
             }
             Drag::Wire { from, was } => {
-                let end = self.input_at(p, true);
+                // On a node, the closest input that fits. Without one the command says what is wrong.
+                let fitting = self.node_at(p).filter(|_| self.input_at(p, false).is_none()).and_then(|n| {
+                    let (a, b) = (self.index(from)?, self.index(n.id)?);
+                    let fits = (0..n.inputs.len()).filter(|k| self.can_feed(a, b, *k));
+                    let best = fits.min_by(|x, y| n.input(*x).distance(p).total_cmp(&n.input(*y).distance(p)))?;
+                    Some((n.id, best))
+                });
+                let end = fitting.or_else(|| self.input_at(p, true));
                 if end.is_some() && end == was {
                     return vec![];
                 }
@@ -615,6 +704,10 @@ impl Graph {
             }
         });
         self.paint(ui, rect, pointer);
+        let over = resp.hover_pos().filter(|_| self.drag.is_none() && self.ghost.is_none());
+        if let Some(text) = over.and_then(|p| self.tip(to_graph(p))) {
+            resp.on_hover_text_at_pointer(text);
+        }
         edits
     }
 
@@ -634,9 +727,10 @@ impl Graph {
         if readable {
             self.paint_depth_tags(&c);
         }
-        for n in &self.nodes {
+        for (i, n) in self.nodes.iter().enumerate() {
             if c.sees(n.rect().expand(12.0)) {
                 self.paint_node(&c, n, readable);
+                self.paint_sockets(&c, i);
             }
         }
         if let (Some(Drag::Box(from)), Some(to)) = (self.drag, pointer) {
@@ -654,13 +748,19 @@ impl Graph {
             },
         };
         if let Some(ends) = ends {
-            c.line(&ends, 1.25, FOCUS);
+            let from = match (self.drag, self.loose) {
+                (Some(Drag::Wire { from, .. }), _) | (_, Some((Hook::From(from), _))) => self.index(from),
+                _ => None,
+            };
+            let color = from.map_or(MONO, |i| self.wire_color(i));
+            c.line(&ends, 2.0, color);
         }
         if let Some(g) = &self.ghost {
             let mut faint = c.painter.clone();
             faint.multiply_opacity(0.5);
             let faint = Canvas::new(faint, origin, self.zoom);
-            let wire = |a: Pos2, b: Pos2, ty: Ty| faint.line(&route(a, b, ty.lane()), 1.25, FOCUS);
+            let color = g.after.and_then(|i| self.index(i)).map_or(WIRE, |i| self.wire_color(i));
+            let wire = |a: Pos2, b: Pos2, ty: Ty| faint.line(&route(a, b, ty.lane()), 1.25, color);
             if let Some(n) = g.after.and_then(|i| self.index(i)).map(|i| &self.nodes[i]) {
                 wire(n.out(), g.node.input(0), n.output.unwrap_or(Ty::Image));
             }
@@ -670,6 +770,12 @@ impl Graph {
                 }
             }
             self.paint_node(&faint, &g.node, readable);
+            for (k, ty) in g.node.inputs.iter().enumerate() {
+                paint_socket(&faint, ty.socket(None), g.node.input(k), Lit::Plain);
+            }
+            if let Some(ty) = g.node.output {
+                paint_socket(&faint, ty.socket(None), g.node.out(), Lit::Plain);
+            }
             let at = rect.left_bottom() + vec2(10.0, -8.0);
             let text = "CLICK OR ENTER: PLACE    ESC OR RIGHT-CLICK: CANCEL";
             let galley = c.painter.layout_no_wrap(text.into(), regular(13.0), TEXT);
@@ -757,7 +863,6 @@ impl Graph {
                 c.glyph(g, pos2(x + 5.0, y), if n.bypass { WIRE } else { color });
                 x += 18.0;
             }
-            let name = c.text(pos2(x, y), Align2::LEFT_CENTER, &n.name, semibold(15.0), ink);
             let mark = match n.state {
                 State::Stale => Some(("STALE", WARN, true)),
                 State::DepthWarn => Some(("32F→16", WARN, false)),
@@ -766,10 +871,17 @@ impl Graph {
             };
             let out = (self.out == Some(n.id)).then_some(("OUT", BUFFER, true));
             let reference = (self.template == Some(n.id)).then_some(("REF", FOCUS, true));
-            let mut left = name.right().round() + 8.0;
-            for (label, color, solid) in [mark, out, reference].into_iter().flatten() {
-                // 13 px Roboto Mono is 7.8 units wide per character.
-                let width = (label.chars().count() as f32 * 7.8).round() + 10.0;
+            let marks: Vec<_> = [mark, out, reference].into_iter().flatten().collect();
+            // 13 px Roboto Mono is 7.8 units wide per character.
+            let wide = |s: &str| (s.chars().count() as f32 * 7.8).round();
+            let room = marks.iter().map(|m| wide(m.0) + 14.0).sum::<f32>() + wide(n.depth) + 8.0;
+            // A long name is cut at the right, so that its start and the marks stay.
+            let end = r.right() - 14.0 - room;
+            let part = c.within(Rect::from_min_max(pos2(x, r.top()), pos2(end, r.bottom())));
+            let name = part.text(pos2(x, y), Align2::LEFT_CENTER, &n.name, semibold(15.0), ink);
+            let mut left = name.right().min(end).round() + 8.0;
+            for (label, color, solid) in marks {
+                let width = wide(label) + 10.0;
                 let b = Rect::from_min_size(pos2(left, y - 9.0), vec2(width, 18.0));
                 left += width + 4.0;
                 if solid {
@@ -780,10 +892,18 @@ impl Graph {
                 let ink = if solid || viewed { BG } else { color };
                 c.text(b.center(), Align2::CENTER_CENTER, label, semibold(13.0), ink);
             }
-            c.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, &n.detail, regular(13.0), sub);
+            let line = c.within(r.shrink2(vec2(14.0, 0.0)));
+            line.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, &n.detail, regular(13.0), sub);
             c.text(pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, n.depth, regular(13.0), sub);
         } else {
-            c.text(r.center(), Align2::CENTER_CENTER, &n.name, semibold(36.0), ink);
+            // 36 px Roboto Mono is 21.6 units wide per character.
+            let room = r.shrink2(vec2(14.0, 0.0));
+            let long = n.name.chars().count() as f32 * 21.7 > room.width();
+            let (at, align) = match long {
+                true => (room.left_center(), Align2::LEFT_CENTER),
+                false => (room.center(), Align2::CENTER_CENTER),
+            };
+            c.within(room).text(at, align, &n.name, semibold(36.0), ink);
         }
 
         // Borders go last, over the ends of the rules and the progress line.
@@ -799,13 +919,34 @@ impl Graph {
         if self.selected == Some(n.id) || self.others.contains(&n.id) {
             c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
         }
+    }
+
+    fn paint_sockets(&self, c: &Canvas, node: usize) {
+        let n = &self.nodes[node];
         for (k, &ty) in n.inputs.iter().enumerate() {
-            let (g, color) = ty.socket();
-            c.glyph(g, n.input(k), color);
+            let wire = self.wires.iter().find(|w| w.to == node && w.input == k);
+            let (g, mut color) = ty.socket(wire.and_then(|w| self.nodes[w.from].channels));
+            if wire.is_some_and(|w| self.wrong(w)) {
+                color = ERROR;
+            }
+            paint_socket(c, (g, color), n.input(k), self.lit(node, Some(k)));
         }
         if let Some(ty) = n.output {
-            let (g, color) = ty.socket();
-            c.glyph(g, n.out(), color);
+            paint_socket(c, ty.socket(n.channels), n.out(), self.lit(node, None));
+        }
+    }
+
+    /// A color image where a mask must be. The node cannot cook with it.
+    fn wrong(&self, w: &Wire) -> bool {
+        self.nodes[w.to].inputs.get(w.input) == Some(&Ty::Mask) && self.nodes[w.from].channels.is_some_and(|c| c > 1)
+    }
+
+    fn wire_color(&self, from: usize) -> Color32 {
+        let n = &self.nodes[from];
+        // White lines next to white text would be too loud.
+        match n.output.unwrap_or(Ty::Image).socket(n.channels).1 {
+            MONO => WIRE_MONO,
+            c => c,
         }
     }
 
@@ -832,10 +973,10 @@ impl Graph {
             if !c.sees(Rect::from_points(pts).expand(4.0)) {
                 continue;
             }
-            let (color, dash) = ty.wire();
+            let color = if self.wrong(w) { ERROR } else { self.wire_color(w.from) };
             for run in split_at_crossings(pts, w.from, &verticals) {
                 let line = round_corners(&run, 6.0);
-                match dash {
+                match ty.dash() {
                     Some((d, g)) => c.dashed(&line, 1.25, color, d, g),
                     None => c.line(&line, 1.25, color),
                 }
@@ -845,6 +986,19 @@ impl Graph {
                 c.dot(pts[1], 3.5, color);
             }
         }
+    }
+}
+
+const WIRE_MONO: Color32 = hex(0xd8d8d8);
+
+/// Why a wire from a color image to a mask is refused.
+pub const NO_MASK: &str = "A mask has one channel. Put EXTRACT CHANNEL or LUM RANGE in between.";
+
+fn paint_socket(c: &Canvas, (g, color): (Glyph, Color32), at: Pos2, lit: Lit) {
+    let color = if lit == Lit::Dim { color.lerp_to_gamma(BG, 0.75) } else { color };
+    c.glyph(g, at, color);
+    if lit == Lit::Fits {
+        c.frame(Rect::from_center_size(at, vec2(17.0, 17.0)), [3.0; 4], 1.5, FOCUS);
     }
 }
 
@@ -972,6 +1126,21 @@ mod tests {
         assert_eq!(g.loose_end(pulled, empty), None);
         assert_eq!(g.loose_end(new, body), None);
         assert_eq!(g.loose_end(new, g.nodes[0].out() + vec2(20.0, 0.0)), None);
+    }
+
+    #[test]
+    fn a_color_image_does_not_go_into_a_mask() {
+        let mut g = Graph::demo();
+        // LUM RANGE feeds the mask of CURVES 1; GHS STRETCH is an image above both.
+        assert!(g.can_feed(5, 8, 1) && g.can_feed(4, 8, 1));
+        assert!(!g.can_feed(10, 8, 1), "that would be a loop");
+        g.nodes[4].channels = Some(3);
+        assert!(!g.can_feed(4, 8, 1) && g.can_feed(4, 8, 0));
+        g.drag = Some(Drag::Wire { from: 4, was: None });
+        assert!(g.lit(8, Some(0)) == Lit::Fits && g.lit(8, Some(1)) == Lit::Dim && g.lit(3, Some(0)) == Lit::Dim);
+        // Next to the mask input, but on the node: the image input is what fits.
+        let near = g.nodes[8].input(1) + vec2(40.0, 0.0);
+        assert_eq!(g.drop_wire(g.drag.unwrap(), near), [Edit::Connect { from: 4, to: 8, input: 0 }]);
     }
 
     #[test]

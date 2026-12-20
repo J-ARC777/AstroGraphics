@@ -27,6 +27,12 @@ impl Canvas {
         self.to_screen.scaling
     }
 
+    /// The same, but nothing shows outside of this rectangle.
+    pub fn within(&self, r: Rect) -> Self {
+        let clip = (self.to_screen * r).intersect(self.painter.clip_rect());
+        Self { painter: self.painter.with_clip_rect(clip), to_screen: self.to_screen }
+    }
+
     /// Whether any part of a graph-space rectangle is in view.
     pub fn sees(&self, r: Rect) -> bool {
         self.painter.clip_rect().intersects(self.to_screen * r)

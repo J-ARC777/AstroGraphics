@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use egui::{Pos2, pos2, vec2};
 
+use crate::application::graph::expr::Program;
 use crate::application::graph::merge::Group;
 pub use crate::application::params::{Param, ParamKind, Value};
 pub use crate::application::spec::GROUPS;
@@ -138,54 +139,30 @@ impl Node {
         self.path().file_name().map_or("no file".into(), |n| n.to_string_lossy().into_owned())
     }
 
-    fn shown_params(&self) -> String {
-        let all: Vec<_> = self.params.iter().enumerate().map(|(i, v)| self.param(i).show(v)).collect();
-        all.join(" · ")
-    }
-
-    /// The first few parameters that are not as they come.
-    fn changed_params(&self) -> String {
-        let all = self.params.iter().enumerate().map(|(i, v)| (self.param(i), v));
-        let of = |(p, v): (&Param, &Value)| match v {
-            Value::Float(v) => format!("{} {}", p.name, (v * 1e3).round() / 1e3),
-            Value::Curve(_) => format!("{} curve", p.name),
-            v => p.show(v),
-        };
-        let changed: Vec<_> = all.clone().filter(|(p, v)| p.default() != **v).map(of).take(2).collect();
-        if changed.is_empty() { all.map(of).take(2).collect::<Vec<_>>().join(" · ") } else { changed.join(" · ") }
-    }
-
-    /// The canvas detail line.
+    /// The canvas detail line: the file, the formula or the first slider, and the mix.
     pub fn summary(&self) -> String {
-        let mut s = match self.kind {
-            Kind::Read | Kind::Write => self.file_name(),
-            Kind::Input => format!("{} from outside", self.param(0).show(&self.params[0])),
-            Kind::Exposure => format!("{:+.2} EV", self.float(0)),
-            Kind::Blur => format!("radius {:.1}", self.float(0)),
-            Kind::Math => self.expr().to_owned(),
-            Kind::Blend => {
-                let n = self.rows();
-                format!("{n} row{} · {}", if n == 1 { "" } else { "s" }, self.param(0).show(&self.params[0]))
-            }
-            Kind::Mtf => format!("midtones {:.4}", self.float(1)),
-            Kind::Ghs => format!("stretch {:.2} · at {:.3}", self.float(0), self.float(2)),
-            Kind::Asinh => format!("stretch {:.2}", self.float(0)),
-            Kind::Stars => format!("above {:.1} sigma", self.float(0)),
-            Kind::StarMask => format!("size {:.2}", self.float(0)),
-            Kind::Luma => format!("{:.3} to {:.3}", self.float(0), self.float(1)),
-            Kind::MaskMerge => self.shown_params(),
-            Kind::MaskRefine => format!("grow {:.0} · feather {:.1}", self.float(0), self.float(1)),
-            Kind::StarNet => self.param(1).show(&self.params[1]),
-            Kind::Group => {
-                let n = self.group.as_ref().map_or(0, |g| g.ops());
-                format!("{n} op{}", if n == 1 { "" } else { "s" })
-            }
-            _ => self.changed_params(),
-        };
-        if self.kind.has_strip() && self.mix < 1.0 {
-            s += &format!(" · mix {:.0}%", self.mix * 100.0);
+        let first = |fits: fn(&Value) -> bool| self.params.iter().position(fits);
+        let mut s = vec![];
+        if let Some(g) = &self.group {
+            let n = g.ops();
+            s.push(format!("{n} op{}", if n == 1 { "" } else { "s" }));
+        } else if first(|v| matches!(v, Value::Path(_))).is_some() {
+            s.push(self.file_name());
+        } else if first(|v| matches!(v, Value::Expr(_))).is_some() {
+            s.push(self.expr().to_owned());
+        } else if let Some(i) =
+            first(|v| matches!(v, Value::Float(_))).or_else(|| first(|v| matches!(v, Value::Choice(_))))
+        {
+            let value = match (&self.params[i], &self.param(i).kind) {
+                (Value::Float(v), ParamKind::Float { decimals, .. }) => format!("{v:.decimals$}"),
+                (v, _) => self.param(i).show(v),
+            };
+            s.push(format!("{} {value}", self.param(i).name));
         }
-        s
+        if self.kind.has_strip() {
+            s.push(format!("Mix: {:.0}%", self.mix * 100.0));
+        }
+        s.join(" · ")
     }
 }
 
@@ -898,6 +875,50 @@ pub fn sources(doc: &Doc, id: NodeId) -> Vec<PathBuf> {
     out
 }
 
+/// How many channels each node's image will have, without cooking it. Where that is not known, nothing.
+pub struct Channels<'a> {
+    memo: HashMap<(*const Doc, NodeId), Option<u32>>,
+    /// The channels of a file, when its header was read.
+    file: &'a dyn Fn(&Path) -> Option<u32>,
+}
+
+impl<'a> Channels<'a> {
+    pub fn new(file: &'a dyn Fn(&Path) -> Option<u32>) -> Self {
+        Self { memo: HashMap::new(), file }
+    }
+
+    pub fn of(&mut self, doc: &Doc, id: NodeId) -> Option<u32> {
+        let (doc, id, n) = resolve(doc, id)?;
+        let at = (std::ptr::from_ref(doc), id);
+        if let Some(c) = self.memo.get(&at) {
+            return *c;
+        }
+        let first = n.inputs.first().copied().flatten().and_then(|i| self.of(doc, i));
+        // The most that image inputs have. A missing one does not count.
+        let mut most = |used: &dyn Fn(usize) -> bool| {
+            let images = n.sockets().into_iter().zip(&n.inputs).enumerate();
+            let all = images.filter_map(|(k, (ty, i))| i.filter(|_| ty == Ty::Image && (k == 0 || used(k))));
+            all.map(|i| self.of(doc, i)).try_fold(0, |a, c| Some(a.max(c?))).filter(|c| *c > 0)
+        };
+        let c = match (n.output(), n.kind.spec().work) {
+            (Some(Ty::Mask), _) => Some(1),
+            (Some(Ty::Image), Work::Read) => (self.file)(n.path()),
+            (Some(Ty::Image), Work::Math) => {
+                Program::parse(n.expr()).ok().and_then(|p| Some(p.channels(most(&|k| k > 1 && p.uses(k - 1))?)))
+            }
+            (Some(Ty::Image), _) => match n.kind.spec().channels {
+                crate::application::spec::Channels::Same => first,
+                crate::application::spec::Channels::One => Some(1),
+                crate::application::spec::Channels::Three => Some(3),
+                crate::application::spec::Channels::Most => most(&|_| true),
+            },
+            _ => None,
+        };
+        self.memo.insert(at, c);
+        c
+    }
+}
+
 /// Cache keys: a hash of everything that decides a node's pixels, and nothing else.
 pub struct Keys<'a> {
     memo: HashMap<(*const Doc, NodeId), u64>,
@@ -1284,6 +1305,37 @@ mod tests {
         h.run(&mut d, reset()).unwrap();
         assert!(h.undo(&mut d).is_none());
         assert!(matches!(h.run(&mut d, reset()), Ok(Ran::Nothing)));
+    }
+
+    #[test]
+    fn channels_are_known_before_cooking() {
+        let mut d = Doc::starter();
+        let of = |d: &Doc, id, file: Option<u32>| Channels::new(&|_| file).of(d, id);
+        for c in [None, Some(1), Some(3)] {
+            assert!((0..6).all(|id| of(&d, id, c) == c), "{c:?}");
+        }
+        let extract = d.add(Kind::Extract, Pos2::ZERO);
+        let mask = d.add(Kind::Luma, Pos2::ZERO);
+        let combine = d.add(Kind::Combine, Pos2::ZERO);
+        let math = d.add(Kind::Math, Pos2::ZERO);
+        assert_eq!((of(&d, extract, None), of(&d, mask, None), of(&d, combine, None)), (Some(1), Some(1), Some(3)));
+        // Curves now gets one channel, and Blend still has three from its second image.
+        d.node_mut(extract).unwrap().inputs[0] = Some(0);
+        d.node_mut(1).unwrap().inputs[0] = Some(extract);
+        d.node_mut(3).unwrap().inputs[0] = Some(0);
+        assert_eq!((of(&d, 2, Some(3)), of(&d, 4, Some(3)), of(&d, 5, Some(3))), (Some(1), Some(3), Some(3)));
+        let n = d.node_mut(math).unwrap();
+        (n.inputs[0], n.inputs[2]) = (Some(1), Some(0));
+        for (text, want) in [("in1 * 2", 1), ("in1 + in2", 3), ("R = in1", 1), ("G = in1", 3)] {
+            d.node_mut(math).unwrap().params[0] = Value::Expr(text.into());
+            assert_eq!(of(&d, math, Some(3)), Some(want), "{text}");
+        }
+        // Through a subgraph, and through a merged one.
+        let mut h = History::default();
+        h.run(&mut d, Edit::Merge { ids: vec![1], bake: false }).unwrap();
+        let flat = d.flat().0;
+        let group = d.last_added().unwrap();
+        assert_eq!((of(&flat, group, Some(3)), of(&flat, 4, Some(3))), (Some(1), Some(3)));
     }
 
     #[test]

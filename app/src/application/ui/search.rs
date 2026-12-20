@@ -3,8 +3,8 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
-use crate::application::spec::{Class, Ty};
-use crate::application::ui::theme::{self, *};
+use crate::application::spec::{Channels, Class, Ty};
+use crate::application::ui::theme::*;
 
 pub struct Search {
     text: String,
@@ -318,11 +318,8 @@ fn detail(ui: &mut Ui, k: Kind) {
     };
     let sockets = node.sockets();
     line(ui, "IN", &mut |ui| {
-        for (ty, glyph, color, name) in [
-            (Ty::Image, Glyph::Square, TEXT, "IMAGE"),
-            (Ty::Mask, Glyph::Circle, theme::MASK, "MASK"),
-            (Ty::Points, Glyph::Triangle, TEXT, "POINT"),
-        ] {
+        for (ty, name) in [(Ty::Image, "IMAGE"), (Ty::Mask, "MASK"), (Ty::Points, "POINT")] {
+            let (glyph, color) = ty.socket(None);
             match sockets.iter().filter(|s| **s == ty).count() {
                 0 => {}
                 1 if ty == Ty::Points => legend(ui, glyph, color, "POINTS"),
@@ -335,9 +332,17 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
     });
     line(ui, "OUT", &mut |ui| match node.output() {
-        Some(Ty::Mask) => legend(ui, Glyph::Circle, theme::MASK, "MASK"),
-        Some(Ty::Points) => legend(ui, Glyph::Triangle, TEXT, "POINTS"),
-        Some(_) => legend(ui, Glyph::Square, TEXT, "IMAGE"),
+        Some(ty) => {
+            let (channels, name) = match (ty, k.spec().channels) {
+                (Ty::Mask, _) => (None, "MASK"),
+                (Ty::Points, _) => (None, "POINTS"),
+                (_, Channels::One) => (Some(1), "MONO"),
+                (_, Channels::Three) => (Some(3), "RGB"),
+                _ => (None, "IMAGE"),
+            };
+            let (glyph, color) = ty.socket(channels);
+            legend(ui, glyph, color, name);
+        }
         None => _ = ui.label(quiet("none")),
     });
     line(ui, "PREVIEW", &mut |ui| _ = ui.label(small(if k.previews() { "AOI · A/B" } else { "A/B" })));
@@ -366,7 +371,7 @@ mod tests {
     /// Presses keys in the menu, one per frame, and returns what it answers to the last one.
     fn press(menu: &mut Search, keys: &[Key]) -> Did {
         let ctx = egui::Context::default();
-        theme::apply(&ctx);
+        crate::application::ui::theme::apply(&ctx);
         let mut did = Did::Nothing;
         for k in keys {
             let modifiers = Modifiers::NONE;

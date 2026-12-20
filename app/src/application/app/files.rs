@@ -253,6 +253,10 @@ impl App {
             }
             Done::Dismissed => self.after_save = None,
             Done::Listed(files) => self.folder.1 = files,
+            Done::Info(path, info) => {
+                self.files.insert(path, info);
+                self.foretell();
+            }
             Done::Saved(path, doc) => {
                 self.log(format!("saved {}", path.display()), TEXT);
                 (self.project, self.saved) = (Some(path), doc);

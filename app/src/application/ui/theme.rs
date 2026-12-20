@@ -22,6 +22,9 @@ pub const BUFFER: Color32 = hex(0xe8893a);
 pub const BUFFER_FILL: Color32 = hex(0x3a2513);
 pub const ANALYSIS: Color32 = hex(0xa99bff);
 pub const MASK: Color32 = hex(0xd6b48a);
+/// Wires and sockets: one channel, red green and blue, and not known yet.
+pub const MONO: Color32 = hex(0xffffff);
+pub const RGB: Color32 = hex(0x8ab4d8);
 pub const FOCUS: Color32 = hex(0x5aa9ff);
 /// Red, green and blue in plots.
 pub const CHANNELS: [Color32; 3] = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];

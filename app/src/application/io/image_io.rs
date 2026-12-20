@@ -21,6 +21,14 @@ pub struct Planes {
     pub depth: &'static str,
 }
 
+/// What the header of a file says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Info {
+    pub size: [u32; 2],
+    pub channels: u32,
+    pub depth: &'static str,
+}
+
 pub type Report<'a> = &'a dyn Fn(f32) -> Result<(), String>;
 
 /// Copies one channel into mip level 0 of a texture.
@@ -72,7 +80,8 @@ pub fn stats(plane: &[f32]) -> Stats {
     Stats { median, madn: mad * 1.4826, max }
 }
 
-pub fn read_tiff(path: &Path, report: Report) -> Result<Planes, String> {
+/// The decoder, and what the file holds. The depth is empty for samples that cannot be read.
+fn open_tiff(path: &Path) -> Result<(Decoder<BufReader<std::fs::File>>, Info), String> {
     let err = |e: tiff::TiffError| format!("{}: {e}", path.display());
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut dec = Decoder::new(std::io::BufReader::with_capacity(1 << 20, file)).map_err(err)?;
@@ -82,10 +91,28 @@ pub fn read_tiff(path: &Path, report: Report) -> Result<Planes, String> {
     dec = dec.with_limits(limits);
 
     let (w, h) = dec.dimensions().map_err(err)?;
+    let color = dec.colortype().map_err(err)?;
+    let float = dec.find_tag(Tag::SampleFormat).ok().flatten().and_then(|v| v.into_u16_vec().ok());
+    let depth = match (color.bit_depth(), float.is_some_and(|f| f.first() == Some(&3))) {
+        (8, false) => "8",
+        (16, false) => "16",
+        (32, false) => "32",
+        (16, true) => "16F",
+        (32, true) => "32F",
+        (64, true) => "64F",
+        _ => "",
+    };
+    // Grey, or the first three samples of RGB(A). Alpha has no use in the viewer yet.
+    let channels = if color.num_samples() >= 3 { 3 } else { 1 };
+    Ok((dec, Info { size: [w, h], channels, depth }))
+}
+
+pub fn read_tiff(path: &Path, report: Report) -> Result<Planes, String> {
+    let err = |e: tiff::TiffError| format!("{}: {e}", path.display());
+    let (mut dec, info) = open_tiff(path)?;
+    let ([w, h], channels) = (info.size, info.channels as usize);
     let samples = dec.colortype().map_err(err)?.num_samples() as usize;
     let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).map_err(err)? == Some(2);
-    // Grey, or the first three samples of RGB(A). Alpha has no use in the viewer yet.
-    let channels = if samples >= 3 { 3 } else { 1 };
     let (cw, ch) = dec.chunk_dimensions();
     let across = w.div_ceil(cw);
     let per_plane = across * h.div_ceil(ch);
@@ -148,6 +175,11 @@ pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
     if has_extension(path, FITS) { read_fits(path, report) } else { read_tiff(path, report) }
 }
 
+/// Looks at the header only.
+pub fn info(path: &Path) -> Result<Info, String> {
+    if has_extension(path, FITS) { open_fits(path).map(|f| f.1) } else { open_tiff(path).map(|f| f.1) }
+}
+
 pub fn list_folder(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![] };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -187,8 +219,17 @@ fn fits_header(f: &mut impl Read) -> Result<Vec<(String, String)>, String> {
     }
 }
 
-/// Reads the first image. Integers map to 0..1 like TIFF; floats pass through untouched.
-pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
+/// How the numbers of a FITS image are stored.
+struct Stored {
+    bitpix: i32,
+    zero: f64,
+    scale: f64,
+    /// FITS counts rows from the bottom unless the file says otherwise.
+    top_down: bool,
+}
+
+/// The file at the start of its first image.
+fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), String> {
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut f = BufReader::with_capacity(1 << 20, std::fs::File::open(path).map_err(|e| err(&e))?);
     for hdu in 0.. {
@@ -231,6 +272,27 @@ pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
         let (Some(zero), Some(scale)) = (num("BZERO", 0.0), num("BSCALE", 1.0)) else {
             return Err(err(&"BZERO or BSCALE is not a number"));
         };
+        let depth = match bitpix {
+            8 => "8",
+            16 => "16",
+            32 => "32",
+            -32 => "32F",
+            _ => "64F",
+        };
+        let top_down = text("ROWORDER").is_some_and(|v| v.eq_ignore_ascii_case("TOP-DOWN"));
+        let info = Info { size: [w as u32, h as u32], channels: channels as u32, depth };
+        return Ok((f, info, Stored { bitpix, zero, scale, top_down }));
+    }
+    unreachable!()
+}
+
+/// Reads the first image. Integers map to 0..1 like TIFF; floats pass through untouched.
+pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let (mut f, Info { size, channels, depth }, Stored { bitpix, zero, scale, top_down }) = open_fits(path)?;
+    let (w, h, channels) = (size[0] as usize, size[1] as usize, channels as usize);
+    let bytes = bitpix.unsigned_abs() as u64 / 8;
+    {
         let range = match bitpix {
             8 => 255.0,
             16 => 65535.0,
@@ -249,8 +311,6 @@ pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
             };
             ((zero + scale * raw) / range) as f32
         };
-        // FITS counts rows from the bottom unless the file says otherwise.
-        let top_down = text("ROWORDER").is_some_and(|v| v.eq_ignore_ascii_case("TOP-DOWN"));
         let mut data = vec![vec![0f32; w * h]; channels];
         let mut row = vec![0u8; w * bytes as usize];
         for (c, plane) in data.iter_mut().enumerate() {
@@ -265,16 +325,8 @@ pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
                 }
             }
         }
-        let depth = match bitpix {
-            8 => "8",
-            16 => "16",
-            32 => "32",
-            -32 => "32F",
-            _ => "64F",
-        };
-        return Ok(Planes { size: [w as u32, h as u32], data, depth });
+        Ok(Planes { size, data, depth })
     }
-    unreachable!()
 }
 
 /// Writes TIFF or FITS, by extension. `depth` is "32F", "16" or "8". Integers clamp and round;

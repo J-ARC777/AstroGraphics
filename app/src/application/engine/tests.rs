@@ -1364,6 +1364,37 @@ fn masks_have_their_shape() {
     at(Kind::ColorRange, &[("invert", C(1))], &[(20, 50, 0.0), (180, 50, 1.0)]);
 }
 
+#[test]
+fn the_channels_are_as_foretold() {
+    let e = engine(1 << 30);
+    for channels in [1, 3] {
+        let (f, _) = image(&format!("foretold{channels}"), [64, 48], channels);
+        let file = |_: &Path| Some(image_io::info(&f.0).unwrap().channels);
+        let skip = |k: &Kind| matches!(k, Kind::StarNet | Kind::Write | Kind::Read | Kind::Input | Kind::Group);
+        for kind in KINDS.into_iter().filter(|k| !skip(k) && k.spec().output != Some(Ty::Points)) {
+            let (mut d, id) = only(&f, kind, &[]);
+            let sockets = d.nodes[&id].sockets();
+            let stars = (sockets.first() == Some(&Ty::Points)).then(|| d.add(Kind::Stars, Default::default()));
+            let grey = d.add(Kind::Extract, Default::default());
+            d.node_mut(grey).unwrap().inputs[0] = Some(0);
+            if let Some(s) = stars {
+                d.node_mut(s).unwrap().inputs[0] = Some(0);
+            }
+            for (k, ty) in sockets.iter().enumerate() {
+                let from = match ty {
+                    Ty::Points => stars,
+                    Ty::Image if kind != Kind::Combine => Some(0),
+                    _ => Some(grey),
+                };
+                d.node_mut(id).unwrap().inputs[k] = from;
+            }
+            let got = render(&e, &d, id).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
+            let want = crate::application::graph::doc::Channels::new(&file).of(&d, id);
+            assert_eq!(Some(got.data.len() as u32), want, "{} of {channels}", kind.name());
+        }
+    }
+}
+
 /// Every node, cooked in strips, in part and with other nodes around it, gives the same bits.
 #[test]
 fn parts_of_every_node_are_the_same_as_in_the_whole() {
