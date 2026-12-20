@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use egui::{Pos2, pos2, vec2};
 
+use crate::application::graph::data::{Bind, MIX};
 use crate::application::graph::expr::Program;
 use crate::application::graph::merge::Group;
 use crate::application::io::image_io::is_image;
@@ -50,6 +51,8 @@ pub struct Node {
     pub mix: f32,
     /// The node that feeds each socket. Order: see [`Node::sockets`].
     pub inputs: Vec<Option<NodeId>>,
+    /// Parameters that data nodes drive.
+    pub binds: Vec<Bind>,
     pub bypass: bool,
     pub frozen: Option<Frozen>,
     /// Subgraphs only.
@@ -68,6 +71,7 @@ impl Node {
             params,
             mix: 1.0,
             inputs: vec![],
+            binds: vec![],
             bypass: false,
             frozen: None,
             group: None,
@@ -170,6 +174,8 @@ impl Node {
         if let Some(g) = &self.group {
             let n = g.ops();
             s.push(format!("{n} op{}", if n == 1 { "" } else { "s" }));
+        } else if matches!(self.kind, Kind::Color | Kind::Vector) {
+            s.push((0..3).map(|i| format!("{:.3}", self.float(i))).collect::<Vec<_>>().join("  "));
         } else if first(|v| matches!(v, Value::Path(_))).is_some() {
             s.push(self.file_name());
         } else if first(|v| matches!(v, Value::Expr(_))).is_some() {
@@ -285,6 +291,17 @@ pub enum Edit {
     Output(NodeId),
     /// Puts an image into the main graph as a subgraph of its own.
     Import(PathBuf),
+    /// Lets a data node drive a parameter.
+    Bind {
+        from: NodeId,
+        part: usize,
+        to: NodeId,
+        param: usize,
+    },
+    Unbind {
+        to: NodeId,
+        param: usize,
+    },
     AddRow(NodeId),
     RemoveRow {
         id: NodeId,
@@ -381,6 +398,18 @@ impl Edit {
             Edit::Freeze(id) => format!("freeze {}", name(id)),
             Edit::Output(id) => format!("output {}", name(id)),
             Edit::Import(path) => format!("import \"{}\"", path.display()),
+            Edit::Bind { from, part, to, param } => {
+                let part = match doc.nodes.get(from) {
+                    Some(n) if n.params.len() > 1 => format!(".{}", n.param(*part).name),
+                    _ => String::new(),
+                };
+                let slot = doc.nodes.get(to).map_or("?".into(), |n| n.slot_name(*param));
+                format!("bind {}{part} {}.{slot}", name(from), name(to))
+            }
+            Edit::Unbind { to, param } => {
+                let slot = doc.nodes.get(to).map_or("?".into(), |n| n.slot_name(*param));
+                format!("unbind {}.{slot}", name(to))
+            }
             Edit::AddRow(id) => format!("add_row {}", name(id)),
             Edit::RemoveRow { id, row } => format!("remove_row {} {}", name(id), row + 1),
         }
@@ -523,6 +552,11 @@ impl Doc {
             if n.frozen.as_ref().is_some_and(|f| !f.doc.nodes.contains_key(&f.id)) {
                 return Err(wrong("its snapshot does not contain it"));
             }
+            for b in &n.binds {
+                if !d.nodes.get(&b.from).is_some_and(|f| f.is_data()) || n.slot(b.param).is_none() {
+                    return Err(wrong("a parameter is bound to something that is not there"));
+                }
+            }
             let per = n.kind.params().len();
             let most = if n.kind.spec().rows { MAX_ROWS } else { 1 };
             let rows = (1..=most).any(|r| n.params.len() == r * per);
@@ -608,6 +642,7 @@ impl Doc {
         self.chain(id).last().and_then(|i| self.nodes.get(i)).is_some_and(|n| match n.kind {
             Kind::Read => !n.path().as_os_str().is_empty(),
             Kind::Input => true,
+            _ if n.is_data() => false,
             _ => n.inputs.is_empty(),
         })
     }
@@ -624,6 +659,13 @@ impl Doc {
         }
         let all = self.nodes.iter().flat_map(|(i, n)| (0..n.inputs.len()).map(move |k| (*i, k, n.inputs[k])));
         Ok(all.filter(|f| f.2 == Some(after)).map(|(i, k, _)| (i, k)).collect())
+    }
+
+    /// Refuses to change by hand what a data node drives.
+    fn unbound(&self, id: NodeId, param: usize) -> Result<(), String> {
+        let Some((n, b)) = self.nodes.get(&id).and_then(|n| Some((n, n.bound(param)?))) else { return Ok(()) };
+        let from = self.nodes.get(&b.from).map_or("a data node", |f| &f.name);
+        Err(format!("{from} drives {} of {}; unbind it first", n.slot_name(param), n.name))
     }
 
     fn apply(&mut self, edit: &Edit) -> Result<(), String> {
@@ -735,6 +777,7 @@ impl Doc {
             }
             Edit::Move { id, pos } => self.node_mut(*id)?.pos = *pos,
             Edit::Set { id, param, value } => {
+                self.unbound(*id, *param)?;
                 let n = self.node_mut(*id)?;
                 if *param >= n.params.len() {
                     return Err(format!("{} has no such parameter", n.name));
@@ -797,6 +840,9 @@ impl Doc {
                 let n = self.node_mut(*id)?;
                 let all: Vec<usize> = (0..n.params.len()).collect();
                 for i in if params.is_empty() { &all } else { params } {
+                    if n.bound(*i).is_some() {
+                        continue;
+                    }
                     if *i >= n.params.len() {
                         return Err(format!("{} has no such parameter", n.name));
                     }
@@ -807,6 +853,7 @@ impl Doc {
                 }
             }
             Edit::Mix { id, value } => {
+                self.unbound(*id, MIX)?;
                 let n = self.node_mut(*id)?;
                 if !n.kind.has_strip() {
                     return Err(format!("{} has no mix", n.name));
@@ -841,8 +888,9 @@ impl Doc {
                 *self.node_mut(*to)?.inputs.get_mut(*input).ok_or("that input does not exist")? = None;
             }
             Edit::View(id) => {
-                if !self.nodes.contains_key(id) {
-                    return Err("that node no longer exists".into());
+                let n = self.nodes.get(id).ok_or("that node no longer exists")?;
+                if n.is_data() {
+                    return Err(format!("{} holds no image", n.name));
                 }
                 self.viewed = Some(*id);
             }
@@ -855,13 +903,17 @@ impl Doc {
             }
             Edit::Freeze(id) => {
                 let n = self.node_mut(*id)?;
-                if matches!(n.kind, Kind::Write | Kind::Output) {
+                if matches!(n.kind, Kind::Write | Kind::Output) || n.is_data() {
                     return Err(format!("{} has no output to freeze", n.name));
                 }
                 if n.frozen.take().is_none() {
                     self.freeze(*id)?;
                 }
             }
+            Edit::Bind { from, part, to, param } => {
+                self.bind(*to, Bind { param: *param, from: *from, part: *part })?;
+            }
+            Edit::Unbind { to, param } => self.node_mut(*to)?.binds.retain(|b| b.param != *param),
             Edit::AddRow(id) => {
                 let n = self.node_mut(*id)?;
                 if !n.kind.spec().rows || n.rows() == MAX_ROWS {
@@ -875,6 +927,8 @@ impl Doc {
                 if n.rows() < 2 || *row >= n.rows() {
                     return Err(format!("{} needs at least one row", n.name));
                 }
+                n.binds.retain(|b| b.param / 2 != *row);
+                n.binds.iter_mut().filter(|b| b.param != MIX && b.param / 2 > *row).for_each(|b| b.param -= 2);
                 n.params.drain(row * 2..row * 2 + 2);
                 n.inputs.drain(row * 2 + 1..row * 2 + 3);
             }
@@ -1216,6 +1270,7 @@ impl History {
         let before = doc.level(path).ok_or_else(gone)?.clone();
         let mut level = before.clone();
         level.apply(&edit)?;
+        level.drive();
         if level.nodes.values().filter(|n| n.kind == Kind::Output).count() > 1 {
             return Err("this subgraph has an OUTPUT already".into());
         }

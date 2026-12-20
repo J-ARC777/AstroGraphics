@@ -1403,7 +1403,7 @@ fn the_channels_are_as_foretold() {
         let file = |_: &Path| Some(image_io::info(&f.0).unwrap().channels);
         let skip =
             |k: &Kind| matches!(k, Kind::StarNet | Kind::Write | Kind::Read | Kind::Input | Kind::Output | Kind::Group);
-        for kind in KINDS.into_iter().filter(|k| !skip(k) && k.spec().output != Some(Ty::Points)) {
+        for kind in KINDS.into_iter().filter(|k| !skip(k) && k.spec().output.is_some_and(|o| o != Ty::Points)) {
             let (mut d, id) = only(&f, kind, &[]);
             let sockets = d.nodes[&id].sockets();
             let stars = (sockets.first() == Some(&Ty::Points)).then(|| d.add(Kind::Stars, Default::default()));

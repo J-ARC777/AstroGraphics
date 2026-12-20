@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use egui::pos2;
 
+use crate::application::graph::data::{Bind, MIX};
 use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value};
 use crate::application::graph::merge::{Group, Socket};
 
@@ -49,6 +50,10 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
             if let Some(from) = from {
                 own += &format!("  in {i} {from}\n");
             }
+        }
+        for b in &n.binds {
+            let param = if b.param == MIX { "mix".into() } else { b.param.to_string() };
+            own += &format!("  bind {param} {} {}\n", b.from, b.part);
         }
         if n.bypass {
             own += "  bypass\n";
@@ -175,6 +180,13 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "set" => set(n, rest)?,
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
+                "bind" => {
+                    let wrong = "a bind line is wrong";
+                    let w: Vec<&str> = rest.split(' ').collect();
+                    let [param, from, part] = w[..] else { return Err(wrong.into()) };
+                    let param = if param == "mix" { MIX } else { param.parse().map_err(|_| wrong)? };
+                    n.binds.push(Bind { param, from: id(from)?, part: part.parse().map_err(|_| wrong)? });
+                }
                 "in" => {
                     let (socket, from) = rest.split_once(' ').ok_or("an input line is incomplete")?;
                     let socket: usize = socket.parse().ok().filter(|s| *s < 64).ok_or("an input number is wrong")?;

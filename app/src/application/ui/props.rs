@@ -1,6 +1,7 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
 use egui::{Frame, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
 use crate::application::params::{OFF_ON, Scale, in_name};
@@ -29,7 +30,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even };
-            match slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range) {
+            let free = n.bound(MIX).is_none();
+            let mix = |ui: &mut Ui| slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range);
+            match ui.add_enabled_ui(free, mix).inner {
                 Some(Change::To(v)) => edits.push(Edit::Mix { id, value: v / 100.0 }),
                 Some(Change::Reset) => edits.push(Edit::Mix { id, value: 1.0 }),
                 None => {}
@@ -69,10 +72,26 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             });
             mask(ui, doc, n.inputs[row * 2 + 2]);
         }
+        if let Some(b) = n.bound(i) {
+            driven(ui, doc, id, b.param, edits);
+            continue;
+        }
         let mut set = |value| edits.push(Edit::Set { id, param: i, value });
         match (&p.kind, value) {
             (&ParamKind::Float { min, max, default, decimals, scale, .. }, Value::Float(v)) => {
-                let range = Slide { min, max, default, decimals, scale };
+                let mut range = Slide { min, max, default, decimals, scale };
+                // A number has the range of what it drives.
+                let user = if n.is_data() { doc.users(id).into_iter().find(|u| u.1.part == i) } else { None };
+                let user = user.and_then(|(u, b)| Some(doc.nodes.get(&u)?.slot(b.param)?.0));
+                if let Some(ParamKind::Float { min, max, decimals, scale, .. }) = user.map(|p| &p.kind) {
+                    range = Slide {
+                        min: *min,
+                        max: *max,
+                        decimals: (*decimals).min(range.decimals),
+                        scale: *scale,
+                        ..range
+                    };
+                }
                 // The panel says which group of sliders this is, so the names need not.
                 let name = p.name.split_once('_').filter(|s| shown.is_some() && s.0 != "out").map_or(p.name, |s| s.1);
                 match slider(ui, Id::unique(("slider", id, i)), &format!("{name:<10}"), *v, range) {
@@ -115,6 +134,26 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     ask = Some(if folder { Ask::Folder(id) } else { Ask::Open(id) });
                 }
             }
+            (ParamKind::Option, Value::Expr(text)) => {
+                // The options are those of the choice that it drives.
+                let user = doc.users(id).into_iter().find_map(|(u, b)| Some(doc.nodes.get(&u)?.slot(b.param)?.0));
+                let Some(ParamKind::Choice(options)) = user.map(|p| &p.kind) else {
+                    ui.label(quiet(if text.is_empty() {
+                        "Its options show here when it drives a choice."
+                    } else {
+                        text
+                    }));
+                    continue;
+                };
+                let now = options.iter().position(|o| o.eq_ignore_ascii_case(text));
+                egui::ComboBox::from_id_salt((id, i)).width(180.0).selected_text(text).show_ui(ui, |ui| {
+                    for (k, o) in options.iter().enumerate() {
+                        if ui.selectable_label(now == Some(k), *o).clicked() {
+                            set(Value::Expr((*o).into()));
+                        }
+                    }
+                });
+            }
             (ParamKind::Name, Value::Expr(text)) => {
                 ui.horizontal(|ui| {
                     ui.label(quiet(format!("{:<10}", p.name)));
@@ -156,6 +195,14 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             _ => {}
         }
     }
+    if n.bound(MIX).is_some() {
+        driven(ui, doc, id, MIX, edits);
+    }
+    if n.is_data() {
+        used_by(ui, doc, id, edits);
+    } else {
+        offer(ui, doc, id, edits);
+    }
     if n.rows() > 0 && ui.add_enabled(n.rows() < MAX_ROWS, egui::Button::new("ADD ROW")).clicked() {
         edits.push(Edit::AddRow(id));
     }
@@ -163,6 +210,72 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         ask = Some(Ask::Export(id));
     }
     ask
+}
+
+/// A parameter that a data node drives: where its value comes from, and the way to take it back.
+fn driven(ui: &mut Ui, doc: &Doc, id: NodeId, param: usize, edits: &mut Vec<Edit>) {
+    let n = &doc.nodes[&id];
+    let Some((b, (p, v))) = n.bound(param).zip(n.slot(param)) else { return };
+    ui.horizontal(|ui| {
+        ui.label(quiet(format!("{:<10}", p.name)));
+        let Some(from) = doc.nodes.get(&b.from) else { return };
+        let part = if parts(from.kind) > 1 { format!(" {}", from.param(b.part).name) } else { String::new() };
+        legend(ui, Glyph::Diamond, ANALYSIS, &format!("{}{part}", from.name));
+        if let (Value::Float(v), ParamKind::Float { decimals, .. }) = (&v, &p.kind) {
+            ui.label(quiet(format!("{v:.decimals$}")));
+        } else if let Value::Choice(_) = v {
+            ui.label(quiet(p.show(&v)));
+        }
+        if ui.button("UNBIND").on_hover_text("The value stays, and you can change it here again.").clicked() {
+            edits.push(Edit::Unbind { to: id, param });
+        }
+    });
+}
+
+/// What a data node drives.
+fn used_by(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) {
+    let users = doc.users(id);
+    if users.is_empty() {
+        ui.label(quiet("Drives nothing yet. Drag its wire onto a node."));
+    }
+    for (to, b) in users {
+        ui.horizontal(|ui| {
+            let n = &doc.nodes[&to];
+            ui.label(quiet(format!("{} · {}", n.name, n.slot_name(b.param))));
+            if ui.button("UNBIND").clicked() {
+                edits.push(Edit::Unbind { to, param: b.param });
+            }
+        });
+    }
+}
+
+/// A menu with the data nodes of this graph that can drive something here.
+fn offer(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) {
+    let data: Vec<NodeId> = doc.nodes.keys().copied().filter(|d| !doc.slots(*d, id).is_empty()).collect();
+    if data.is_empty() {
+        return;
+    }
+    ui.menu_button("BIND TO DATA", |ui| {
+        for from in data {
+            ui.menu_button(&doc.nodes[&from].name, |ui| edits.extend(slots_menu(ui, doc, from, id)));
+        }
+    });
+}
+
+/// The parameters that a data node can drive. Returns the command for the one that was picked.
+pub fn slots_menu(ui: &mut Ui, doc: &Doc, from: NodeId, to: NodeId) -> Option<Edit> {
+    let (data, n) = (&doc.nodes[&from], &doc.nodes[&to]);
+    let mut pick = None;
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for s in doc.slots(from, to) {
+            let part = if parts(data.kind) > 1 { format!("{} → ", data.param(s.part).name) } else { String::new() };
+            if ui.button(format!("{part}{}", n.slot_name(s.param))).clicked() {
+                pick = Some(Edit::Bind { from, part: s.part, to, param: s.param });
+                ui.close();
+            }
+        }
+    });
+    pick
 }
 
 /// One curve to edit, over the others. Which one it is belongs to the window, not to the graph.

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use egui::{Pos2, pos2};
 
+use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Hook, KINDS, Kind, NodeId};
 use crate::application::graph::expr;
 use crate::application::menus::{Cmd, NAMES};
@@ -37,6 +38,7 @@ const USAGE: &[&str] = &[
     "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
     "reset <node> [parameter…]",
     "connect <node> <node>[:input]",
+    "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
     "disconnect <node>[:input]",
     "import <image>     output <node>",
     "add_row <node>     remove_row <node> <row>",
@@ -162,6 +164,22 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (to, input) = socket(words[0])?;
             Edit::Disconnect { to, input }
         }
+        "bind" => {
+            count(2..=2)?;
+            let (from, part) = words[0].split_once('.').unwrap_or((words[0], ""));
+            let from = doc.find(from)?;
+            let n = &doc.nodes[&from];
+            let find = || (0..parts(n.kind)).find(|i| n.param(*i).name.eq_ignore_ascii_case(part));
+            let part = if part.is_empty() { Some(0) } else { find() };
+            let part = part.ok_or_else(|| format!("{} has no such part", n.name))?;
+            let (to, param) = slot(doc, words[1]).ok_or_else(usage)??;
+            Edit::Bind { from, part, to, param }
+        }
+        "unbind" => {
+            count(1..=1)?;
+            let (to, param) = slot(doc, words[0]).ok_or_else(usage)??;
+            Edit::Unbind { to, param }
+        }
         "set" => {
             let (target, value) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
             let (node, param) = target.split_once('.').ok_or_else(usage)?;
@@ -194,6 +212,17 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
         "export" => return one().map(Line::Export),
         _ => return Err(usage()),
+    }))
+}
+
+/// A parameter written as `exposure_1.exposure`. `None` without a point.
+fn slot(doc: &Doc, text: &str) -> Option<Result<(NodeId, usize), String>> {
+    let (node, param) = text.split_once('.')?;
+    Some(doc.find(node).and_then(|id| {
+        let n = &doc.nodes[&id];
+        let mut all = (0..n.params.len()).chain(n.kind.has_strip().then_some(MIX));
+        let found = all.find(|i| n.slot_name(*i).eq_ignore_ascii_case(param));
+        Ok((id, found.ok_or_else(|| format!("{} has no \"{param}\"", n.name))?))
     }))
 }
 

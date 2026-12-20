@@ -93,6 +93,8 @@ pub struct Node {
     pub holds: bool,
     /// Holds other nodes, so it can be opened.
     pub group: bool,
+    /// How many parameters data nodes drive.
+    pub bound: usize,
 }
 
 impl Node {
@@ -103,6 +105,13 @@ impl Node {
     fn input(&self, i: usize) -> Pos2 {
         self.pos + vec2(0.0, 53.0 + 28.0 * i as f32)
     }
+    /// Where the wires of data nodes end.
+    fn slot(&self) -> Pos2 {
+        self.pos + vec2(0.0, 34.0)
+    }
+    fn is_data(&self) -> bool {
+        self.class == Class::Data
+    }
     fn out(&self) -> Pos2 {
         self.pos + vec2(W, 53.0)
     }
@@ -110,7 +119,7 @@ impl Node {
         match (self.class, self.state) {
             (Class::Buffer, State::Merged) => (Merged, BUFFER),
             (Class::Buffer, _) => (Square, BUFFER),
-            (Class::Analysis, _) => (Diamond, ANALYSIS),
+            (Class::Analysis | Class::Data, _) => (Diamond, ANALYSIS),
             (Class::Mask, _) => (HalfCircle, theme::MASK),
             (Class::Live, _) => (Open, QUIET),
         }
@@ -138,6 +147,10 @@ pub struct Ghost {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
+    /// From data nodes to nodes that they drive.
+    pub links: Vec<(usize, usize)>,
+    /// The wire of a data node was let go on a node, here on the screen. The app asks for the parameter.
+    pub bind: Option<(NodeId, NodeId, Pos2)>,
     /// The node whose properties show. Set through `select`.
     pub selected: Option<NodeId>,
     /// More selected nodes.
@@ -194,6 +207,8 @@ impl Graph {
         Self {
             nodes: vec![],
             wires: vec![],
+            links: vec![],
+            bind: None,
             selected,
             others: BTreeSet::new(),
             viewed: None,
@@ -238,6 +253,7 @@ impl Graph {
                 freeze: false,
                 holds: false,
                 group: false,
+                bound: 0,
             });
         };
         // The graph from the Main window artboard.
@@ -531,6 +547,12 @@ impl Graph {
         }
     }
 
+    /// The data node whose wire is being dragged.
+    fn data_wire(&self, drag: Drag) -> Option<NodeId> {
+        let Drag::Wire { from, was: None } = drag else { return None };
+        Some(from).filter(|f| self.nodes.iter().any(|n| n.id == *f && n.is_data()))
+    }
+
     /// What a wire that ends in an empty place still needs. A wire pulled off an input is only taken away.
     fn loose_end(&self, drag: Drag, p: Pos2) -> Option<Hook> {
         let (hook, from) = match drag {
@@ -628,7 +650,7 @@ impl Graph {
                 None if more => {}
                 _ => self.select(hit),
             }
-            if let Some(n) = self.node_at(p).filter(|n| !more && p.y < n.pos.y + FLAG_H) {
+            if let Some(n) = self.node_at(p).filter(|n| !more && !n.is_data() && p.y < n.pos.y + FLAG_H) {
                 edits.push([Edit::View(n.id), Edit::Bypass(n.id), Edit::Freeze(n.id)][flag_at(p.x - n.pos.x)].clone());
             }
         }
@@ -672,6 +694,12 @@ impl Graph {
                 }
                 let keep = if ask { vec![] } else { self.selection() };
                 self.select_all(inside.into_iter().chain(keep));
+            }
+            if let Some(from) = self.data_wire(drag) {
+                let to = self.node_at(p).filter(|n| !n.is_data()).map(|n| n.id);
+                self.bind = to.zip(resp.interact_pointer_pos()).map(|(to, at)| (from, to, at));
+                self.paint(ui, rect, pointer);
+                return edits;
             }
             edits.extend(self.drop_wire(drag, p));
             let there = resp.interact_pointer_pos().is_some_and(|p| rect.contains(p));
@@ -851,7 +879,7 @@ impl Graph {
             (_, _, State::Error) => (RAISED, ERROR),
             (_, _, State::Running(_) | State::Queued) => (RAISED, FOCUS),
             (_, Class::Buffer, _) => (BUFFER_FILL, BUFFER),
-            (_, Class::Analysis, _) => (RAISED, ANALYSIS),
+            (_, Class::Analysis | Class::Data, _) => (RAISED, ANALYSIS),
             (_, Class::Mask, _) => (RAISED, theme::MASK),
             _ => (RAISED, if n.freeze { QUIET } else { BORDER_STRONG }),
         };
@@ -870,7 +898,12 @@ impl Graph {
 
         if readable {
             let bar = r.top() + FLAG_H;
-            for (k, (label, on)) in [("V", viewed), ("B", n.bypass), ("F", n.freeze)].into_iter().enumerate() {
+            if n.is_data() {
+                let at = pos2(r.left() + 14.0, r.top() + FLAG_H * 0.5);
+                c.text(at, Align2::LEFT_CENTER, "DATA", semibold(13.0), QUIET);
+            }
+            let flags = [("V", viewed), ("B", n.bypass), ("F", n.freeze)];
+            for (k, (label, on)) in flags.into_iter().enumerate().filter(|_| !n.is_data()) {
                 let cell = Rect::from_min_size(r.min + vec2(W / 3.0 * k as f32, 0.0), vec2(W / 3.0, FLAG_H));
                 if on {
                     let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 2 { 5.0 } else { 0.0 }, 0.0, 0.0];
@@ -976,6 +1009,10 @@ impl Graph {
         if let Some(ty) = n.output {
             paint_socket(c, ty.socket(n.channels), n.out(), self.lit(node, None));
         }
+        let wanted = self.drag.and_then(|d| self.data_wire(d)).is_some() && !n.is_data();
+        if n.bound > 0 || wanted {
+            paint_socket(c, (Diamond, ANALYSIS), n.slot(), if wanted { Lit::Fits } else { Lit::Plain });
+        }
     }
 
     /// A color image where a mask must be. The node cannot cook with it.
@@ -993,6 +1030,11 @@ impl Graph {
     }
 
     fn paint_wires(&self, c: &Canvas) {
+        for (from, to) in &self.links {
+            let (a, b) = (&self.nodes[*from], &self.nodes[*to]);
+            let line = round_corners(&route(a.out(), b.slot(), Ty::Data.lane()), 6.0);
+            c.dashed(&line, 1.25, ANALYSIS, 3.0, 3.0);
+        }
         let routes: Vec<(Ty, Vec<Pos2>)> = self
             .wires
             .iter()

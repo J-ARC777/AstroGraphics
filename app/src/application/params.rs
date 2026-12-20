@@ -36,6 +36,8 @@ pub enum ParamKind {
     /// A curve over the hue circle. One half changes nothing.
     Hue,
     Expr,
+    /// The name of an option of some choice.
+    Option,
 }
 
 /// How a slider spreads out its values.
@@ -84,7 +86,7 @@ impl Param {
             ParamKind::Float { default, .. } => Value::Float(default),
             ParamKind::Choice(_) => Value::Choice(self.first),
             ParamKind::Open | ParamKind::Folder => Value::Path(PathBuf::new()),
-            ParamKind::Name => Value::Expr(String::new()),
+            ParamKind::Name | ParamKind::Option => Value::Expr(String::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
             ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
@@ -130,6 +132,7 @@ impl Param {
                 return Err("a file name cannot have any of these: < > : \" / \\ | ? *".into());
             }
             (ParamKind::Name, Value::Expr(_)) => true,
+            (ParamKind::Option, Value::Expr(s)) => !s.contains('"') && !s.chars().any(char::is_control),
             (ParamKind::Curve | ParamKind::Hue, Value::Curve(p)) => {
                 (2..=MAX_POINTS).contains(&p.len())
                     && p.iter().flatten().all(|v| v.is_finite())
@@ -165,7 +168,7 @@ impl Param {
                     .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
             ),
             ParamKind::Open | ParamKind::Folder => Value::Path(bare.into()),
-            ParamKind::Expr | ParamKind::Name => Value::Expr(bare.into()),
+            ParamKind::Expr | ParamKind::Name | ParamKind::Option => Value::Expr(bare.into()),
             ParamKind::Curve | ParamKind::Hue => {
                 let point = |p: &str| {
                     let (x, y) = p.split_once(',')?;

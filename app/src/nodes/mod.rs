@@ -77,6 +77,16 @@ pub mod mask {
 pub mod analysis {
     pub mod stars;
 }
+pub mod data {
+    pub mod bool;
+    pub mod color;
+    pub mod curve;
+    pub mod float;
+    pub mod int;
+    pub mod option;
+    pub mod path;
+    pub mod vector;
+}
 
 use crate::application::spec::Spec;
 
@@ -159,6 +169,14 @@ nodes! {
     RadialGradient = mask::radial_gradient,
     ColorRange = mask::color_range,
     Stars = analysis::stars,
+    Float = data::float,
+    Int = data::int,
+    Bool = data::bool,
+    Color = data::color,
+    Enum = data::option,
+    Vector = data::vector,
+    Curve = data::curve,
+    Path = data::path,
 }
 
 #[cfg(test)]

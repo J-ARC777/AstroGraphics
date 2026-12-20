@@ -242,6 +242,7 @@ impl Doc {
             let doors = g.doc.doors();
             for (i, n) in &g.doc.nodes {
                 let mut n = Node::clone(n);
+                n.binds.clear(); // the values are in the parameters
                 n.inputs.iter_mut().flatten().for_each(|i| *i = new[i]);
                 if let Some(k) = doors.iter().position(|d| d == i) {
                     n.inputs = vec![shell.inputs[k]]; // passes it on, see `resolve`
@@ -270,7 +271,14 @@ impl Doc {
     /// Puts nodes into one subgraph. Returns its number. Where the nodes have several outputs, the last
     /// node in the list is the one that comes out.
     pub fn group(&mut self, ids: &[NodeId]) -> Result<NodeId, String> {
-        let inside: BTreeSet<NodeId> = ids.iter().copied().collect();
+        let mut inside: BTreeSet<NodeId> = ids.iter().copied().collect();
+        // Data that nothing else uses goes along.
+        for (id, _) in self.nodes.iter().filter(|(_, n)| n.is_data()) {
+            let users = self.users(*id);
+            if !users.is_empty() && users.iter().all(|(u, _)| inside.contains(u)) {
+                inside.insert(*id);
+            }
+        }
         if inside.is_empty() {
             return Err("select the nodes to merge first".into());
         }
@@ -295,6 +303,7 @@ impl Doc {
         // Where the pixels leave the selection.
         let fed = |id: NodeId| self.nodes.iter().filter(move |(_, n)| n.inputs.contains(&Some(id)));
         let ends: Vec<NodeId> = (inside.iter().copied())
+            .filter(|id| self.nodes[id].output().is_some())
             .filter(|id| fed(*id).any(|(to, _)| !inside.contains(to)) || fed(*id).next().is_none())
             .collect();
         let chosen = ids.last().copied().filter(|i| self.nodes[i].output().is_some());
@@ -312,6 +321,7 @@ impl Doc {
         let mut inner = BTreeMap::new();
         for id in order {
             let mut n = Node::clone(&self.nodes[&id]);
+            n.binds.retain(|b| inside.contains(&b.from));
             for (i, from) in n.inputs.iter_mut().enumerate() {
                 let Some(f) = from.filter(|f| !inside.contains(f)) else { continue };
                 *from = None;
@@ -397,6 +407,7 @@ impl Doc {
         for (i, n) in contents() {
             let mut n = Node::clone(n);
             n.inputs.iter_mut().for_each(|f| *f = f.and_then(source));
+            n.binds.iter_mut().for_each(|b| b.from = new[&b.from]);
             if clash.contains(i) {
                 let free = (1..).map(|k| format!("{} {k}", n.kind.name())).find(|s| !taken.contains(s));
                 n.name = free.unwrap();

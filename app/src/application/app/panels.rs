@@ -310,6 +310,7 @@ impl App {
                     Class::Live => "PIXEL OP",
                     Class::Analysis => "ANALYSIS",
                     Class::Mask => "MASK",
+                    Class::Data => "DATA",
                 };
                 let more = self.graph.selection().len() - 1;
                 ui.label(quiet(if more > 0 { format!("{class} · {more} MORE SELECTED") } else { class.into() }));
@@ -326,9 +327,14 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let flags = [
-                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), true),
+                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), !node.is_data()),
                     (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
-                    (node.frozen.is_some(), "FREEZE", Edit::Freeze(id), node.kind != Kind::Write),
+                    (
+                        node.frozen.is_some(),
+                        "FREEZE",
+                        Edit::Freeze(id),
+                        node.output().is_some() && node.kind != Kind::Output,
+                    ),
                 ];
                 for (on, label, edit, possible) in flags {
                     if ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner.clicked() {

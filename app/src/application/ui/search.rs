@@ -305,6 +305,7 @@ fn detail(ui: &mut Ui, k: Kind) {
         Class::Live => "LIVE OP",
         Class::Analysis => "ANALYSIS",
         Class::Mask => "MASK",
+        Class::Data => "DATA",
     };
     ui.label(quiet(format!("{} · {class}", k.group())));
     ui.add(egui::Label::new(k.spec().about).wrap());
@@ -332,6 +333,7 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
     });
     line(ui, "OUT", &mut |ui| match node.output() {
+        None if node.is_data() => _ = legend(ui, Glyph::Diamond, ANALYSIS, "DATA"),
         Some(ty) => {
             let (channels, name) = match (ty, k.spec().channels.of_new(k)) {
                 (Ty::Mask, _) => (None, "MASK"),
@@ -345,7 +347,15 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
         None => _ = ui.label(quiet("none")),
     });
-    line(ui, "PREVIEW", &mut |ui| _ = ui.label(small(if k.previews() { "AOI · A/B" } else { "A/B" })));
+    line(ui, "PREVIEW", &mut |ui| {
+        _ = ui.label(small(if node.is_data() {
+            "none"
+        } else if k.previews() {
+            "AOI · A/B"
+        } else {
+            "A/B"
+        }))
+    });
 }
 
 #[cfg(test)]

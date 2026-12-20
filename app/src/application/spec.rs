@@ -16,11 +16,12 @@ pub enum Class {
     Live,
     Analysis,
     Mask,
+    /// Holds values, no pixels.
+    Data,
 }
 
 /// What goes through a wire.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "data wires arrive later"))]
 pub enum Ty {
     Image,
     Mask,
@@ -82,6 +83,9 @@ pub const OP: Spec = Spec {
 pub const MASK: Spec =
     Spec { class: Class::Mask, inputs: &[Ty::Image], output: Some(Ty::Mask), channels: Channels::One, ..OP };
 
+/// Holds values for the parameters of other nodes.
+pub const DATA: Spec = Spec { group: "DATA", class: Class::Data, inputs: &[], output: None, work: Work::Data, ..OP };
+
 /// Channels of the result.
 #[derive(Clone, Copy)]
 pub enum Channels {
@@ -136,6 +140,7 @@ pub enum Work {
     StarNet(Pixel),
     Stars,
     StarMask,
+    Data,
 }
 
 /// A pixel op.

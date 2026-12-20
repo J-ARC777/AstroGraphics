@@ -1070,13 +1070,14 @@ impl App {
                 class: if n.is_merged() { Class::Buffer } else { n.kind.class() },
                 state,
                 inputs: n.sockets(),
-                output: n.output(),
+                output: n.output().or(n.is_data().then_some(Ty::Data)),
                 channels: self.channels.get(&flat).copied(),
                 tip,
                 bypass: n.bypass,
                 freeze: n.frozen.is_some(),
                 holds: n.group.is_some() || n.result.is_some(),
                 group: n.group.is_some(),
+                bound: n.binds.len(),
             }
         };
         let nodes = self.level.nodes.iter().map(node).collect();
@@ -1085,6 +1086,11 @@ impl App {
             let from = n.inputs.iter().enumerate().filter_map(|(k, f)| Some((k, *index.get(&(*f)?)?)));
             from.map(move |(input, from)| Wire { from, to, input })
         });
+        let binds = self.level.nodes.iter().flat_map(|(id, n)| n.binds.iter().map(|b| (b.from, *id)));
+        let mut links: Vec<(usize, usize)> = binds.filter_map(|(a, b)| Some((*index.get(&a)?, index[&b]))).collect();
+        links.sort();
+        links.dedup();
+        self.graph.links = links;
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
         self.graph.viewed = self.level.viewed;
@@ -1093,6 +1099,13 @@ impl App {
         // Outside a subgraph that has it, the subgraph carries the flag.
         self.graph.template = reference.and_then(|p| p.strip_prefix(self.path.as_slice())?.first().copied());
         self.graph.keep(|id| self.level.nodes.contains_key(id));
+        if self
+            .graph
+            .bind
+            .is_some_and(|(a, b, _)| !self.level.nodes.contains_key(&a) || !self.level.nodes.contains_key(&b))
+        {
+            self.graph.bind = None;
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1240,6 +1253,9 @@ impl eframe::App for App {
                         let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
                         self.search = Some(Search::new(at, false, fits).first(mask));
                     }
+                    if let Some(edit) = self.ask_slot(ui.ctx()) {
+                        self.run_edits(ui.ctx(), vec![edit]);
+                    }
                     if let Some(id) = self.graph.open.take() {
                         self.enter(id);
                         ui.ctx().request_repaint();
@@ -1340,6 +1356,36 @@ impl App {
         socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
     }
 
+    /// Asks which parameter a data node is to drive, after its wire was let go on a node.
+    fn ask_slot(&mut self, ctx: &egui::Context) -> Option<Edit> {
+        let (from, to, at) = self.graph.bind?;
+        if self.level.slots(from, to).is_empty() {
+            self.graph.bind = None;
+            if let (Some(a), Some(b)) = (self.level.nodes.get(&from), self.level.nodes.get(&to)) {
+                self.log(format!("error {} has nothing that {} can drive", b.name, a.name), ERROR);
+            }
+            return None;
+        }
+        let mut pick = None;
+        let area =
+            egui::Area::new(egui::Id::unique("bind")).order(egui::Order::Foreground).fixed_pos(at).constrain(true);
+        let shown = area.show(ctx, |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(260.0);
+                ui.label(quiet(format!("{} drives", self.level.nodes[&from].name)));
+                pick = crate::application::ui::props::slots_menu(ui, &self.level, from, to);
+            });
+        });
+        let outside = ctx.input(|i| {
+            let p = i.pointer.interact_pos().filter(|_| i.pointer.any_pressed());
+            p.is_some_and(|p| !shown.response.rect.contains(p)) || i.key_pressed(Key::Escape)
+        });
+        if pick.is_some() || outside {
+            self.graph.bind = None;
+        }
+        pick
+    }
+
     /// Whether a new node of a kind can take a loose wire.
     fn fits(&self, kind: Kind, hook: Hook) -> bool {
         let node = |id: &NodeId| self.level.nodes.get(id);
@@ -1399,6 +1445,7 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         freeze: false,
         holds: false,
         group: false,
+        bound: 0,
         name: n.name,
     };
     Ghost { kind, node, after, feeds, now: false }
