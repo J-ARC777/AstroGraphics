@@ -68,7 +68,8 @@ impl App {
         self.written.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
-        (self.against, self.search) = (None, None);
+        self.against = None;
+        self.close_menu();
         let mut reads = self.live.flat.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
         match reads.find(|p| !p.as_os_str().is_empty()) {
             Some(p) => self.list_folder(ctx, p),

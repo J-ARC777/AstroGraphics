@@ -547,7 +547,7 @@ impl App {
                 changed = true;
             }
             let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
-            let wide = (ui.available_width() - 160.0).max(200.0);
+            let wide = (ui.available_width() - 160.0).max(140.0);
             let defaults = self.stretch.defaults();
             ui.allocate_ui(vec2(wide, 40.0), |ui| {
                 ui.vertical(|ui| {

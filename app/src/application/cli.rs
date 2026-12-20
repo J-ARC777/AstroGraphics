@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use egui::{Pos2, pos2};
 
-use crate::application::graph::doc::{Doc, Edit, KINDS, Kind, NodeId};
+use crate::application::graph::doc::{Doc, Edit, Hook, KINDS, Kind, NodeId};
 use crate::application::graph::expr;
 use crate::application::menus::{Cmd, NAMES};
 
@@ -27,6 +27,7 @@ pub enum Line {
 const USAGE: &[&str] = &[
     "add <kind> [x y]",
     "insert <kind> <node>",
+    "place <kind> <x> <y> after | from | into <node>[:input]",
     "duplicate | view | bypass | freeze <node>     delete <node>…",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
     "merge <node>…     subgraph <node>…",
@@ -99,6 +100,19 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "insert" => {
             count(2..=2)?;
             Edit::Insert { kind: kind(words[0])?, after: doc.find(words[1])? }
+        }
+        "place" => {
+            count(5..=5)?;
+            let hook = match words[3] {
+                "after" => Hook::After(doc.find(words[4])?),
+                "from" => Hook::From(doc.find(words[4])?),
+                "into" => {
+                    let (to, input) = socket(words[4])?;
+                    Hook::Into(to, input)
+                }
+                _ => return Err(usage()),
+            };
+            Edit::Place { kind: kind(words[0])?, pos: pos2(number(words[1])?, number(words[2])?), hook }
         }
         "stretch" => {
             count(4..=4)?;
@@ -224,6 +238,9 @@ mod tests {
         for e in [
             Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 8.0) },
             Edit::Insert { kind: Kind::Math, after: 1 },
+            Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::After(1) },
+            Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::From(1) },
+            Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::Into(4, 1) },
             Edit::Delete(3),
             Edit::Duplicate(4),
             Edit::Move { id: 1, pos: pos2(-40.0, 12.0) },

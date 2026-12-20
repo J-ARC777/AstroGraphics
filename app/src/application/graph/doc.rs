@@ -203,6 +203,17 @@ impl PartialEq for Doc {
     }
 }
 
+/// Which wire a placed node comes with.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hook {
+    /// From a node. What that one fed now takes the new node's output, as with `Insert`.
+    After(NodeId),
+    /// From a node whose other wires stay.
+    From(NodeId),
+    /// Into this input of a node.
+    Into(NodeId, usize),
+}
+
 /// A graph command. Every change to the graph is one of these.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Edit {
@@ -214,6 +225,12 @@ pub enum Edit {
     Insert {
         kind: Kind,
         after: NodeId,
+    },
+    /// Adds a node at a place and wires it up.
+    Place {
+        kind: Kind,
+        pos: Pos2,
+        hook: Hook,
     },
     /// Adds an MTF Stretch with these shadows, midtones and highlights after a node.
     Stretch {
@@ -314,6 +331,14 @@ impl Edit {
         match self {
             Edit::Add { kind, .. } => format!("add {}", kind.id()),
             Edit::Insert { kind, after } => format!("insert {} {}", kind.id(), name(after)),
+            Edit::Place { kind, pos, hook } => {
+                let hook = match hook {
+                    Hook::After(id) => format!("after {}", name(id)),
+                    Hook::From(id) => format!("from {}", name(id)),
+                    Hook::Into(id, input) => format!("into {}:{}", name(id), input + 1),
+                };
+                format!("place {} {:.0} {:.0} {hook}", kind.id(), pos.x, pos.y)
+            }
             Edit::Stretch { after, mtf: [a, b, c] } => format!("stretch {} {a} {b} {c}", name(after)),
             Edit::Delete(id) => format!("delete {}", name(id)),
             Edit::DeleteAll(ids) => format!("delete {}", names(ids)),
@@ -365,6 +390,15 @@ impl Edit {
 pub fn accepts(output: Ty, socket: Ty) -> bool {
     let pixels = |t| matches!(t, Ty::Image | Ty::Mask);
     output == socket || pixels(output) && pixels(socket)
+}
+
+impl Kind {
+    /// The input that would take a wire of this type: the first of the same type, or the first that fits.
+    pub fn takes(self, output: Ty) -> Option<usize> {
+        let sockets = Node::new(self, String::new(), Pos2::ZERO).sockets();
+        let same = sockets.iter().position(|s| *s == output);
+        same.or_else(|| sockets.iter().position(|s| accepts(output, *s)))
+    }
 }
 
 impl Doc {
@@ -565,9 +599,34 @@ impl Doc {
         false
     }
 
+    /// Whether a node has what it needs to show an image: a chain of first inputs up to a file.
+    pub fn has_image(&self, id: NodeId) -> bool {
+        self.chain(id).last().and_then(|i| self.nodes.get(i)).is_some_and(|n| match n.kind {
+            Kind::Read => !n.path().as_os_str().is_empty(),
+            Kind::Input => true,
+            _ => n.inputs.is_empty(),
+        })
+    }
+
+    /// The inputs that a new node after this one would feed in its place.
+    pub fn handed(&self, kind: Kind, after: NodeId) -> Result<Vec<(NodeId, usize)>, String> {
+        let from = self.nodes.get(&after).ok_or("that node no longer exists")?;
+        let first = Node::new(kind, String::new(), from.pos).sockets().first().copied();
+        if !from.output().zip(first).is_some_and(|(o, i)| accepts(o, i)) {
+            return Err(format!("{} cannot follow {}", kind.name(), from.name));
+        }
+        if !stands_in(kind, from) {
+            return Ok(vec![]);
+        }
+        let all = self.nodes.iter().flat_map(|(i, n)| (0..n.inputs.len()).map(move |k| (*i, k, n.inputs[k])));
+        Ok(all.filter(|f| f.2 == Some(after)).map(|(i, k, _)| (i, k)).collect())
+    }
+
     fn apply(&mut self, edit: &Edit) -> Result<(), String> {
         match edit {
-            Edit::Add { kind: Kind::Group, .. } | Edit::Insert { kind: Kind::Group, .. } => {
+            Edit::Add { kind: Kind::Group, .. }
+            | Edit::Insert { kind: Kind::Group, .. }
+            | Edit::Place { kind: Kind::Group, .. } => {
                 return Err("select nodes and merge them to make a subgraph".into());
             }
             Edit::Add { kind, pos } => {
@@ -575,18 +634,8 @@ impl Doc {
             }
             Edit::Insert { kind, after } => {
                 let from = self.nodes.get(after).ok_or("that node no longer exists")?.clone();
-                let fresh = Node::new(*kind, String::new(), from.pos);
-                let fits = |o: Option<Ty>, i: Option<&Ty>| o.zip(i).is_some_and(|(o, i)| accepts(o, *i));
-                if !fits(from.output(), fresh.sockets().first()) {
-                    return Err(format!("{} cannot follow {}", kind.name(), from.name));
-                }
                 let mut pos = from.pos + vec2(360.0, 0.0);
-                // A mask or a list of stars cannot stand in for the image, so then the old wires stay.
-                let takes_over =
-                    matches!((from.output(), fresh.output()), (_, Some(Ty::Image)) | (Some(Ty::Mask), Some(Ty::Mask)));
-                let fed: Vec<(NodeId, usize)> = (self.nodes.iter())
-                    .flat_map(|(i, n)| (0..n.inputs.len()).filter(|k| n.inputs[*k] == Some(*after)).map(|k| (*i, k)))
-                    .collect();
+                let takes_over = !self.handed(*kind, *after)?.is_empty() || stands_in(*kind, &from);
                 // Make room if the place is taken.
                 let near = |n: &Node, pos: Pos2| (n.pos.x - pos.x).abs() < 330.0 && (n.pos.y - pos.y).abs() < 130.0;
                 let taken = |d: &Self, pos| d.nodes.iter().any(|(i, n)| i != after && near(n, pos));
@@ -600,16 +649,30 @@ impl Doc {
                 while taken(self, pos) {
                     pos.y += 150.0;
                 }
-                let new = self.add(*kind, pos);
+                self.apply(&Edit::Place { kind: *kind, pos, hook: Hook::After(*after) })?;
+            }
+            Edit::Place { kind, pos, hook: Hook::After(after) } => {
+                let fed = self.handed(*kind, *after)?;
+                let takes_over = stands_in(*kind, &self.nodes[after]);
+                let new = self.add(*kind, *pos);
                 self.node_mut(new)?.inputs[0] = Some(*after);
-                if takes_over {
-                    for (i, k) in fed {
-                        self.node_mut(i)?.inputs[k] = Some(new);
-                    }
-                    if self.viewed == Some(*after) {
-                        self.viewed = Some(new);
-                    }
+                for (i, k) in fed {
+                    self.node_mut(i)?.inputs[k] = Some(new);
                 }
+                if takes_over && self.viewed == Some(*after) {
+                    self.viewed = Some(new);
+                }
+            }
+            Edit::Place { kind, pos, hook: Hook::From(from) } => {
+                let n = self.nodes.get(from).ok_or("that node no longer exists")?;
+                let input = n.output().and_then(|o| kind.takes(o));
+                let input = input.ok_or_else(|| format!("{} cannot follow {}", kind.name(), n.name))?;
+                let to = self.add(*kind, *pos);
+                self.apply(&Edit::Connect { from: *from, to, input })?;
+            }
+            Edit::Place { kind, pos, hook: Hook::Into(to, input) } => {
+                let from = self.add(*kind, *pos);
+                self.apply(&Edit::Connect { from, to: *to, input: *input })?;
             }
             Edit::Stretch { after, mtf } => {
                 self.apply(&Edit::Insert { kind: Kind::Mtf, after: *after })?;
@@ -796,6 +859,13 @@ impl Doc {
     }
 }
 
+/// Whether a new node can stand in for the one before it. A mask or a list of stars cannot stand in for an
+/// image, so then the old wires stay.
+fn stands_in(kind: Kind, from: &Node) -> bool {
+    let out = Node::new(kind, String::new(), Pos2::ZERO).output();
+    matches!((from.output(), out), (_, Some(Ty::Image)) | (Some(Ty::Mask), Some(Ty::Mask)))
+}
+
 /// Follows freeze, bypass and Write to the node whose pixels are really wanted.
 /// `None` when an input on the way is not connected.
 pub fn resolve(mut doc: &Doc, mut id: NodeId) -> Option<(&Doc, NodeId, &Node)> {
@@ -901,6 +971,17 @@ impl Patch {
         self.nodes.is_empty() && self.viewed[0] == self.viewed[1]
     }
 
+    /// Adds what happened next. Only the final states change. A node may also change for the first time now.
+    fn extend(&mut self, next: Self) {
+        for new in next.nodes {
+            match self.nodes.iter_mut().find(|n| n.0 == new.0) {
+                Some(old) => old.2 = new.2,
+                None => self.nodes.push(new),
+            }
+        }
+        self.viewed[1] = next.viewed[1];
+    }
+
     fn apply(&self, doc: &mut Doc, forward: bool) {
         for (id, before, after) in &self.nodes {
             match if forward { after } else { before } {
@@ -946,10 +1027,21 @@ impl History {
     /// Runs a command at some level of the graph. The node numbers in it are those of that level.
     pub fn run_at(&mut self, doc: &mut Doc, path: &[NodeId], mut edit: Edit) -> Result<Ran, String> {
         match (&edit, path) {
-            (Edit::Add { kind: Kind::Write, .. } | Edit::Insert { kind: Kind::Write, .. }, [_, ..]) => {
+            (
+                Edit::Add { kind: Kind::Write, .. }
+                | Edit::Insert { kind: Kind::Write, .. }
+                | Edit::Place { kind: Kind::Write, .. },
+                [_, ..],
+            ) => {
                 return Err("WRITE belongs in the main graph; press U to go there".into());
             }
-            (Edit::Add { kind: Kind::Input, .. } | Edit::Insert { kind: Kind::Input, .. } | Edit::Output(_), []) => {
+            (
+                Edit::Add { kind: Kind::Input, .. }
+                | Edit::Insert { kind: Kind::Input, .. }
+                | Edit::Place { kind: Kind::Input, .. }
+                | Edit::Output(_),
+                [],
+            ) => {
                 return Err("only a subgraph has inputs and an output; open one with I".into());
             }
             (Edit::Import(_), [_, ..]) => return Err("images are imported into the main graph".into()),
@@ -993,13 +1085,7 @@ impl History {
             && key.is_some()
             && let Some(last) = self.undo.last_mut().filter(|s| s.path == path && s.edit.gesture_key() == key)
         {
-            // Only the final states change. A node may also move for the first time now.
-            for new in patch.nodes {
-                match last.patch.nodes.iter_mut().find(|n| n.0 == new.0) {
-                    Some(old) => old.2 = new.2,
-                    None => last.patch.nodes.push(new),
-                }
-            }
+            last.patch.extend(patch);
             let edit = match (&last.edit, edit) {
                 (Edit::Shift { by: before, .. }, Edit::Shift { ids, by }) => Edit::Shift { ids, by: *before + by },
                 (_, e) => e,
@@ -1020,6 +1106,19 @@ impl History {
         }
         self.joining = true;
         Ok(Ran::New(text))
+    }
+
+    /// Views a node as a part of the last step.
+    pub fn view_too(&mut self, doc: &mut Doc, path: &[NodeId], id: NodeId) {
+        self.joining = false;
+        if let Ok(Ran::New(_)) = self.run_at(doc, path, Edit::View(id))
+            && self.undo.len() > 1
+            && let Some(view) = self.undo.pop()
+            && let Some(last) = self.undo.last_mut()
+        {
+            last.patch.extend(view.patch);
+        }
+        self.joining = false;
     }
 
     /// Call when the mouse is up: the next edit starts a new undo step.
@@ -1127,6 +1226,42 @@ mod tests {
         assert_eq!(d.nodes[&1].float(0), 4.9);
         h.undo(&mut d);
         assert_eq!(d.nodes, before.nodes);
+    }
+
+    #[test]
+    fn placed_nodes_come_with_their_wires() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let start = d.clone();
+        let pos = pos2(5.0, 6.0);
+        let place = |kind, hook| Edit::Place { kind, pos, hook };
+        // After Exposure, which feeds Curves.
+        run(&mut d, &mut h, place(Kind::Levels, Hook::After(1)));
+        assert_eq!((d.nodes[&6].inputs[0], d.nodes[&2].inputs[0]), (Some(1), Some(6)));
+        assert_eq!((d.viewed, d.nodes[&6].pos), (Some(6), pos));
+        // A branch leaves the other wires alone; a mask goes into the socket for masks.
+        run(&mut d, &mut h, place(Kind::Levels, Hook::From(1)));
+        assert_eq!((d.nodes[&7].inputs[0], d.nodes[&6].inputs[0]), (Some(1), Some(1)));
+        run(&mut d, &mut h, place(Kind::Luma, Hook::From(0)));
+        run(&mut d, &mut h, place(Kind::Levels, Hook::From(8)));
+        assert_eq!(d.nodes[&9].inputs, [None, Some(8)]);
+        run(&mut d, &mut h, place(Kind::Luma, Hook::Into(4, 2)));
+        assert_eq!(d.nodes[&4].inputs[2], Some(10));
+        assert!(h.run(&mut d, place(Kind::Read, Hook::From(1))).is_err());
+        assert!(h.run(&mut d, place(Kind::Write, Hook::Into(4, 2))).is_err());
+        // The view goes along in the same step.
+        assert!(!d.has_image(10) && !d.has_image(7), "the Read has no file");
+        let file = Edit::Set { id: 0, param: 0, value: Value::Path("a.tif".into()) };
+        run(&mut d, &mut h, file);
+        assert!(!d.has_image(10) && !d.has_image(9) && d.has_image(7));
+        run(&mut d, &mut h, place(Kind::Blur, Hook::From(7)));
+        h.view_too(&mut d, &[], 11);
+        assert_eq!(d.viewed, Some(11));
+        h.undo(&mut d);
+        assert_eq!((d.viewed, d.nodes.len()), (Some(6), 11));
+        h.redo(&mut d);
+        assert_eq!((d.viewed, d.nodes.len()), (Some(11), 12));
+        while h.undo(&mut d).is_some() {}
+        assert_eq!(d, start);
     }
 
     /// The first click of a double-click can move the slider.

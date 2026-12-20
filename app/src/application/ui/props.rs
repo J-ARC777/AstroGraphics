@@ -28,7 +28,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even };
-            match slider(ui, Id::unique(("mix", id)), "MIX", n.mix * 100.0, range) {
+            match slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range) {
                 Some(Change::To(v)) => edits.push(Edit::Mix { id, value: v / 100.0 }),
                 Some(Change::Reset) => edits.push(Edit::Mix { id, value: 1.0 }),
                 None => {}
@@ -74,7 +74,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 let range = Slide { min, max, default, decimals, scale };
                 // The panel says which group of sliders this is, so the names need not.
                 let name = p.name.split_once('_').filter(|_| shown.is_some()).map_or(p.name, |s| s.1);
-                match slider(ui, Id::unique(("slider", id, i)), name, *v, range) {
+                match slider(ui, Id::unique(("slider", id, i)), &format!("{name:<10}"), *v, range) {
                     Some(Change::To(v)) => set(Value::Float(v)),
                     Some(Change::Reset) => edits.push(Edit::Reset { id, params: vec![i] }),
                     None => {}

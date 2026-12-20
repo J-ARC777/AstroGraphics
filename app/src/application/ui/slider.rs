@@ -84,15 +84,17 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
     ui.horizontal(|ui| {
         let mut change = None;
         let changed = v != s.default;
-        let text = quiet(format!("{name:<10}")).color(if changed { TEXT } else { QUIET });
-        let label = ui.add(egui::Label::new(text).sense(Sense::click()));
+        let text = quiet(name).color(if changed { TEXT } else { QUIET });
+        let label = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click()));
         let tip = format!("Double-click: back to {}", round(s.default, s.decimals.max(4)));
         if label.on_hover_text(&tip).double_clicked() {
             change = Some(Change::Reset);
         }
         let key = key.with("fine");
         let fine_on = s.can_be_fine() && ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-        let width = (ui.available_width() - 118.0).max(50.0);
+        // Where there is no room for the switch, Shift still works.
+        let switch = s.can_be_fine() && ui.available_width() > 165.0;
+        let width = (ui.available_width() - if switch { 118.0 } else { 80.0 }).max(40.0);
         change = change.or(rail(ui, width, v, s, fine_on));
         let mut n = v;
         let decimals = s.decimals + fine_on as usize;
@@ -110,7 +112,7 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
         } else if n != v {
             change = Some(Change::To(n));
         }
-        if s.can_be_fine() {
+        if switch {
             fine(ui, key);
         }
         change.filter(|c| *c != Change::Reset || changed)

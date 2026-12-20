@@ -1,6 +1,6 @@
 //! The Add Node dialog: Tab opens it over the graph.
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
 use crate::application::spec::{Class, Ty};
@@ -10,6 +10,10 @@ pub struct Search {
     text: String,
     pick: usize,
     group: Option<&'static str>,
+    /// The arrow keys act on the categories, not on the nodes.
+    in_groups: bool,
+    /// The nodes to choose from.
+    offer: Vec<Kind>,
     /// Where in the graph the node goes.
     pub at: Pos2,
     /// The mouse is not over the graph, so there is no cursor to add at.
@@ -20,12 +24,12 @@ pub struct Search {
 pub enum Did {
     Nothing,
     Close,
-    /// Add at the cursor, or after the selected node.
+    /// Add it, by itself or after the selected node.
     Add(Kind, bool),
 }
 
 /// Nodes that fit the text, best first. Every word must fit the name, the group or a related word.
-fn find(text: &str) -> Vec<Kind> {
+fn find(text: &str, offer: &[Kind]) -> Vec<Kind> {
     let text = text.to_uppercase();
     let fits = |k: Kind| {
         let name = k.name();
@@ -35,19 +39,26 @@ fn find(text: &str) -> Vec<Kind> {
         let rank = [name.starts_with(whole), name.contains(whole)].iter().position(|b| *b).unwrap_or(2);
         text.split_whitespace().all(word).then_some((rank, k))
     };
-    let mut found: Vec<_> = KINDS.into_iter().filter_map(fits).collect();
+    let mut found: Vec<_> = offer.iter().copied().filter_map(fits).collect();
     found.sort_by_key(|(rank, _)| *rank); // stable, so equal ones keep the menu order
     found.into_iter().map(|(_, k)| k).collect()
 }
 
 impl Search {
-    pub fn new(at: Pos2, away: bool) -> Self {
-        Self { text: String::new(), pick: 0, group: None, at, away, opened: false }
+    pub fn new(at: Pos2, away: bool, fits: impl Fn(Kind) -> bool) -> Self {
+        let offer = KINDS.into_iter().filter(|k| fits(*k)).collect();
+        Self { text: String::new(), pick: 0, group: None, in_groups: false, offer, at, away, opened: false }
     }
 
-    /// `selected` is the name of the node to add after, if any.
-    pub fn ui(&mut self, ctx: &egui::Context, graph: Rect, selected: Option<&str>) -> Did {
-        let all = find(&self.text);
+    /// Puts some nodes before the others.
+    pub fn first(mut self, best: impl Fn(Kind) -> bool) -> Self {
+        self.offer.sort_by_key(|k| !best(*k));
+        self
+    }
+
+    /// `selected` is the name of the node to add after, if any. `wire` says that a wire waits for the node.
+    pub fn ui(&mut self, ctx: &egui::Context, graph: Rect, selected: Option<&str>, wire: bool) -> Did {
+        let all = find(&self.text, &self.offer);
         let mut did = Did::Nothing;
         let (up, down, left, right, after, add, close) = ctx.input_mut(|i| {
             let mut key = |m, k| i.consume_key(m, k);
@@ -61,18 +72,28 @@ impl Search {
                 key(Modifiers::NONE, Key::Escape),
             )
         });
-        // Left and Right go through the categories that have something to show.
-        if left || right {
+        // Left and Right change the column, Up and Down go through it.
+        let enter = self.in_groups && (add || after);
+        let add = add && !self.in_groups;
+        if left {
+            self.in_groups = true;
+        } else if self.in_groups && (right || enter) {
+            (self.in_groups, self.pick) = (false, 0);
+        }
+        let mut moved = left || right || enter;
+        if self.in_groups && (up || down) {
             let has = |g: &&str| all.iter().any(|k| k.group() == *g);
             let mut groups = vec![None];
             groups.extend(GROUPS.iter().copied().filter(|g| has(g)).map(Some));
             let at = groups.iter().position(|g| *g == self.group).unwrap_or(0);
-            self.group = groups[(at + if right { 1 } else { groups.len() - 1 }) % groups.len()];
-            self.pick = 0;
+            self.group = groups[(at + if down { 1 } else { groups.len() - 1 }) % groups.len()];
+            (self.pick, moved) = (0, true);
         }
         let shown: Vec<Kind> = all.iter().copied().filter(|k| self.group.is_none_or(|g| g == k.group())).collect();
         let last = shown.len().saturating_sub(1);
         self.pick = self.pick.min(last);
+        let (up, down) = (up && !self.in_groups, down && !self.in_groups);
+        moved |= up || down;
         if up {
             self.pick = self.pick.checked_sub(1).unwrap_or(last);
         }
@@ -81,11 +102,14 @@ impl Search {
         }
         if close {
             did = Did::Close;
-        } else if let Some(k) = shown.get(self.pick).filter(|_| add || after) {
+        } else if let Some(k) = shown.get(self.pick).filter(|_| add || after && !enter) {
             did = Did::Add(*k, (after || self.away) && selected.is_some());
         }
 
-        let width = (graph.width() - 48.0).clamp(420.0, 680.0);
+        let window = ctx.content_rect();
+        let width = (window.width() - 64.0).min(680.0);
+        // Without the line to type in and the one with the keys.
+        let height = (window.height() * 0.5).min(400.0) - 72.0;
         let area = egui::Area::new(Id::unique("add node"))
             .order(egui::Order::Foreground)
             .fixed_pos(graph.left_top() + vec2(32.0, 8.0))
@@ -97,14 +121,14 @@ impl Search {
                 Frame::NONE.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        badge(ui, "ADD NODE", TEXT);
+                        badge(ui, if wire { "CONNECT TO" } else { "ADD NODE" }, TEXT);
                         ui.label(quiet(">"));
                         let edit = egui::TextEdit::singleline(&mut self.text)
                             .hint_text("Search nodes")
                             .desired_width(ui.available_width() - 130.0);
                         let edit = ui.add(edit);
                         if edit.changed() {
-                            (self.pick, self.group) = (0, None);
+                            (self.pick, self.group, self.in_groups) = (0, None, false);
                         }
                         edit.request_focus(); // the keyboard belongs to the dialog while it is open
                         let n = all.len();
@@ -114,25 +138,39 @@ impl Search {
                 rule(ui);
                 let body = ui.available_rect_before_wrap();
                 ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(170.0);
-                        ui.add_space(4.0);
+                    let column = |ui: &mut Ui, id: &str, width: f32, add: &mut dyn FnMut(&mut Ui)| {
+                        ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+                            ui.set_min_size(vec2(width, height));
+                            let area = ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
+                            area.max_height(height).show(ui, |ui| {
+                                ui.add_space(4.0);
+                                add(ui);
+                            });
+                        });
+                    };
+                    column(ui, "groups", 170.0, &mut |ui| {
                         let count = |g: Option<&str>| all.iter().filter(|k| g.is_none_or(|g| g == k.group())).count();
                         for g in std::iter::once(None).chain(GROUPS.map(Some)) {
                             let n = count(g);
-                            if row(ui, plain_text(g.unwrap_or("ALL"), n > 0), &format!("{n}"), self.group == g, 22.0) {
+                            let on = Pick::of(self.group == g, self.in_groups);
+                            let r = row(ui, plain_text(g.unwrap_or("ALL"), n > 0), &format!("{n}"), on, 22.0);
+                            if r.clicked() {
                                 (self.group, self.pick) = (g, 0);
+                            }
+                            if moved && on != Pick::Off {
+                                r.scroll_to_me(None);
                             }
                         }
                     });
-                    ui.vertical(|ui| {
-                        ui.set_width(220.0);
-                        ui.add_space(4.0);
+                    column(ui, "nodes", 220.0, &mut |ui| {
                         for (i, k) in shown.iter().enumerate() {
-                            let on = i == self.pick;
-                            let hint = if on { "ENTER" } else { "" };
-                            if row(ui, underlined(k.name(), &self.text), hint, on, 28.0) {
-                                did = Did::Add(*k, false);
+                            let on = Pick::of(i == self.pick, !self.in_groups);
+                            let r = row(ui, underlined(k.name(), &self.text), "", on, 28.0);
+                            if r.clicked() {
+                                did = Did::Add(*k, self.away && selected.is_some());
+                            }
+                            if moved && on != Pick::Off {
+                                r.scroll_to_me(None);
                             }
                         }
                         if shown.is_empty() {
@@ -142,9 +180,9 @@ impl Search {
                             });
                         }
                     });
-                    Frame::NONE.inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_min_size(vec2(ui.available_width(), 170.0));
+                    let rest = ui.available_width();
+                    column(ui, "detail", rest, &mut |ui| {
+                        Frame::NONE.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
                             if let Some(k) = shown.get(self.pick) {
                                 detail(ui, *k);
                             }
@@ -152,7 +190,7 @@ impl Search {
                     });
                 });
                 for x in [170.0, 390.0] {
-                    let y = body.top()..=ui.min_rect().bottom();
+                    let y = body.top()..=body.top() + height;
                     ui.painter().vline(body.left() + x, y, Stroke::new(1.0, BORDER));
                 }
                 rule(ui);
@@ -160,14 +198,15 @@ impl Search {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = 18.0;
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let after = selected.map(|s| format!("ADD AFTER {s}"));
+                        let after = selected.filter(|_| !wire).map(|s| format!("PLACE AFTER {s}"));
                         let (enter, shift) = match after {
+                            _ if self.in_groups => ("OPEN".into(), None),
+                            _ if wire => ("CONNECT".into(), None),
                             Some(a) if self.away => (a, None),
-                            a if self.away => ("ADD".into(), a),
-                            a => ("ADD AT CURSOR".into(), a),
+                            a => ("PLACE".into(), a),
                         };
                         let keys = [
-                            ("ARROWS", Some("MOVE".to_owned())),
+                            ("←→", Some("COLUMN".to_owned())),
                             ("ENTER", Some(enter)),
                             ("SHIFT+ENTER", shift),
                             ("ESC", Some("CLOSE".into())),
@@ -216,25 +255,45 @@ fn underlined(name: &str, text: &str) -> LayoutJob {
     job
 }
 
-/// A row that fills the column; inverse video when it is on. True when clicked.
-fn row(ui: &mut Ui, mut text: LayoutJob, right: &str, on: bool, height: f32) -> bool {
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Off,
+    /// Chosen, but the arrow keys act on the other column.
+    Kept,
+    On,
+}
+
+impl Pick {
+    fn of(chosen: bool, active: bool) -> Self {
+        if !chosen {
+            Pick::Off
+        } else if active {
+            Pick::On
+        } else {
+            Pick::Kept
+        }
+    }
+}
+
+/// A row that fills the column; inverse video when it is on.
+fn row(ui: &mut Ui, mut text: LayoutJob, right: &str, on: Pick, height: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let p = ui.painter();
-    if on {
+    if on == Pick::On {
         p.rect_filled(r, 0.0, TEXT);
         for s in &mut text.sections {
             s.format.color = BG;
             s.format.underline.color = BG;
         }
-    } else if resp.hovered() {
+    } else if on == Pick::Kept || resp.hovered() {
         p.rect_filled(r, 0.0, CHIP);
     }
     let galley = ui.ctx().fonts_mut(|f| f.layout_job(text));
     let y = r.center().y - galley.size().y * 0.5;
     p.galley(egui::pos2(r.left() + 10.0, y), galley, TEXT);
-    let ink = if on { BG } else { QUIET };
+    let ink = if on == Pick::On { BG } else { QUIET };
     p.text(r.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, right, regular(13.0), ink);
-    resp.clicked()
+    resp
 }
 
 fn detail(ui: &mut Ui, k: Kind) {
@@ -290,6 +349,7 @@ mod tests {
 
     #[test]
     fn finds_names_first_then_related_words() {
+        let find = |text: &str| find(text, &KINDS);
         assert_eq!(find("").len(), KINDS.len());
         assert_eq!(find("blur"), [Kind::Blur, Kind::BoxBlur, Kind::MotionBlur, Kind::SurfaceBlur, Kind::MaskRefine]);
         assert_eq!(find("gaussian"), [Kind::Blur]);
@@ -301,5 +361,40 @@ mod tests {
         assert_eq!(find("mask merge"), [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());
         assert!(KINDS.iter().all(|k| GROUPS.contains(&k.group())));
+    }
+
+    /// Presses keys in the menu, one per frame, and returns what it answers to the last one.
+    fn press(menu: &mut Search, keys: &[Key]) -> Did {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut did = Did::Nothing;
+        for k in keys {
+            let modifiers = Modifiers::NONE;
+            let event = egui::Event::Key { key: *k, physical_key: None, pressed: true, repeat: false, modifiers };
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0));
+            let input = egui::RawInput { screen_rect: Some(rect), events: vec![event], ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| did = menu.ui(ui.ctx(), rect, None, false));
+        }
+        did
+    }
+
+    #[test]
+    fn the_arrow_keys_go_through_two_columns() {
+        use Key::*;
+        let menu = || Search::new(Pos2::ZERO, false, |_| true);
+        let Did::Add(k, false) = press(&mut menu(), &[ArrowDown, Enter]) else { panic!() };
+        assert_eq!(k, KINDS[1]);
+        // The first category, and its first node. Enter goes into a category as Right does.
+        let first = |g: &str| KINDS.into_iter().find(|k| k.group() == g).unwrap();
+        for into in [ArrowRight, Enter] {
+            let mut m = menu();
+            assert!(matches!(press(&mut m, &[ArrowDown, ArrowLeft, ArrowDown, ArrowDown, into]), Did::Nothing));
+            let Did::Add(k, false) = press(&mut m, &[Enter]) else { panic!() };
+            assert_eq!(k, first(GROUPS[1]));
+        }
+        assert!(matches!(press(&mut menu(), &[ArrowLeft, Escape]), Did::Close));
+        let masks = Search::new(Pos2::ZERO, false, |k| k.takes(Ty::Points).is_some());
+        assert!(Search::new(Pos2::ZERO, false, |_| true).first(|k| k == Kind::Luma).offer[0] == Kind::Luma);
+        assert!(masks.offer.contains(&Kind::StarMask) && !masks.offer.contains(&Kind::Blur));
     }
 }

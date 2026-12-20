@@ -108,7 +108,9 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
                         "Drag to add a color, with Shift for small steps. Double-click to take it off.\n\
                          red {r:.4}  green {g:.4}  blue {b:.4}",
                     ));
-                    let (mut all, mut zero) = (now.all, false);
+                    // The middle of the dragged colors is never quite 0, and -0.000 looks like a mistake.
+                    let shown = if now.all.abs() < 5e-5 { 0.0 } else { now.all };
+                    let (mut all, mut zero) = (shown, false);
                     let number = egui::DragValue::new(&mut all)
                         .speed(reach * if slow { 0.0004 } else { 0.004 })
                         .range(-most..=most)
@@ -125,7 +127,11 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
                         }
                         fine(ui, key);
                     });
-                    now.all = if zero { 0.0 } else { all };
+                    if zero {
+                        now.all = 0.0;
+                    } else if all != shown {
+                        now.all = all;
+                    }
                 });
             });
             if now != before {

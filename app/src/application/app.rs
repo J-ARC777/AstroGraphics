@@ -14,7 +14,7 @@ use crate::application::bench::Bench;
 use crate::application::cli::{self, Line};
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
-use crate::application::graph::doc::{DEPTHS, Doc, Edit, History, Keys, Kind, NodeId, Ran, Value, sources};
+use crate::application::graph::doc::{DEPTHS, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, sources};
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
@@ -24,7 +24,7 @@ use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
 use crate::application::spec::{Behind, Class, Ty};
-use crate::application::ui::graph_view::{Graph, Node, State, Wire, kinds_menu};
+use crate::application::ui::graph_view::{Ghost, Graph, Node, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
 use crate::application::ui::search::{Did, Search};
 use crate::application::ui::theme::{self, *};
@@ -111,6 +111,8 @@ pub struct App {
     after_save: Option<Leave>,
     quitting: bool,
     search: Option<Search>,
+    /// A node that was added before it had an image to show.
+    fresh: Option<NodeId>,
     tab: bool,
     cli: Cli,
     view: View,
@@ -274,6 +276,7 @@ impl App {
             after_save: None,
             quitting: false,
             search: None,
+            fresh: None,
             tab: false,
             cli: Cli::default(),
             gpu_name: format!("{kind} · {}", format!("{:?}", info.backend).to_uppercase()),
@@ -362,7 +365,13 @@ impl App {
         self.refresh();
         self.graph.select(select.or(self.level.viewed));
         self.graph.fit = true;
-        (self.against, self.search) = (None, None);
+        self.against = None;
+        self.close_menu();
+    }
+
+    /// Closes the Tab menu and forgets the node or wire that waits for its place.
+    fn close_menu(&mut self) {
+        (self.search, self.graph.ghost, self.graph.loose, self.fresh) = (None, None, None, None);
     }
 
     /// Opens a subgraph on the canvas.
@@ -392,7 +401,13 @@ impl App {
         let path = if matches!(edit, Import(_)) { vec![] } else { path };
         let here = path == self.path;
         let added = here
-            && matches!(edit, Add { .. } | Insert { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(_));
+            && matches!(
+                edit,
+                Add { .. } | Insert { .. } | Place { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(_)
+            );
+        // A new node is shown as soon as it has an image.
+        let new = here && matches!(edit, Add { .. } | Insert { .. } | Place { .. });
+        let fed = if let Connect { to, .. } = edit { self.fresh.filter(|f| here && *f == to) } else { None };
         // The contents of a subgraph are selected when they come out.
         let unpack = here && matches!(edit, Unpack(_));
         let before: Option<Vec<NodeId>> = unpack.then(|| self.level.nodes.keys().copied().collect());
@@ -412,6 +427,14 @@ impl App {
             }
         }
         self.refresh();
+        if let Some(id) = if new { self.level.last_added() } else { fed } {
+            let shows = self.level.nodes[&id].output().is_some() && self.level.has_image(id);
+            self.fresh = (!shows).then_some(id);
+            if shows && self.level.viewed != Some(id) {
+                self.history.view_too(&mut self.doc, &path, id);
+                self.refresh();
+            }
+        }
         if added {
             self.graph.select(self.level.last_added());
         }
@@ -434,9 +457,14 @@ impl App {
             Cmd::SaveAs => self.save(ctx, None),
             Cmd::CommandLine => (self.show[2], self.cli.focus) = (true, true),
             Cmd::AddNode => {
+                if self.search.is_some() {
+                    return self.close_menu();
+                }
+                self.close_menu();
                 let pointer = ctx.pointer_latest_pos().filter(|p| self.graph_rect.contains(*p));
                 let at = pointer.map_or(self.middle(), |p| self.graph.under(self.graph_rect, p));
-                self.search = Some(Search::new(at, pointer.is_none()));
+                let inside = !self.path.is_empty();
+                self.search = Some(Search::new(at, pointer.is_none(), |k| belongs(k, inside)));
             }
             Cmd::Compare(to) => self.compare(to),
             Cmd::StepBack => self.step(true),
@@ -970,6 +998,12 @@ impl App {
         if self.search.is_some() || self.asking.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
+        if let Some(ghost) = &mut self.graph.ghost {
+            ghost.now = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.graph.ghost = None;
+            }
+        }
         for &(m, k, cmd) in SHORTCUTS {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
                 self.run(ctx, cmd);
@@ -986,8 +1020,8 @@ impl eframe::App for App {
         // Take Tab before egui uses it to move between buttons.
         let is_tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Tab, modifiers: Modifiers::NONE, .. });
         if self.search.is_some() || self.asking.is_none() && !ctx.egui_wants_keyboard_input() {
-            self.tab |= self.search.is_none()
-                && raw.events.iter().any(|e| is_tab(e) && matches!(e, egui::Event::Key { pressed: true, .. }));
+            let first = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
+            self.tab |= raw.events.iter().any(|e| is_tab(e) && first(e));
             raw.events.retain(|e| !is_tab(e));
         }
         self.frame_start = Instant::now();
@@ -1076,6 +1110,15 @@ impl eframe::App for App {
                     self.graph_rect = ui.available_rect_before_wrap();
                     let edits = self.graph.ui(ui);
                     self.run_edits(ui.ctx(), edits);
+                    if let Some((hook, at)) = self.graph.loose.filter(|_| self.search.is_none()) {
+                        let inside = !self.path.is_empty();
+                        let fits = |k: Kind| belongs(k, inside) && self.fits(k, hook);
+                        // A socket for masks takes images too, but a mask is what it is for.
+                        let masks = matches!(hook, Hook::Into(id, i)
+                            if self.level.nodes[&id].sockets().get(i) == Some(&Ty::Mask));
+                        let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
+                        self.search = Some(Search::new(at, false, fits).first(mask));
+                    }
                     if let Some(id) = self.graph.open.take() {
                         self.enter(id);
                         ui.ctx().request_repaint();
@@ -1119,26 +1162,44 @@ impl App {
     fn add_dialog(&mut self, ctx: &egui::Context) {
         let Some(search) = &mut self.search else { return };
         let selected = self.graph.selected.and_then(|i| self.level.nodes.get(&i)).filter(|n| n.output().is_some());
-        match search.ui(ctx, self.graph_rect, selected.map(|n| n.name.as_str())) {
+        let loose = self.graph.loose;
+        match search.ui(ctx, self.graph_rect, selected.map(|n| n.name.as_str()), loose.is_some()) {
             Did::Nothing => {}
-            Did::Close => self.search = None,
+            Did::Close => self.close_menu(),
             Did::Add(kind, after) => {
-                let mut pos = search.at;
-                // Not on top of another node.
-                while self
-                    .level
-                    .nodes
-                    .values()
-                    .any(|n| (n.pos.x - pos.x).abs() < 310.0 && (n.pos.y - pos.y).abs() < 120.0)
-                {
-                    pos.y += 150.0;
-                }
+                let at = search.at;
                 let after = self.graph.selected.filter(|_| after);
-                self.search = None;
+                self.close_menu();
                 self.history.end_gesture();
-                self.graph.fit &= after.is_some(); // keep the view still around the cursor
-                let edit = after.map_or(Edit::Add { kind, pos }, |after| Edit::Insert { kind, after });
-                self.run_edits(ctx, vec![edit]);
+                if let Some((hook, end)) = loose {
+                    self.graph.fit = false; // keep the view still around the cursor
+                    let output = match hook {
+                        Hook::From(id) | Hook::After(id) => self.level.nodes.get(&id).and_then(|n| n.output()),
+                        Hook::Into(..) => None,
+                    };
+                    let pos = Graph::at_end(kind, hook, output, end);
+                    return self.run_edits(ctx, vec![Edit::Place { kind, pos, hook }]);
+                }
+                // What cannot follow the selected node is placed without a wire.
+                let after = after.and_then(|a| Some((a, self.level.handed(kind, a).ok()?)));
+                let (after, feeds) = after.map_or((None, vec![]), |(a, feeds)| (Some(a), feeds));
+                self.graph.ghost = Some(ghost(kind, at, after, feeds));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Whether a new node of a kind can take a loose wire.
+    fn fits(&self, kind: Kind, hook: Hook) -> bool {
+        let node = |id: &NodeId| self.level.nodes.get(id);
+        match hook {
+            Hook::From(id) | Hook::After(id) => {
+                node(&id).and_then(|n| n.output()).and_then(|o| kind.takes(o)).is_some()
+            }
+            Hook::Into(id, input) => {
+                let socket = node(&id).and_then(|n| n.sockets().get(input).copied());
+                let new = crate::application::graph::doc::Node::new(kind, String::new(), egui::Pos2::ZERO);
+                new.output().zip(socket).is_some_and(|(o, s)| crate::application::graph::doc::accepts(o, s))
             }
         }
     }
@@ -1152,4 +1213,30 @@ impl App {
         self.request();
         ctx.request_repaint();
     }
+}
+
+/// Whether a kind of node can be in a subgraph, or in the main graph.
+fn belongs(kind: Kind, inside: bool) -> bool {
+    !matches!((kind, inside), (Kind::Write, true) | (Kind::Input, false) | (Kind::Group, _))
+}
+
+/// How a node looks before it is placed.
+fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId, usize)>) -> Ghost {
+    let n = crate::application::graph::doc::Node::new(kind, kind.name().into(), pos);
+    let node = Node {
+        id: NodeId::MAX,
+        pos,
+        detail: n.summary(),
+        depth: "",
+        class: kind.class(),
+        state: State::Idle,
+        inputs: n.sockets(),
+        output: n.output(),
+        bypass: false,
+        freeze: false,
+        holds: false,
+        group: false,
+        name: n.name,
+    };
+    Ghost { kind, node, after, feeds, now: false }
 }

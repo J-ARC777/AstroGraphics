@@ -4,7 +4,7 @@ use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, ve
 use crate::application::ui::canvas::{Canvas, outline, round_corners};
 use std::collections::BTreeSet;
 
-use crate::application::graph::doc::{Edit, GROUPS, KINDS, NodeId};
+use crate::application::graph::doc::{Edit, GROUPS, Hook, KINDS, Kind, NodeId};
 use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::{
     self,
@@ -105,6 +105,18 @@ pub struct Wire {
     pub input: usize,
 }
 
+/// A chosen node that follows the mouse until it is placed.
+pub struct Ghost {
+    pub kind: Kind,
+    /// How it will look, at its current place.
+    pub node: Node,
+    /// The node it will come after, and the inputs it will feed then.
+    pub after: Option<NodeId>,
+    pub feeds: Vec<(NodeId, usize)>,
+    /// Enter was pressed.
+    pub now: bool,
+}
+
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
@@ -119,6 +131,10 @@ pub struct Graph {
     pub template: Option<NodeId>,
     /// A subgraph the user wants to open. The app takes it.
     pub open: Option<NodeId>,
+    pub ghost: Option<Ghost>,
+    /// A wire that was let go over an empty place: where it comes from or goes to, and where its end is.
+    /// It stays until the app takes it away.
+    pub loose: Option<(Hook, Pos2)>,
     pub zoom: f32,
     pub pan: Vec2, // screen offset of the graph origin from the canvas corner
     pub fit: bool,
@@ -156,6 +172,8 @@ impl Graph {
             out: None,
             template: None,
             open: None,
+            ghost: None,
+            loose: None,
             zoom: 0.8,
             pan: vec2(14.0, 10.0),
             fit: true,
@@ -421,6 +439,24 @@ impl Graph {
         }
     }
 
+    /// What a wire that ends in an empty place still needs. A wire pulled off an input is only taken away.
+    fn loose_end(&self, drag: Drag, p: Pos2) -> Option<Hook> {
+        let (hook, from) = match drag {
+            Drag::Wire { from, was: None } => (Hook::From(from), self.nodes[self.index(from)?].out()),
+            Drag::Back { to, input } => (Hook::Into(to, input), self.nodes[self.index(to)?].input(input)),
+            _ => return None,
+        };
+        // A short pull is a slip of the hand.
+        let empty = self.node_at(p).is_none() && self.input_at(p, false).is_none() && self.output_at(p).is_none();
+        (empty && from.distance(p) > 40.0).then_some(hook)
+    }
+
+    /// Where a node must be for the socket that the loose wire needs to be at its end.
+    pub fn at_end(kind: Kind, hook: Hook, output: Option<Ty>, end: Pos2) -> Pos2 {
+        let input = output.and_then(|o| kind.takes(o)).unwrap_or(0) as f32;
+        end - if matches!(hook, Hook::Into(..)) { vec2(W, 53.0) } else { vec2(0.0, 53.0 + 28.0 * input) }
+    }
+
     /// The graph position under a point on the screen.
     pub fn under(&self, canvas: Rect, p: Pos2) -> Pos2 {
         ((p - canvas.min - self.pan) / self.zoom).to_pos2()
@@ -450,7 +486,28 @@ impl Graph {
         let (origin, zoom) = (rect.min + self.pan, self.zoom);
         let to_graph = |p: Pos2| ((p - origin) / zoom).to_pos2();
         let pointer = resp.interact_pointer_pos().map(to_graph);
-        if resp.drag_started() {
+        if let Some(g) = &mut self.ghost {
+            if let Some(p) = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)) {
+                g.node.pos = to_graph(p) - vec2(W * 0.5, 41.0);
+            }
+            if resp.secondary_clicked() {
+                self.ghost = None;
+                self.paint(ui, rect, pointer);
+                return edits; // before the context menu
+            }
+            if resp.clicked() || g.now {
+                self.fit = false; // keep the view still around the cursor
+                let (kind, pos) = (g.kind, g.node.pos);
+                edits.push(match g.after {
+                    Some(after) => Edit::Place { kind, pos, hook: Hook::After(after) },
+                    None => Edit::Add { kind, pos },
+                });
+                self.ghost = None;
+                self.paint(ui, rect, pointer);
+                return edits;
+            }
+        }
+        if resp.drag_started() && self.ghost.is_none() {
             let press = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(PointerButton::Primary));
             let more = ui.input(|i| i.modifiers.shift);
             self.drag = press.map(to_graph).and_then(|p| self.begin_drag(p).or(more.then_some(Drag::Box(p))));
@@ -512,6 +569,8 @@ impl Graph {
                 self.select_all(all);
             }
             edits.extend(self.drop_wire(drag, p));
+            let there = resp.interact_pointer_pos().is_some_and(|p| rect.contains(p));
+            self.loose = self.loose_end(drag, p).filter(|_| there).map(|hook| (hook, p));
         }
         if resp.secondary_clicked()
             && let Some(p) = pointer
@@ -588,10 +647,35 @@ impl Graph {
         let ends = match (self.drag, pointer) {
             (Some(Drag::Wire { from, .. }), Some(p)) => at(from, &|n| n.out()).map(|a| [a, p]),
             (Some(Drag::Back { to, input }), Some(p)) => at(to, &|n| n.input(input)).map(|a| [p, a]),
-            _ => None,
+            _ => match self.loose {
+                Some((Hook::Into(to, input), p)) => at(to, &|n| n.input(input)).map(|a| [p, a]),
+                Some((Hook::From(from) | Hook::After(from), p)) => at(from, &|n| n.out()).map(|a| [a, p]),
+                None => None,
+            },
         };
         if let Some(ends) = ends {
             c.line(&ends, 1.25, FOCUS);
+        }
+        if let Some(g) = &self.ghost {
+            let mut faint = c.painter.clone();
+            faint.multiply_opacity(0.5);
+            let faint = Canvas::new(faint, origin, self.zoom);
+            let wire = |a: Pos2, b: Pos2, ty: Ty| faint.line(&route(a, b, ty.lane()), 1.25, FOCUS);
+            if let Some(n) = g.after.and_then(|i| self.index(i)).map(|i| &self.nodes[i]) {
+                wire(n.out(), g.node.input(0), n.output.unwrap_or(Ty::Image));
+            }
+            for (id, input) in &g.feeds {
+                if let Some(i) = self.index(*id) {
+                    wire(g.node.out(), self.nodes[i].input(*input), g.node.output.unwrap_or(Ty::Image));
+                }
+            }
+            self.paint_node(&faint, &g.node, readable);
+            let at = rect.left_bottom() + vec2(10.0, -8.0);
+            let text = "CLICK OR ENTER: PLACE    ESC OR RIGHT-CLICK: CANCEL";
+            let galley = c.painter.layout_no_wrap(text.into(), regular(13.0), TEXT);
+            let back = Align2::LEFT_BOTTOM.anchor_size(at, galley.size());
+            c.painter.rect_filled(back.expand(4.0), 2.0, CHIP);
+            c.painter.galley(back.min, galley, TEXT);
         }
     }
 
@@ -765,7 +849,7 @@ impl Graph {
 }
 
 /// The node kinds, one submenu per group. Returns the one that was picked.
-pub fn kinds_menu(ui: &mut Ui) -> Option<crate::application::graph::doc::Kind> {
+pub fn kinds_menu(ui: &mut Ui) -> Option<Kind> {
     let mut pick = None;
     for group in GROUPS {
         let kinds: Vec<_> = KINDS.into_iter().filter(|k| k.group() == group).collect();
@@ -881,6 +965,13 @@ mod tests {
         assert_eq!(g.drop_wire(new, body), [Edit::Connect { from: 0, to: 10, input: 1 }]);
         assert_eq!(g.drop_wire(Drag::Back { to: 10, input: 0 }, g.nodes[0].out()).len(), 1);
         assert!(matches!(g.begin_drag(g.nodes[3].pos + vec2(150.0, 60.0)), Some(Drag::Node(3, _))));
+        // Over an empty place a new wire looks for a node. One that was pulled off does not.
+        let empty = pos2(-900.0, -900.0);
+        assert_eq!(g.loose_end(new, empty), Some(Hook::From(0)));
+        assert_eq!(g.loose_end(Drag::Back { to: 10, input: 0 }, empty), Some(Hook::Into(10, 0)));
+        assert_eq!(g.loose_end(pulled, empty), None);
+        assert_eq!(g.loose_end(new, body), None);
+        assert_eq!(g.loose_end(new, g.nodes[0].out() + vec2(20.0, 0.0)), None);
     }
 
     #[test]
