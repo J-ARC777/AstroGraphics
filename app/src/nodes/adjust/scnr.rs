@@ -1,11 +1,11 @@
-//! Remove Green: takes off a cast that the other channels do not explain.
+//! SCNR, or Subtractive Chromatic Noise Reduction: takes off a cast that the other channels do not explain.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
-    name: "REMOVE GREEN",
+    name: "SCNR",
     group: "ADJUST",
-    about: "Takes off green, or magenta, that the other channels do not explain.",
-    words: "scnr cast unpurple magenta noise",
+    about: "Subtractive Chromatic Noise Reduction: removes a green or magenta cast.",
+    words: "remove green cast unpurple magenta noise",
     params: &[
         float("amount", 0.0, 1.0, 1.0, 2),
         choice("color", &["Green", "Magenta"]),

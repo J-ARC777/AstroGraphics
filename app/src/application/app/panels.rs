@@ -12,7 +12,7 @@ impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().interact_size.y = 22.0;
-            badge(ui, "[APP NAME]", TEXT);
+            badge(ui, crate::NAME, TEXT);
             for (name, items) in MENUS {
                 ui.menu_button(hotkey(name), |ui| {
                     ui.set_min_width(230.0);
@@ -503,7 +503,6 @@ impl App {
         selected.into_iter().chain([viewed]).find(hidden).map(|id| (id, zoom))
     }
 
-    /// Says over the image why nothing seems to happen.
     /// What a file holds, or where one will go.
     fn about_file(&self, ui: &mut Ui, id: NodeId, node: &crate::application::graph::doc::Node) {
         if let (Kind::Read, Some(Some(f))) = (node.kind, self.files.get(node.path())) {
@@ -567,6 +566,7 @@ impl App {
         }
     }
 
+    /// Says over the image why nothing seems to happen.
     pub(super) fn small_note(&mut self, ui: &mut Ui, viewer: Rect) {
         let Some((id, zoom)) = self.too_small() else { return };
         let text = format!("{} IS TOO FINE TO SEE AT {:.0}%", self.level.nodes[&id].name, zoom * 100.0);

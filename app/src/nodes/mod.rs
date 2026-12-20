@@ -22,10 +22,10 @@ pub mod adjust {
     pub mod local_contrast;
     pub mod math;
     pub mod neutralize;
-    pub mod remove_green;
     pub mod resample;
     pub mod rotate;
     pub mod saturation;
+    pub mod scnr;
     pub mod shadows_highlights;
     pub mod vignette;
     pub mod white_balance;
@@ -110,7 +110,7 @@ nodes! {
     Hsl = adjust::hsl,
     HueCurves = adjust::hue_curves,
     ColorBalance = adjust::color_balance,
-    RemoveGreen = adjust::remove_green,
+    Scnr = adjust::scnr,
     BlackWhite = adjust::black_white,
     Invert = adjust::invert,
     Background = adjust::background,

@@ -1,4 +1,4 @@
-//! Scripted measurement: `node-editor --bench image.tif`.
+//! Scripted measurement: `astrographics --bench image.tif`.
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 

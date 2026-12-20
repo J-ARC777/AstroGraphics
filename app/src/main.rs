@@ -12,6 +12,9 @@ use eframe::wgpu;
 use application::io::image_io;
 use application::{app, win};
 
+/// What the app is called. In lowercase it names its folder for settings.
+pub const NAME: &str = "AstroGraphics";
+
 #[derive(Default)]
 pub struct Args {
     pub file: Option<PathBuf>,
@@ -63,7 +66,7 @@ fn main() -> eframe::Result {
         args.size.get_or_insert(area.map_or([1280.0, 800.0], |[_, _, w, h]| [w, h]));
     }
 
-    let mut viewport = egui::ViewportBuilder::default().with_title("[APP NAME]").with_min_inner_size([1000.0, 640.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title(NAME).with_min_inner_size([1000.0, 640.0]);
     viewport = match args.size {
         // An explicit maximum lets Windows make the window larger than the screen.
         Some(s) => viewport
@@ -97,5 +100,5 @@ fn main() -> eframe::Result {
             d
         });
     }
-    eframe::run_native("node-editor", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, args)))))
+    eframe::run_native(NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, args)))))
 }

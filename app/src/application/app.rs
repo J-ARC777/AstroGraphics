@@ -112,6 +112,8 @@ pub struct App {
     /// Goes on once the project is saved.
     after_save: Option<Leave>,
     quitting: bool,
+    /// What the window is called now.
+    title: String,
     search: Option<Search>,
     /// What the headers of the files in the graph say. `None` while one is being read, or when it cannot be.
     files: HashMap<PathBuf, Option<image_io::Info>>,
@@ -285,6 +287,7 @@ impl App {
             asking: None,
             after_save: None,
             quitting: false,
+            title: String::new(),
             search: None,
             files: HashMap::new(),
             channels: HashMap::new(),
@@ -1111,6 +1114,14 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && !scripted && self.dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.asking = Some(Leave::Exit);
+        }
+        let title = match &self.project {
+            Some(_) => format!("{} - {}", self.project_name(), crate::NAME),
+            None => crate::NAME.into(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
         }
         self.poll(&ctx);
         self.shortcuts(&ctx);

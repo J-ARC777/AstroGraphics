@@ -16,12 +16,16 @@ pub const USUAL_SCALE: f32 = 0.87;
 pub const SCALES: [f32; 2] = [0.6, 2.0];
 
 impl Settings {
-    /// NODE_EDITOR_DATA puts everything into one folder, so that scripted runs leave the user's own alone.
+    /// ASTROGRAPHICS_DATA puts everything into one folder, so that scripted runs leave the user's own alone.
     pub fn load() -> Self {
-        let own = |var: &str| std::env::var_os(var).map_or(std::env::temp_dir(), PathBuf::from).join("node-editor");
-        match std::env::var_os("NODE_EDITOR_DATA") {
+        let own = |var: &str| std::env::var_os(var).map_or(std::env::temp_dir(), PathBuf::from);
+        let name = crate::NAME.to_lowercase();
+        match std::env::var_os("ASTROGRAPHICS_DATA").or_else(|| std::env::var_os("NODE_EDITOR_DATA")) {
             Some(dir) => Self::from(Path::new(&dir), Path::new(&dir)),
-            None => Self::from(&own("APPDATA"), &own("LOCALAPPDATA")),
+            None => {
+                adopt(&own("APPDATA"), &name);
+                Self::from(&own("APPDATA").join(&name), &own("LOCALAPPDATA").join(&name))
+            }
         }
     }
 
@@ -59,6 +63,16 @@ impl Settings {
     }
 }
 
+/// Takes over the settings from when the app had another name. The old folder stays: projects link to the
+/// StarNet results that lie in one like it.
+fn adopt(folder: &Path, name: &str) {
+    let new = folder.join(name).join("settings.txt");
+    let old = folder.join("node-editor").join("settings.txt");
+    if !new.exists() && old.exists() {
+        let _ = std::fs::create_dir_all(folder.join(name)).and_then(|_| std::fs::copy(old, new));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +90,14 @@ mod tests {
         assert_eq!(s.set_scale(9.0), Ok(2.0));
         let again = Settings::from(&dir, &dir);
         assert_eq!((again.starnet, again.scale), (Some(program), 2.0));
+        // The same program under another name.
+        std::fs::create_dir_all(dir.join("node-editor")).unwrap();
+        std::fs::copy(dir.join("settings.txt"), dir.join("node-editor/settings.txt")).unwrap();
+        adopt(&dir, "new");
+        assert_eq!(Settings::from(&dir.join("new"), &dir).scale, 2.0);
+        std::fs::write(dir.join("new/settings.txt"), "").unwrap();
+        adopt(&dir, "new");
+        assert_eq!(Settings::from(&dir.join("new"), &dir).scale, USUAL_SCALE, "only once");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

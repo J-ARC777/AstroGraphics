@@ -296,8 +296,13 @@ impl Kind {
         plain(self.name())
     }
     pub fn from_id(id: &str) -> Option<Self> {
-        let id = if id.eq_ignore_ascii_case("read") { "read_file" } else { id }; // its name before M5
-        KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id.to_lowercase())
+        let id = id.to_lowercase();
+        let id = match id.as_str() {
+            "read" => "read_file", // names from before
+            "remove_green" => "scnr",
+            id => id,
+        };
+        KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id)
     }
     pub fn group(self) -> &'static str {
         self.spec().group

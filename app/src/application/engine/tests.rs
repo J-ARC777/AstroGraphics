@@ -1124,7 +1124,7 @@ fn color_nodes_match_their_formulas() {
     check(Kind::Mixer, &[("red_r", F(0.0)), ("red_b", F(1.0)), ("blue_b", F(0.0)), ("blue_r", F(1.0))], &|v| {
         [v[2], v[1], v[0]]
     });
-    check(Kind::RemoveGreen, &[("brightness", C(1))], &|v| [v[0], v[1].min((v[0] + v[2]) / 2.0), v[2]]);
+    check(Kind::Scnr, &[("brightness", C(1))], &|v| [v[0], v[1].min((v[0] + v[2]) / 2.0), v[2]]);
     check(Kind::ColorBalance, &[("lift_r", F(0.1)), ("gain_g", F(1.5)), ("gamma_b", F(2.0))], &|v| {
         [v[0] + 0.1 * (1.0 - v[0]), v[1] * 1.5, v[2].sqrt()]
     });
@@ -1172,7 +1172,7 @@ fn neutral_new_nodes_change_no_bit() {
         assert!(render(&e, &d, id).unwrap().data == img.data, "{}", kind.name());
     }
     // Color nodes leave a mono image alone.
-    for kind in [Kind::BlackWhite, Kind::Hsl, Kind::RemoveGreen, Kind::Neutralize] {
+    for kind in [Kind::BlackWhite, Kind::Hsl, Kind::Scnr, Kind::Neutralize] {
         let (d, id) = only(&g, kind, &[]);
         assert!(render(&e, &d, id).unwrap().data == grey.data, "{}", kind.name());
     }

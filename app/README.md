@@ -1,4 +1,4 @@
-# [APP NAME]
+# AstroGraphics
 
     cargo run --release -- image.tif
 
@@ -8,7 +8,7 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
 | Group | Nodes |
 | --- | --- |
 | BUFFER / IO | Read File, Input (inside subgraphs), Write |
-| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, White Balance, Saturation, HSL, Hue Curves, Color Balance, Remove Green, Black and White, Invert, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Bit Depth |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Bit Depth |
 | FILTER | Gauss, Box, Motion and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow |
 | NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |
@@ -102,8 +102,10 @@ by itself. Mix, mask and output (starless or stars) change without a new run.
 
 StarNet has its own license: not open source, and for astrophotography only. Read it before use.
 
-Results are kept in `%LOCALAPPDATA%\node-editor\results`. Nothing deletes them, and a project only links to them.
-The program's path is in `%APPDATA%\node-editor\settings.txt`. Set `NODE_EDITOR_DATA` to use another folder for both.
+Results are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
+The program's path is in `%APPDATA%\astrographics\settings.txt`. Set `ASTROGRAPHICS_DATA` to use another folder for both.
+Settings from when the app was called node-editor are copied once. Older results stay in the old folder, because projects
+link to them there.
 
 ## Pixel Math
 
