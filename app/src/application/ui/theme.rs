@@ -26,7 +26,7 @@ pub const MASK: Color32 = hex(0xffffff);
 /// Wires and sockets: not known yet, one channel, and red, green and blue.
 pub const UNKNOWN: Color32 = hex(0x68645e);
 pub const MONO: Color32 = hex(0x9ba1a9);
-pub const RGB: Color32 = hex(0x4f83e6);
+pub const RGB: Color32 = hex(0x86a9de);
 pub const FOCUS: Color32 = hex(0x5aa9ff);
 /// Red, green and blue in plots.
 pub const CHANNELS: [Color32; 3] = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];
