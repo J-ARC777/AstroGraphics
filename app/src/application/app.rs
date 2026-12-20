@@ -68,8 +68,9 @@ pub struct App {
     layout: Layout,
     /// Split used when A/B is turned on.
     split: Compare,
-    /// The reference node for A/B. None is the source.
-    against: Option<NodeId>,
+    /// The node that the user chose as reference, by its path. Without one it is the Read File that the
+    /// viewed node comes from.
+    against: Option<Vec<NodeId>>,
     summary: Option<Summary>,
     /// About the input of the selected node, and the key that was asked for last.
     behind: Option<Behind>,
@@ -413,7 +414,6 @@ impl App {
         self.refresh();
         self.graph.select(select.or(self.level.viewed));
         self.graph.fit = true;
-        self.against = None;
         self.close_menu();
     }
 
@@ -671,34 +671,47 @@ impl App {
         self.path = path;
         self.refresh();
         if moved {
-            (self.graph.fit, self.against) = (true, None);
+            self.graph.fit = true;
             self.graph.select(self.level.viewed);
         }
     }
 
-    /// Compares the viewed node with this one, or with the source again.
+    /// Puts the REF flag on a node, or back to its usual place. A/B stays on or off.
     fn template(&mut self, id: NodeId) {
-        if self.against == Some(id) {
+        let path = join(&self.path, id);
+        if self.against.as_ref() == Some(&path) {
             self.against = None;
             return;
         }
-        let Some(viewed) = self.level.viewed else { return };
-        let files = |id| sources(&self.live.seen, self.flat_id(id));
-        let pixels = self.level.nodes.get(&id).and_then(|n| n.output()).is_some_and(|t| t != Ty::Points);
-        // Images of different sizes cannot lie on top of each other.
-        let shared = files(id).iter().any(|f| files(viewed).contains(f));
-        if !pixels || !shared {
-            return self.log("error the reference must be an image or mask made from the viewed image".into(), ERROR);
+        if !matches!(self.level.nodes.get(&id).and_then(|n| n.output()), Some(Ty::Image | Ty::Mask)) {
+            return self.log("error the reference must be an image or a mask".into(), ERROR);
         }
-        self.against = Some(id);
-        if !matches!(self.layout.compare, Compare::Wipe | Compare::Halves) {
-            self.compare(Compare::Wipe);
-        }
+        self.against = Some(path).filter(|p| self.usual_reference().as_ref() != Some(p));
     }
 
-    /// The nodes A/B can compare the viewed node with, nearest first. The last one is the source.
-    fn references(&self) -> Vec<NodeId> {
-        self.level.viewed.map_or(vec![], |v| self.level.chain(v).split_off(1))
+    /// The Read File that the viewed node comes from, else the first one there is.
+    fn usual_reference(&self) -> Option<Vec<NodeId>> {
+        let (seen, place) = (&self.live.seen, &self.live.places.place);
+        let source = self.level.viewed.and_then(|v| seen.chain(self.flat_id(v)).pop());
+        let read = |i: &NodeId| seen.nodes[i].kind == Kind::Read;
+        // Something merged can hold its own file. It is as far back as one can look then.
+        let ends = source.filter(|i| read(i) || seen.nodes[i].is_merged());
+        let first = || place.iter().filter(|(i, _)| seen.nodes.get(i).is_some_and(|_| read(i))).map(|(_, p)| p).min();
+        ends.and_then(|i| place.get(&i)).or_else(first).cloned()
+    }
+
+    /// The node with the REF flag, by its path. There is always one as long as there is a Read File.
+    fn reference_path(&self) -> Option<Vec<NodeId>> {
+        self.against.clone().filter(|p| self.live.places.at.contains_key(p)).or_else(|| self.usual_reference())
+    }
+
+    /// The nodes that the arrow keys choose from as reference, nearest first.
+    fn references(&self) -> Vec<Vec<NodeId>> {
+        let Some(viewed) = self.level.viewed else { return vec![] };
+        let mut all: Vec<_> = self.level.chain(viewed).into_iter().skip(1).map(|i| join(&self.path, i)).collect();
+        let usual = self.usual_reference().filter(|p| !all.contains(p) && *p != join(&self.path, viewed));
+        all.extend(usual);
+        all
     }
 
     /// Moves the reference one node up or down the graph, and around at the ends.
@@ -708,9 +721,10 @@ impl App {
             return;
         }
         let last = nodes.len() - 1;
-        let at = self.against.and_then(|a| nodes.iter().position(|n| *n == a)).unwrap_or(last);
+        let now = self.reference_path();
+        let at = nodes.iter().position(|n| Some(n) == now.as_ref()).unwrap_or(last);
         let to = if back { (at + 1) % nodes.len() } else { at.checked_sub(1).unwrap_or(last) };
-        self.against = (to < last).then(|| nodes[to]);
+        self.against = Some(nodes[to].clone()).filter(|p| self.usual_reference().as_ref() != Some(p));
     }
 
     /// The selected node and its input, if it can show a region.
@@ -720,16 +734,19 @@ impl App {
         Some((id, self.level.before(id)?))
     }
 
-    /// The node to show, and the one to show it against.
+    /// The node to show, and the one to show it against, by their numbers in the flat graph.
     fn target(&self) -> Option<(NodeId, Option<NodeId>)> {
-        let viewed = self.level.viewed.filter(|id| self.level.nodes.contains_key(id));
+        let viewed = self.level.viewed.filter(|id| self.level.nodes.contains_key(id)).map(|id| self.flat_id(id));
         match self.layout.compare {
             Compare::Off => viewed.map(|v| (v, None)),
-            Compare::Region => self.region_nodes().map(|(a, b)| (a, Some(b))).or(viewed.map(|v| (v, None))),
+            Compare::Region => {
+                self.region_nodes().map(|(a, b)| (self.flat_id(a), Some(self.flat_id(b)))).or(viewed.map(|v| (v, None)))
+            }
             Compare::Wipe | Compare::Halves => {
-                let nodes = self.references();
-                let chosen = self.against.filter(|a| self.level.nodes.contains_key(a)).or(nodes.last().copied());
-                viewed.map(|v| (v, chosen))
+                let chosen = self.reference_path().and_then(|p| self.live.places.at.get(&p).copied());
+                // An empty Read File can have the flag, but there is nothing to compare with yet.
+                let full = |i: &NodeId| !sources(&self.live.seen, *i).iter().any(|f| f.as_os_str().is_empty());
+                viewed.map(|v| (v, chosen.filter(|c| *c != v).filter(full)))
             }
         }
     }
@@ -906,11 +923,9 @@ impl App {
             self.hint = if empty { WELCOME } else { "Click V on a node to view it" }.into();
             return;
         };
-        let mask = |id| self.level.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
-        self.stretch.masks = [mask(id), reference.is_some_and(mask)];
-        // From here on, nodes have their numbers in the flat graph.
-        let (id, reference) = (self.flat_id(id), reference.map(|r| self.flat_id(r)));
         let flat = &self.live.seen;
+        let mask = |id| flat.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
+        self.stretch.masks = [mask(id), reference.is_some_and(mask)];
         let key = |id| Keys::of(flat, id);
         let want = (id, key(id), reference.map(|r| (r, key(r))));
         let look = self.look();
@@ -1054,8 +1069,9 @@ impl App {
         self.graph.nodes = nodes;
         self.graph.viewed = self.level.viewed;
         self.graph.out = self.doc.group_at(&self.path).map(|g| g.out);
-        let ab = matches!(self.layout.compare, Compare::Wipe | Compare::Halves);
-        self.graph.template = self.against.filter(|_| ab);
+        let reference = self.reference_path();
+        // Outside a subgraph that has it, the subgraph carries the flag.
+        self.graph.template = reference.and_then(|p| p.strip_prefix(self.path.as_slice())?.first().copied());
         self.graph.keep(|id| self.level.nodes.contains_key(id));
     }
 
@@ -1229,12 +1245,23 @@ impl App {
     fn names(&self) -> ([String; 2], bool) {
         let name = |id: NodeId| self.level.nodes.get(&id).map_or("?", |n| &n.name).to_owned();
         match self.target() {
-            Some((a, Some(b))) if self.layout.compare == Compare::Region => {
+            Some((_, Some(_))) if self.layout.compare == Compare::Region => {
+                let (a, b) = self.region_nodes().unwrap_or_default();
                 ([format!("{} / input", crate::application::graph::doc::plain(&name(a))), name(b)], false)
             }
-            Some((a, Some(b))) => ([name(a), name(b)], false),
+            Some((_, Some(_))) => {
+                let viewed = self.level.viewed.map_or(String::new(), name);
+                ([viewed, self.reference_name().unwrap_or_default()], false)
+            }
             _ => (Default::default(), true),
         }
+    }
+
+    /// What the node with the REF flag is called.
+    fn reference_name(&self) -> Option<String> {
+        let path = self.reference_path()?;
+        let (id, above) = path.split_last()?;
+        Some(self.doc.level(above)?.nodes.get(id)?.name.clone())
     }
 
     fn add_dialog(&mut self, ctx: &egui::Context) {

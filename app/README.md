@@ -39,8 +39,10 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
 - Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else
   under the image's name with `_edit`. If there is such a file already, the new one gets a number.
 - Ctrl+Z undoes every graph change; a whole drag is one step. F5 cooks again and rereads changed files. Esc cancels.
-- \ compares the viewed node with a reference: drag the line. Left and Right step the reference along the chain.
-  T makes the selected node the reference, and T again drops it. It must come from the same image.
+- \ compares the viewed node with the one that has the REF flag: drag the line, which keeps its place on the image.
+  When it is out of sight, a tab at the edge brings it back; a double-click puts it in the middle of the view.
+  REF is on the Read File that the viewed node comes from. T puts it on the selected node, where it stays, and T
+  again sends it back. Left and Right move it along the chain while you compare.
   `compare_halves` shows both side by side instead.
 - Alt+Shift+A shows the selected node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
 - Ctrl+S saves a project (`.nodegraph`, a text file). Images are linked, not copied.

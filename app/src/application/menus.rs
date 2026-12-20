@@ -55,7 +55,7 @@ pub enum Cmd {
     View,
     Bypass,
     Freeze,
-    /// Makes the selected node the A/B reference, or drops it.
+    /// Puts the REF flag on the selected node, or back on the source.
     Template,
     /// Opens the selected subgraph, and goes back out.
     Into,
@@ -142,7 +142,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     ("View", &[i("View stretch", ""), c("Linked channels", "L", Cmd::Linked), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
         c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit),
         c("Actual pixels 1:1", "1", Cmd::Actual), SEP, i("Channel", ""), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),
-    ("Preview", &[c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Use node as reference", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
+    ("Preview", &[c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Move REF to node", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
         c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
         i("Scopes", ""), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),

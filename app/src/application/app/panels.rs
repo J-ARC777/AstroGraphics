@@ -417,7 +417,7 @@ impl App {
         header(ui, "VIEWER", |ui| {
             let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
             // The buttons on the right come first when there is little room.
-            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 640.0 } else { 330.0 };
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 640.0 } else { 520.0 };
             let room = ui.available_width() - buttons;
             if room > 70.0 {
                 let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
@@ -445,8 +445,9 @@ impl App {
                 }
                 let compare = self.layout.compare;
                 let ab = matches!(compare, Compare::Wipe | Compare::Halves);
-                let references = self.references();
-                if ab && !references.is_empty() {
+                let reference = self.reference_name();
+                let comparable = reference.is_some();
+                if ab && comparable {
                     // Right to left, so listed in reverse.
                     for (label, cmd, tip) in [
                         (">", Cmd::StepForward, "Reference one node closer (Right)"),
@@ -456,13 +457,18 @@ impl App {
                             self.run(&ctx, cmd);
                         }
                     }
-                    let against = self.against.filter(|a| self.level.nodes.contains_key(a));
-                    let name = against.map_or("SOURCE", |a| &self.level.nodes[&a].name);
-                    ui.label(quiet(format!("REF: {name}")));
-                    if self.reference.is_none() && self.shown.is_some() && self.waiting.is_none() {
+                    if self.target().is_some_and(|t| t.1.is_none()) {
+                        ui.label(small("NOTHING TO COMPARE").color(WARN)).on_hover_text(
+                            "REF is on the viewed node, or has no image yet. View another node, or press T.",
+                        );
+                    } else if self.reference.is_none() && self.shown.is_some() && self.waiting.is_none() {
                         let tip = "Only images of one size can lie on top of each other.";
                         ui.label(small("OTHER SIZE").color(WARN)).on_hover_text(tip);
                     }
+                }
+                if let Some(name) = reference.filter(|_| ab || ui.available_width() > 420.0) {
+                    let tip = "The reference for A/B. T puts it on the selected node, and T again back on the source.";
+                    ui.label(quiet(format!("REF: {name}"))).on_hover_text(tip);
                 }
                 let region = compare == Compare::Region;
                 for (on, possible, label, cmd, tip) in [
@@ -475,10 +481,10 @@ impl App {
                     ),
                     (
                         ab,
-                        ab || !references.is_empty(),
+                        ab || comparable,
                         "A/B",
                         Compare::Wipe,
-                        "Compares with an earlier node (\\), or with the one T marks",
+                        "Compares the viewed node with the one that has the REF flag (\\)",
                     ),
                 ] {
                     let button = ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner;

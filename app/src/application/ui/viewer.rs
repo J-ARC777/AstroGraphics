@@ -153,7 +153,7 @@ pub enum Compare {
 /// How the viewer shows an image and its reference.
 pub struct Layout {
     pub compare: Compare,
-    /// Position of the wipe line, from 0 to 1 across the viewer.
+    /// Position of the wipe line, from 0 to 1 across the image. It stays there while one zooms and pans.
     pub split: f32,
     /// As fractions of the image, so it keeps its place when another image loads.
     pub region: Rect,
@@ -180,10 +180,11 @@ enum Grab {
 const REACH: f32 = 6.0;
 
 impl Layout {
-    /// `region` and `tab` are where the region and its label are on the screen.
+    /// `region` and `tab` are where the region and its label are on the screen. The wipe line has a tab while it
+    /// is out of sight.
     fn grab(&self, compare: Compare, p: Pos2, split: f32, region: Rect, tab: Rect) -> Option<Grab> {
         match compare {
-            Compare::Wipe => ((p.x - split).abs() < REACH).then_some(Grab::Split),
+            Compare::Wipe => ((p.x - split).abs() < REACH || tab.contains(p)).then_some(Grab::Split),
             Compare::Region if tab.contains(p) => Some(Grab::Region),
             Compare::Region if region.expand(REACH).contains(p) => {
                 let side = |v: f32, lo: f32, hi: f32| ((v - hi).abs() < REACH) as i8 - ((v - lo).abs() < REACH) as i8;
@@ -274,7 +275,21 @@ pub fn ui(
             layout.region = Rect::from_min_max(back(part.min), back(part.max));
         }
     }
-    let split = |layout: &Layout| ((rect.left() + rect.width() * layout.split) * ppp).round() / ppp;
+    let split = |layout: &Layout, view: &View| {
+        let whole = on_screen(view, WHOLE);
+        ((whole.left() + whole.width() * layout.split) * ppp).round() / ppp
+    };
+    // At the edge behind which the line is.
+    let lost = |x: f32| {
+        let size = vec2(22.0, 44.0);
+        if x < rect.left() {
+            Rect::from_min_size(pos2(rect.left(), rect.center().y - size.y / 2.0), size)
+        } else if x > rect.right() {
+            Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size)
+        } else {
+            Rect::NOTHING
+        }
+    };
     let label = |text: &str, ink| p.layout_no_wrap(text.to_owned(), regular(13.0), ink);
     let tab_text = label(&format!("AOI · {}", names[0]), BG);
     // Above the region, or inside it when there is no room above.
@@ -286,7 +301,8 @@ pub fn ui(
     let held = resp.id.with("held");
     let hit = |layout: &Layout, view: &View, at: Pos2| {
         let region = on_screen(view, layout.region);
-        layout.grab(compare, at, split(layout), region, tab(region))
+        let x = split(layout, view);
+        layout.grab(compare, at, x, region, if compare == Compare::Wipe { lost(x) } else { tab(region) })
     };
     if resp.drag_started() {
         let grab = ui.input(|i| i.pointer.press_origin()).and_then(|at| hit(layout, view, at));
@@ -306,10 +322,14 @@ pub fn ui(
             Grab::Region => CursorIcon::Move,
         });
     }
-    if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
+    if resp.double_clicked() && grab == Some(Grab::Split) {
+        let whole = on_screen(view, WHOLE);
+        layout.split = ((rect.center().x - whole.left()) / whole.width()).clamp(0.0, 1.0);
+    } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
         match (grab, resp.interact_pointer_pos()) {
             (Some(Grab::Split), Some(at)) => {
-                layout.split = ((at.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
+                let whole = on_screen(view, WHOLE);
+                layout.split = ((at.x - whole.left()) / whole.width()).clamp(0.0, 1.0);
             }
             (Some(g), _) => layout.pull(g, resp.drag_delta() * ppp / (size * view.zoom)),
             _ => {
@@ -369,7 +389,8 @@ pub fn ui(
         let done = Rect::from_min_max((at(part.rect.min) / ppp).to_pos2(), (at(part.rect.max) / ppp).to_pos2());
         paint_one(slot + 2, img, pane, clip.intersect(done));
     };
-    let x = split(layout);
+    let line = split(layout, view);
+    let x = line.clamp(rect.left(), rect.right());
     let region = on_screen(view, layout.region);
     match (compare, reference) {
         (Compare::Wipe, Some(r)) => {
@@ -418,13 +439,24 @@ pub fn ui(
         }
         Compare::Wipe | Compare::Halves => {
             let x = if compare == Compare::Wipe { x } else { pane.left() };
-            p.vline(x, rect.y_range(), Stroke::new(1.0, TEXT));
+            let tab = if compare == Compare::Wipe { lost(line) } else { Rect::NOTHING };
+            if tab.is_positive() {
+                let side = if line < rect.left() { "A" } else { "B" };
+                p.rect(tab, 0.0, CHIP, Stroke::new(1.0, TEXT), StrokeKind::Inside);
+                p.text(tab.center(), Align2::CENTER_CENTER, side, semibold(14.0), TEXT);
+            } else {
+                p.vline(x, rect.y_range(), Stroke::new(1.0, TEXT));
+            }
             // Each label sits next to the line, on its own side.
             for (side, align, name) in [(-8.0, Align2::RIGHT_TOP, &names[1]), (8.0, Align2::LEFT_TOP, &names[0])] {
                 let text = label(&format!("{} · {name}", if side < 0.0 { "A" } else { "B" }), TEXT);
                 let r = align.anchor_size(pos2(x + side, rect.top() + 8.0), text.size() + vec2(12.0, 2.0));
-                p.rect_filled(r, 0.0, CHIP);
-                p.galley(r.min + vec2(6.0, 1.0), text, TEXT);
+                let own = if side < 0.0 { rect.with_max_x(x) } else { rect.with_min_x(x) };
+                if own.width() > 1.0 {
+                    let p = p.with_clip_rect(own);
+                    p.rect_filled(r, 0.0, CHIP);
+                    p.galley(r.min + vec2(6.0, 1.0), text, TEXT);
+                }
             }
         }
     }

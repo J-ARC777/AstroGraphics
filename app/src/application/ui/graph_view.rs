@@ -904,6 +904,11 @@ impl Graph {
                 false => (room.center(), Align2::CENTER_CENTER),
             };
             c.within(room).text(at, align, &n.name, semibold(36.0), ink);
+            if self.template == Some(n.id) {
+                let tag = Rect::from_min_size(pos2(r.right() - 62.0, r.top() + 6.0), vec2(56.0, 28.0));
+                c.fill(tag, [3.0; 4], FOCUS);
+                c.text(tag.center(), Align2::CENTER_CENTER, "REF", semibold(24.0), BG);
+            }
         }
 
         // Borders go last, over the ends of the rules and the progress line.
@@ -912,6 +917,9 @@ impl Graph {
             c.dashed(&outline(edge, [5.5; 4]), 1.0, border, 5.0, 4.0);
         } else {
             c.frame(edge, [5.5; 4], 1.0, border);
+        }
+        if self.template == Some(n.id) {
+            c.frame(r, [6.0; 4], 2.0, border.lerp_to_gamma(Color32::WHITE, 0.45));
         }
         if n.state == State::Merged {
             c.frame(r.shrink(2.5), [3.5; 4], 1.0, border);
