@@ -52,6 +52,10 @@ fn average(stats: &[Stats]) -> Stats {
 }
 
 impl Stretch {
+    pub fn start() -> Self {
+        Self { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] }
+    }
+
     /// Sets LO and HI to the mode's starting values for this image.
     pub fn reset(&mut self, stats: &[Stats]) {
         self.stats = stats.to_vec();
@@ -98,6 +102,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn start() -> Self {
+        Self { zoom: 1.0, center: Vec2::ZERO, fit: true }
+    }
+
     pub fn set_zoom(&mut self, zoom: f32, about: Vec2) {
         let z = zoom.clamp(0.01, 32.0);
         self.center = about - (about - self.center) * (z / self.zoom);

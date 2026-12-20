@@ -364,6 +364,16 @@ mod tests {
     }
 
     #[test]
+    fn a_source_can_be_merged_too() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        assert_eq!(d.before(1), Some(0));
+        h.run(&mut d, Edit::Merge { ids: vec![0, 1], bake: true }).unwrap();
+        let id = d.last_added().unwrap();
+        assert!(d.nodes[&id].inputs.is_empty());
+        assert_eq!((d.before(id), d.before(2)), (None, Some(id)));
+    }
+
+    #[test]
     fn selections_that_cannot_merge_are_refused() {
         let d = Doc::starter();
         let merge = |ids: &[NodeId]| refuse(&d, Edit::Merge { ids: ids.to_vec(), bake: true });

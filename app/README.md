@@ -96,7 +96,7 @@ also loses the callbacks for finished work, so the engine asks for the submissio
 
 | Option | Effect |
 | --- | --- |
-| `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. See `src/play.rs` |
+| `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. Repeat it to play more scripts in the same window, which stays behind the others. See `src/play.rs` |
 | `--make-sample out.tif` | Writes a synthetic 6000 x 4000 RGB 32-bit float TIFF (288 MB) |
 | `--bench --report out.txt` | Runs the scripted benchmark at 2560 x 1440 (about 40 s) and writes the results |
 | `--vsync` | Turns vsync on (off by default) |
@@ -121,7 +121,8 @@ This is not the 16 GB reference machine.
 
 Times run from the input to the finished GPU frame that shows its result. For the Exposure node that frame
 shows the preview. The compositor and display add more. M2 gave the same times when run right before M3. Both were
-slower than on the day before, so compare versions only in one sitting.
+slower than on the day before, so compare versions only in one sitting. Windows halves the speed of background
+apps; test runs turn that off for themselves and never take the focus.
 
 Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and about 220 ms for a blur of radius 6
 (`cargo test --release cook_cost -- --ignored --nocapture`). The first cooks after opening a file can take some

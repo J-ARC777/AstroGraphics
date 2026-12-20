@@ -37,7 +37,8 @@ pub struct Args {
     pub vsync: bool,
     pub report: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
-    pub play: Option<PathBuf>,
+    /// Scripts to play one after another in the same window.
+    pub play: Vec<PathBuf>,
     pub size: Option<[f32; 2]>,
     pub graph_zoom: Option<f32>,
 }
@@ -51,7 +52,7 @@ fn main() -> eframe::Result {
             "--vsync" => args.vsync = true,
             "--report" => args.report = it.next().map(Into::into),
             "--screenshot" => args.screenshot = it.next().map(Into::into),
-            "--play" => args.play = it.next().map(Into::into),
+            "--play" => args.play.extend(it.next().map(PathBuf::from)),
             "--graph-zoom" => args.graph_zoom = it.next().and_then(|s| s.parse().ok()),
             "--size" => {
                 args.size = it.next().and_then(|s| {
@@ -67,7 +68,8 @@ fn main() -> eframe::Result {
             _ => args.file = Some(a.into()),
         }
     }
-    if args.bench || args.screenshot.is_some() || args.play.is_some() {
+    let scripted = args.bench || args.screenshot.is_some() || !args.play.is_empty();
+    if scripted {
         args.size.get_or_insert([2560.0, 1440.0]);
     }
 
@@ -82,6 +84,13 @@ fn main() -> eframe::Result {
             .with_position([0.0, 0.0]),
         None => viewport.with_inner_size([1600.0, 1000.0]).with_maximized(true),
     };
+    if scripted {
+        win::full_speed();
+        viewport = viewport.with_active(false); // do not take the keyboard from whoever is working
+    }
+    if scripted && !args.bench {
+        viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+    }
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
     // Vsync makes a fast slider drag wait about 20 ms longer (see README). Frames are drawn on demand only.
     if !args.vsync {

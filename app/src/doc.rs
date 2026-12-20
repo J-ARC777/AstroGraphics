@@ -786,6 +786,11 @@ impl Doc {
             .collect()
     }
 
+    /// What feeds a node's first input. A merged node that holds its own Read has no inputs at all.
+    pub fn before(&self, id: NodeId) -> Option<NodeId> {
+        self.chain(id).get(1).copied()
+    }
+
     pub fn last_added(&self) -> Option<NodeId> {
         self.nodes.keys().next_back().copied()
     }

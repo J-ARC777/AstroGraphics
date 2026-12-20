@@ -13,6 +13,8 @@ struct MemoryStatusEx {
 unsafe extern "system" {
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     fn GetLocalTime(time: *mut [u16; 8]);
+    fn GetCurrentProcess() -> isize;
+    fn SetProcessInformation(process: isize, class: i32, info: *const [u32; 3], size: u32) -> i32;
 }
 
 #[link(name = "user32")]
@@ -26,6 +28,15 @@ pub fn client_size(window: isize) -> Option<[u32; 2]> {
     // SAFETY: RECT is four consecutive i32 values, and a stale handle only makes the call fail.
     let ok = unsafe { GetClientRect(window, &mut r) } != 0;
     ok.then(|| [(r[2] - r[0]) as u32, (r[3] - r[1]) as u32])
+}
+
+/// Asks Windows not to slow this process down while its window is in the background.
+pub fn full_speed() {
+    const POWER_THROTTLING: i32 = 4;
+    // Version 1, control execution speed, and turn its throttling off.
+    let state = [1u32, 1, 0];
+    // SAFETY: `state` matches PROCESS_POWER_THROTTLING_STATE, three u32 values.
+    unsafe { SetProcessInformation(GetCurrentProcess(), POWER_THROTTLING, &state, size_of_val(&state) as u32) };
 }
 
 /// System memory in GB: (used, total).

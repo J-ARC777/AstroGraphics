@@ -3,8 +3,9 @@
 //! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `move x y`,
 //! `key Z [ctrl] [shift]`, `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
+//! Repeat the option to play several scripts, or one many times: each starts afresh in the same window.
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 
@@ -12,6 +13,8 @@ pub enum Act {
     Input(Vec<Event>),
     Shot(PathBuf),
     Size(egui::Vec2),
+    /// Back to how the app starts.
+    Restart,
     /// Wait for cooks, and a few frames for the layout.
     Settle(u32),
 }
@@ -21,6 +24,11 @@ pub struct Play {
 }
 
 impl Play {
+    pub fn load(path: &Path) -> Self {
+        eprintln!("play {}", path.display());
+        Self::new(&std::fs::read_to_string(path).expect("no script"))
+    }
+
     pub fn new(script: &str) -> Self {
         let mut acts = VecDeque::new();
         for line in script.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -70,6 +78,14 @@ impl Play {
         }
         acts.push_back(Act::Settle(8));
         Self { acts }
+    }
+
+    /// Starts over first. The window gets its size before that, because the panels keep theirs.
+    pub fn afresh(mut self, size: egui::Vec2) -> Self {
+        for act in [Act::Restart, Act::Settle(8), Act::Size(size)] {
+            self.acts.push_front(act);
+        }
+        self
     }
 
     /// The next thing to do this frame. `Err` once the script is over.

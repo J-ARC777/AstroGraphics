@@ -170,7 +170,7 @@ struct Cli {
 const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O";
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
         theme::apply(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().expect("started with the wgpu renderer");
         let viewer_gpu = viewer::Gpu::new(&gpu.device, gpu.target_format);
@@ -237,15 +237,8 @@ impl App {
             done: mpsc::channel(),
             busy: 0,
             idle_at: Instant::now(),
-            view: View { zoom: 1.0, center: Vec2::ZERO, fit: true },
-            stretch: Stretch {
-                mode: Mode::Autostretch,
-                linked: true,
-                lo: 0.0,
-                hi: 1.0,
-                stats: vec![],
-                masks: [false; 2],
-            },
+            view: View::start(),
+            stretch: Stretch::start(),
             graph: Graph::new(Some(1)),
             changed_at: None,
             frame_start: Instant::now(),
@@ -256,7 +249,7 @@ impl App {
             show: [true; 3],
             graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
-            play: args.play.as_ref().map(|p| Play::new(&std::fs::read_to_string(p).expect("no script"))),
+            play: (!args.play.is_empty()).then(|| Play::load(&args.play.remove(0))),
             args,
             frames_shown: 0,
         };
@@ -670,8 +663,8 @@ impl App {
     /// The selected node and its input, if it can show a region.
     fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
         let id = self.graph.selected?;
-        let n = self.doc.nodes.get(&id).filter(|n| n.kind.previews())?;
-        Some((id, n.inputs[0]?))
+        self.doc.nodes.get(&id).filter(|n| n.kind.previews())?;
+        Some((id, self.doc.before(id)?))
     }
 
     /// The node to show, and the one to show it against.
@@ -1082,8 +1075,28 @@ impl App {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
             Ok(Some(Act::Shot(path))) => save_screen(ctx, path, false),
             Ok(Some(Act::Size(s))) => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s)),
+            Ok(Some(Act::Restart)) => self.start_over(ctx),
             Ok(_) => {}
-            Err(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(()) if self.args.play.is_empty() => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(()) => {
+                let size = self.args.size.unwrap_or([2560.0, 1440.0]);
+                self.play = Some(Play::load(&self.args.play.remove(0)).afresh(size.into()));
+            }
+        }
+    }
+
+    /// Puts everything a script can change back as it was at the start, in the same window.
+    fn start_over(&mut self, ctx: &egui::Context) {
+        // Not all of egui's memory: the theme is in there too.
+        ctx.memory_mut(|m| (m.stop_text_input(), m.data.clear(), m.reset_areas()));
+        egui::Popup::close_all(ctx);
+        (self.asking, self.after_save, self.waiting) = (None, None, None);
+        (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
+        (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(Some(1)));
+        self.log.clear();
+        self.set_doc(ctx, Doc::starter(), None);
+        if let Some(f) = self.args.file.clone() {
+            self.open_any(ctx, f);
         }
     }
 }
