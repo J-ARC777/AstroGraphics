@@ -1487,7 +1487,7 @@ fn blurred_stars(name: &str, fwhm: f32, noise: f32, stretch: bool) -> (File, Pla
         };
         let r = (x * 7919 + y * 104729 + c as u32 * 31).wrapping_mul(2654435761);
         let u = |k: u32| (r.wrapping_mul(k) >> 8) as f32 / (1 << 24) as f32 + 1e-7;
-        let n = (-2.0 * u(1).ln()).sqrt() * (6.2831853 * u(2246822519)).cos();
+        let n = (-2.0 * u(1).ln()).sqrt() * (std::f32::consts::TAU * u(2246822519)).cos();
         let v = 0.01 + star(40.0, 50.0, 0.5) + star(110.0, 50.0, 0.03) * (1.0 + 0.3 * c as f32) + n * noise;
         if stretch { (v * 100.0).asinh() / 100f32.asinh() } else { v }
     })

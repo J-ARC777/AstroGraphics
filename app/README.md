@@ -22,12 +22,22 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
   whole interface (Window menu), and the app remembers it. It starts at 87 % of the design.
 - Drop an image on the window or press Ctrl+O. It gets a subgraph of its own, named after the file, and that opens.
   The main graph shows one node per image. Dropping an image that is already there opens its subgraph again.
+- A new project has an empty Read File node, wired to Write. The first image takes its place.
+- Read File shows what the file holds. Its "data" says whether that is linear, as from a camera, or normalized, so
+  already stretched. Auto guesses: linear if the middle of some pixels is below 0.1 and the file has more than 8 bits.
+  This changes no pixel. The viewer and StarNet use it for their hints.
+- The viewer starts in LINEAR and shows the values as they are. Linear data is nearly black then, and a button in
+  the viewer offers AUTOSTRETCH.
 - To read a file directly where you are, add a Read File node and press OPEN FILE.
 - Drag from socket to socket to wire nodes. Drag a wire off an input to disconnect it. Right-click to add a node.
-- Tab over the graph opens the node search. The arrow keys choose a node and its group. Enter adds the
-  node at the cursor, Shift+Enter puts it after the selected node. With the mouse elsewhere, Enter does that too.
+  Let go of a new wire over empty graph to choose a node for its end.
+- Blue sockets and wires are RGB, white ones are mono, and round sockets are masks. Point at a socket to read its type.
+- Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
+  After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the
+  selected node. The viewer moves to a new node as soon as it has an image.
 - V, B and F view, bypass and freeze the selected node; so do the flags on it. A frozen node keeps its result while you change things above it.
-- Write never runs by itself. Press EXPORT (Ctrl+E). It will not overwrite a file that a Read node uses.
+- Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else
+  under the image's name with `_edit`. If there is such a file already, the new one gets a number.
 - Ctrl+Z undoes every graph change; a whole drag is one step. F5 cooks again and rereads changed files. Esc cancels.
 - \ compares the viewed node with a reference: drag the line. Left and Right step the reference along the chain.
   T makes the selected node the reference, and T again drops it. It must come from the same image.
@@ -41,11 +51,16 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
 
 ## Controls in the properties
 
+- Double-click a slider, a name or a handle to get its default back. ÷10 next to a slider, or Shift while you drag,
+  makes it ten times finer.
+- Curves has four curves: RGB for all channels, then one each for R, G and B. The buttons only choose which one you edit.
+- HSL shifts hue, saturation and lightness for all colors, and for eight regions of hue. Drag a region's handles to
+  change where it begins and ends.
 - Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.
 - The stretches, Levels and Lum Range show their curve over the histogram of the node's input. Drag its handles.
   DARK END spreads out the dark values, where linear data is.
 - Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
-- Wavelet Sharpen: drag a bar for each size of detail.
+- Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens.
 - Crop, the gradients and Vignette: drag the frame on the small picture of the input.
 
 The sliders below do the same, and a drag is one undo step.
@@ -56,6 +71,7 @@ The sliders below do the same, and a drag is one undo step.
   divides by it. Use it on linear data, and set "show" to Background to see what it takes off. A nebula that fills the
   image looks like sky to it, so keep the degree low then.
 - Deconvolution wants linear data too. Set "fwhm" to the width of your stars in pixels.
+  Such fine changes do not show in a small view, and a button there offers 100 %.
 - Noise Reduction, Deconvolution and Background Extract look at the whole image first, so the preview of a
   halved image can differ a little from the full one.
 - Crop, Rotate and Resample change the image's size, so A/B cannot lay such a result over its source. Both images of
@@ -104,6 +120,9 @@ The ` key moves to it. The console shows every edit as a command, and each can b
     insert gauss_blur exposure_1
     pm "G = min(G, (R + B) / 2)"
     connect star_mask_1 curves_1:2
+    place median 400 80 after exposure_1
+    reset exposure_1 gamma
+    set write_1.folder "D:\edits"
     merge exposure_1 curves_1
     import "D:\images\m42.tif"
     into
@@ -121,7 +140,7 @@ its own controls if it has any. `src/application` is the app around them, and kn
 | `graph/doc.rs` | Graph, graph commands with undo, cache keys |
 | `graph/expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
 | `graph/merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
-| `graph/project.rs`, `settings.rs` | Project files, and what the app remembers on this computer |
+| `graph/project.rs`, `settings.rs` | Project files (version 3; older ones are converted when opened), and what the app remembers on this computer |
 | `app.rs`, `app/*.rs` | The window: files, panels, sizes, scripted runs |
 | `engine/*.rs` | Cooks on two threads (viewer and export): `cook.rs` makes a node's result, `cache.rs` keeps it, `gpu.rs` runs it |
 | `engine/kernels.rs`, `*.wgsl` | Puts the nodes' code into shaders, and the passes that several nodes use |
@@ -129,7 +148,7 @@ its own controls if it has any. `src/application` is the app around them, and kn
 | `io/image_io.rs` | TIFF and FITS |
 | `ui/graph_view.rs`, `canvas.rs` | Node canvas |
 | `ui/viewer.rs` | Image view, A/B and AOI |
-| `ui/props.rs`, `plots.rs` | Draws the parameters; curves, wheels and frames for the nodes' own controls |
+| `ui/props.rs`, `slider.rs`, `plots.rs` | Draws the parameters; curves, wheels and frames for the nodes' own controls |
 | `ui/search.rs`, `cli.rs`, `menus.rs` | Node search, command line, menus and keys |
 
 A new node needs a file in `src/nodes` and one line in `src/nodes/mod.rs`. For many the math is one line too:
