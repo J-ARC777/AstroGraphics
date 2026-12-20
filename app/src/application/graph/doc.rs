@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use egui::{Pos2, pos2, vec2};
 
-use crate::expr::Program;
-use crate::graph::{Class, Ty};
-use crate::merge::Group;
-use crate::nodes::{Spec, Work};
+use crate::application::graph::expr::Program;
+use crate::application::graph::merge::Group;
+use crate::application::spec::{Spec, Work};
+use crate::application::ui::graph_view::{Class, Ty};
 
 pub type NodeId = u32;
 

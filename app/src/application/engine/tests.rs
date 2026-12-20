@@ -2,7 +2,7 @@
 use std::sync::OnceLock;
 
 use super::*;
-use crate::doc::{Edit, History, MODES};
+use crate::application::graph::doc::{Edit, History, MODES};
 
 fn wait<T>(f: impl Future<Output = T>) -> T {
     let mut f = std::pin::pin!(f);
@@ -245,7 +245,7 @@ fn math(f: &File, text: &str) -> Doc {
 
 #[test]
 fn pixel_math_matches_the_cpu() {
-    use crate::expr::{Expr, Var};
+    use crate::application::graph::expr::{Expr, Var};
     let size = [101, 67];
     let (f, img) = image("math", size, 3);
     let e = engine(1 << 30);
@@ -936,7 +936,7 @@ fn merged_nodes_hold_their_pixels() {
 
 #[test]
 fn starnet_runs_in_the_queue_and_its_result_stays() {
-    use crate::starnet::tests::{NAMED, SLOW, stand_in};
+    use crate::application::engine::starnet::tests::{NAMED, SLOW, stand_in};
     let (f, img) = image("starnet", [80, 60], 3);
     let e = engine(1 << 30);
     // The offset pushes some values beyond white, which 16 bits cannot hold.
@@ -1001,7 +1001,7 @@ fn cook_cost() {
             "{:<12} {:8.1} ms, repeat median {:.1} ms",
             d.nodes[&id].name,
             v[0],
-            crate::metrics::percentile(&v, 0.5)
+            crate::application::metrics::percentile(&v, 0.5)
         );
     }
 }
@@ -1010,7 +1010,7 @@ fn cook_cost() {
 #[test]
 #[ignore = "measurement, not a check"]
 fn graph_cost() {
-    crate::win::full_speed();
+    crate::application::win::full_speed();
     let f = File(std::env::temp_dir().join(format!("node-editor-{}-graphs.tif", std::process::id())));
     image_io::write_sample(&f.0, 6000, 4000).unwrap();
     let ms = |t: Instant| t.elapsed().as_secs_f32() * 1e3;
@@ -1052,7 +1052,7 @@ fn graph_cost() {
                 }
                 d = with(&d, &[set(at, 0, Value::Float(if look.is_some() { -0.5 } else { 0.5 }))]);
                 let full = ask(&d, false, true);
-                let mid = crate::metrics::percentile(&moves[1..], 0.5);
+                let mid = crate::application::metrics::percentile(&moves[1..], 0.5);
                 println!("  {place:<14} {view:<6} first move {:6.1}  drag {mid:6.1}  full {full:7.1} ms", moves[0]);
             }
         }
@@ -1171,7 +1171,7 @@ fn neutral_new_nodes_change_no_bit() {
         assert!(render(&e, &d, id).unwrap().data == grey.data, "{}", kind.name());
     }
     // And with the mix at 0, nothing changes anything.
-    for s in crate::nodes::SPECS.iter().filter(|s| s.kind.has_strip() && s.kind != Kind::LumInsert) {
+    for s in crate::application::spec::SPECS.iter().filter(|s| s.kind.has_strip() && s.kind != Kind::LumInsert) {
         let (mut d, id) = only(&f, s.kind, &[]);
         d.node_mut(id).unwrap().mix = 0.0;
         assert!(render(&e, &d, id).unwrap().data == img.data, "{}", s.name);
@@ -1367,7 +1367,7 @@ fn masks_have_their_shape() {
 fn parts_of_every_new_node_are_the_same_as_in_the_whole() {
     let (f, _) = picture("new-parts", [403, 301]);
     let e = engine(1 << 30);
-    for s in crate::nodes::SPECS.iter().filter(|s| !matches!(s.kind, Kind::Combine | Kind::LumInsert)) {
+    for s in crate::application::spec::SPECS.iter().filter(|s| !matches!(s.kind, Kind::Combine | Kind::LumInsert)) {
         let mut params: Vec<(&str, Value)> = match s.kind {
             Kind::HueCurves => vec![("saturation", Value::Curve(vec![[0.0, 0.5], [0.4, 0.9], [1.0, 0.5]]))],
             Kind::Rotate => vec![("angle", F(11.0)), ("flip", C(1))],
@@ -1377,7 +1377,7 @@ fn parts_of_every_new_node_are_the_same_as_in_the_whole() {
         };
         // Move the first slider off its place, so that no node stays neutral.
         if let Some(p) = s.params.first()
-            && let crate::doc::ParamKind::Float { max, default, .. } = p.kind
+            && let crate::application::graph::doc::ParamKind::Float { max, default, .. } = p.kind
             && !params.iter().any(|q| q.0 == p.name)
             && !matches!(s.kind, Kind::Median | Kind::Deconvolve | Kind::Rotate)
         {

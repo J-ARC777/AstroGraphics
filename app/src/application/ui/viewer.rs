@@ -6,11 +6,11 @@ use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor
 use eframe::wgpu;
 use egui::{Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use crate::engine::Img;
-use crate::image_io::Stats;
-use crate::metrics::Latency;
-use crate::stars::Stars;
-use crate::theme::*;
+use crate::application::engine::Img;
+use crate::application::engine::stars::Stars;
+use crate::application::io::image_io::Stats;
+use crate::application::metrics::Latency;
+use crate::application::ui::theme::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -382,7 +382,9 @@ pub fn ui(
         };
         let p = p.with_clip_rect(clip);
         let start = origin(view, pane);
-        let place = |s: &crate::stars::Star| ((start + vec2(s.x + 0.5, s.y + 0.5) * view.zoom) / ppp).to_pos2();
+        let place = |s: &crate::application::engine::stars::Star| {
+            ((start + vec2(s.x + 0.5, s.y + 0.5) * view.zoom) / ppp).to_pos2()
+        };
         // The brightest ones in sight; more circles than this only hide the image.
         let seen = stars.list.iter().filter(|s| clip.expand(20.0).contains(place(s))).take(4000);
         for s in seen {
@@ -586,7 +588,7 @@ mod tests {
             Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
         s.reset(&stats);
         let [shadows, midtones, highlights] = s.as_node().map(f64::from);
-        let node = crate::stretch::Mtf { shadows, midtones, highlights };
+        let node = crate::application::engine::stretch::Mtf { shadows, midtones, highlights };
         let [lo, hi, mid] = s.params();
         for v in [0.011f32, 0.012, 0.05, 0.4, 1.0] {
             let view = mtf(mid[0], (v - lo[0]) / (hi[0] - lo[0]));

@@ -1,8 +1,8 @@
 //! App commands, their shortcuts, and the menu bar contents, from the Menus artboard. Items without a command are shown disabled.
 use egui::{Key, Modifiers};
 
-use crate::doc::Kind;
-use crate::viewer::Compare;
+use crate::application::graph::doc::Kind;
+use crate::application::ui::viewer::Compare;
 
 /// Commands without arguments. Changes to the graph are `doc::Edit`s, which can be undone.
 #[derive(Clone, Copy, PartialEq, Debug)]

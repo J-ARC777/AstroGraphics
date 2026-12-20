@@ -2,9 +2,9 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense, Stroke, Ui, vec2};
 
-use crate::doc::{GROUPS, KINDS, Kind, Node};
-use crate::graph::{Class, Ty};
-use crate::theme::{self, *};
+use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
+use crate::application::ui::graph_view::{Class, Ty};
+use crate::application::ui::theme::{self, *};
 
 pub struct Search {
     text: String,

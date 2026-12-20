@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use egui::pos2;
 
-use crate::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Value};
-use crate::merge::{Group, Socket};
+use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Value};
+use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project 1";
 pub const EXTENSION: &str = "nodegraph";
@@ -217,8 +217,8 @@ pub fn load(path: &Path) -> Result<Doc, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Edit, History, KINDS, Keys};
-    use crate::graph::Ty;
+    use crate::application::graph::doc::{Edit, History, KINDS, Keys};
+    use crate::application::ui::graph_view::Ty;
 
     fn dir() -> PathBuf {
         std::env::temp_dir().join("project folder")

@@ -1,10 +1,10 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
 use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, Ui, pos2, vec2};
 
-use crate::doc::{Doc, Edit, Kind, MAX_ROWS, NodeId, ParamKind, Value};
-use crate::expr::{self, Program};
-use crate::plots::{self, Behind};
-use crate::theme::{self, *};
+use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, NodeId, ParamKind, Value};
+use crate::application::graph::expr::{self, Program};
+use crate::application::ui::plots::{self, Behind};
+use crate::application::ui::theme::{self, *};
 
 /// Things a control asks for that are not graph commands.
 pub enum Ask {

@@ -36,7 +36,7 @@ pub fn semibold(size: f32) -> FontId {
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     for (name, weight) in [("regular", 400.0), ("semibold", 600.0)] {
-        let data = FontData::from_static(include_bytes!("../assets/RobotoMono.ttf"))
+        let data = FontData::from_static(include_bytes!("../../../assets/RobotoMono.ttf"))
             .tweak(FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() });
         fonts.font_data.insert(name.into(), data.into());
     }

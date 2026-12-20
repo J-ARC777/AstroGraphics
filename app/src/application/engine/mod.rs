@@ -7,6 +7,13 @@
 //!
 //! When only a part of the image is in sight, the quick cook does just that part, as sharp as the screen
 //! can show it. Runs of pixel ops go through the GPU in one pass, and only their last result is kept.
+pub mod filters;
+pub mod starnet;
+pub mod stars;
+pub mod stretch;
+#[cfg(test)]
+mod tests;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -15,13 +22,12 @@ use std::time::{Duration, Instant};
 
 use eframe::wgpu::{self, util::DeviceExt as _};
 
-use crate::doc::{DEPTHS, Doc, Keys, Kind, Node, NodeId, Value, resolve, sources};
-use crate::expr::Program;
-use crate::filters::{self, Measured};
-use crate::image_io::{self, Planes, Stats};
-use crate::nodes::Work;
-use crate::stars::{self, Stars};
-use crate::{starnet, stretch};
+use crate::application::engine::filters::Measured;
+use crate::application::engine::stars::Stars;
+use crate::application::graph::doc::{DEPTHS, Doc, Keys, Kind, Node, NodeId, Value, resolve, sources};
+use crate::application::graph::expr::Program;
+use crate::application::io::image_io::{self, Planes, Stats};
+use crate::application::spec::Work;
 
 const PREVIEW_SIZE: u32 = 2048; // longest side of the preview cook
 /// Pause between a preview and the full cook, so a drag spends its GPU time on previews.
@@ -443,7 +449,7 @@ impl Gate {
         let started = Instant::now();
         loop {
             let held = self.hold.lock().unwrap().is_some_and(|until| Instant::now() < until);
-            let size = crate::win::client_size(self.window).filter(|s| s[0] > 0 && s[1] > 0);
+            let size = crate::application::win::client_size(self.window).filter(|s| s[0] > 0 && s[1] > 0);
             let changed = size.filter(|s| *s != *self.painted.lock().unwrap());
             if !held && changed.is_none() {
                 return;
@@ -1130,7 +1136,7 @@ impl<'a> Cooker<'a> {
         let looks = node.kind.work() == Some(Work::Measured) || filters::needs_noise(node);
         let measured = if looks { Some(self.measure(doc, input, id)?) } else { None };
         let src = self.cook_part(doc, input, need)?;
-        if top.sockets()[0] == crate::graph::Ty::Mask && src.channels != 1 {
+        if top.sockets()[0] == crate::application::ui::graph_view::Ty::Mask && src.channels != 1 {
             return fail(first, "a mask must be a mono image");
         }
         let mut inputs = vec![];
@@ -1143,7 +1149,7 @@ impl<'a> Cooker<'a> {
                         let [[w, h], [a, b]] = [img.full, src.full];
                         return fail(*id, &format!("the inputs differ in size: {w} x {h} and {a} x {b}"));
                     }
-                    if ty == crate::graph::Ty::Mask && img.channels != 1 {
+                    if ty == crate::application::ui::graph_view::Ty::Mask && img.channels != 1 {
                         return fail(*id, "a mask must be a mono image");
                     }
                 }
@@ -1480,7 +1486,7 @@ impl<'a> Cooker<'a> {
             k if channels < 3 && filters::only_color(k) => {}
             k => {
                 let Some(args) = filters::color(node, (1u32 << src.reduced) as f32, src.full) else { return Ok(()) };
-                let one = k == Kind::Extract || node.output() == Some(crate::graph::Ty::Mask);
+                let one = k == Kind::Extract || node.output() == Some(crate::application::ui::graph_view::Ty::Mask);
                 let mask = input(1).filter(|_| k.has_strip());
                 op(Code::Color, args, node.mix, mask, None, [channels, if one { 1 } else { channels }]);
             }
@@ -2555,7 +2561,3 @@ impl Drop for Engine {
         self.mail.wake.notify_all();
     }
 }
-
-#[cfg(test)]
-#[path = "engine_tests.rs"]
-mod tests;

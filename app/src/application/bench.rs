@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::metrics::{Latency, percentile};
+use crate::application::metrics::{Latency, percentile};
 
 const SINGLE_MOVES: usize = 200;
 const DRAG_MOVES: usize = 600;

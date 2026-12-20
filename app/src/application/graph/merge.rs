@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use egui::vec2;
 
-use crate::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, resolve};
-use crate::graph::Ty;
+use crate::application::graph::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, resolve};
+use crate::application::ui::graph_view::Ty;
 
 /// An input socket of an inner node.
 pub type Socket = (NodeId, usize);
@@ -321,7 +321,7 @@ impl Doc {
             let first = self.nodes[&sockets[0].0].pos;
             let door = self.add(Kind::Input, first + vec2(-360.0, 150.0 * k as f32));
             let n = self.node_mut(door)?;
-            n.params[0] = crate::doc::Value::Choice(match ty {
+            n.params[0] = crate::application::graph::doc::Value::Choice(match ty {
                 Ty::Mask => 1,
                 Ty::Points => 2,
                 _ => 0,
@@ -441,7 +441,7 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Edit, History, Ran, Value};
+    use crate::application::graph::doc::{Edit, History, Ran, Value};
     use egui::pos2;
 
     fn run(d: &mut Doc, e: Edit) {

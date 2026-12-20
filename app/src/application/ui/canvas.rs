@@ -8,7 +8,7 @@ use egui::epaint::TextShape;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 use std::sync::Arc;
 
-use crate::theme::{self, Glyph};
+use crate::application::ui::theme::{self, Glyph};
 
 pub struct Canvas {
     pub painter: Painter,

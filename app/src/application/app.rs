@@ -9,26 +9,27 @@ use egui::{
     Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use crate::bench::Bench;
-use crate::cli::{self, Line};
-use crate::doc::{DEPTHS, Doc, Edit, History, Keys, Kind, NodeId, Ran, Value, sources};
-use crate::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
-use crate::expr::{self, Program};
-use crate::graph::{Class, Graph, Node, State, Ty, Wire, kinds_menu};
-use crate::image_io::{self, is_image};
-use crate::menus::{Cmd, MENUS, NODES, SHORTCUTS};
-use crate::merge::Places;
-use crate::metrics::{FrameClock, Latency};
-use crate::play::{Act, Play};
-use crate::plots::{self, Behind};
-use crate::project::{self, is_project};
-use crate::props::{self, Ask};
-use crate::search::{Did, Search};
-use crate::settings::{Settings, USUAL_SCALE};
-use crate::stars::Stars;
-use crate::theme::{self, *};
-use crate::viewer::{self, Compare, Layout, Mode, Stretch, View};
-use crate::{Args, win};
+use crate::Args;
+use crate::application::bench::Bench;
+use crate::application::cli::{self, Line};
+use crate::application::engine::stars::Stars;
+use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
+use crate::application::graph::doc::{DEPTHS, Doc, Edit, History, Keys, Kind, NodeId, Ran, Value, sources};
+use crate::application::graph::expr::{self, Program};
+use crate::application::graph::merge::Places;
+use crate::application::graph::project::{self, is_project};
+use crate::application::io::image_io::{self, is_image};
+use crate::application::menus::{Cmd, MENUS, NODES, SHORTCUTS};
+use crate::application::metrics::{FrameClock, Latency};
+use crate::application::play::{Act, Play};
+use crate::application::settings::{Settings, USUAL_SCALE};
+use crate::application::ui::graph_view::{Class, Graph, Node, State, Ty, Wire, kinds_menu};
+use crate::application::ui::plots::{self, Behind};
+use crate::application::ui::props::{self, Ask};
+use crate::application::ui::search::{Did, Search};
+use crate::application::ui::theme::{self, *};
+use crate::application::ui::viewer::{self, Compare, Layout, Mode, Stretch, View};
+use crate::application::win;
 
 pub struct App {
     gpu: egui_wgpu::RenderState,
@@ -584,7 +585,7 @@ impl App {
             return;
         }
         self.errors.remove(path);
-        self.log(format!("> starnet {}", crate::doc::plain(&name)), TEXT);
+        self.log(format!("> starnet {}", crate::application::graph::doc::plain(&name)), TEXT);
         self.log(format!("warn  {name} works at 16 bits: 32F → 16 → 32F"), WARN);
         let tool = Tool { program, results: self.settings.results.clone() };
         self.engine.starnet(self.live.seen.clone(), flat, tool);
@@ -1168,10 +1169,10 @@ impl App {
     fn fill_canvas(&mut self) {
         let index: HashMap<NodeId, usize> = self.level.nodes.keys().enumerate().map(|(i, id)| (*id, i)).collect();
         let jobs = &self.status.jobs;
-        let long = |j: &&crate::engine::Job| j.started.elapsed().as_millis() > 250;
+        let long = |j: &&crate::application::engine::Job| j.started.elapsed().as_millis() > 250;
         let job = |id| jobs.iter().flatten().find(|j| self.here(j.node) == Some(id) && long(j));
         let error = |path: &[NodeId]| self.errors.iter().find(|(p, _)| p.starts_with(path)).map(|(_, e)| &e.0);
-        let node = |(&id, n): (&NodeId, &Arc<crate::doc::Node>)| {
+        let node = |(&id, n): (&NodeId, &Arc<crate::application::graph::doc::Node>)| {
             let (path, flat) = (join(&self.path, id), self.flat_id(id));
             let cooked = self.status.cooked.get(&flat);
             let mut detail = match self.status.notes.get(&flat).filter(|_| n.kind == Kind::Stars) {
@@ -1560,7 +1561,7 @@ impl App {
         let name = |id: NodeId| self.level.nodes.get(&id).map_or("?", |n| &n.name).to_owned();
         match self.target() {
             Some((a, Some(b))) if self.layout.compare == Compare::Region => {
-                ([format!("{} / input", crate::doc::plain(&name(a))), name(b)], false)
+                ([format!("{} / input", crate::application::graph::doc::plain(&name(a))), name(b)], false)
             }
             Some((a, Some(b))) => ([name(a), name(b)], false),
             _ => (Default::default(), true),
@@ -1726,7 +1727,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.label(small("PROCESS").extra_letter_spacing(1.0));
             // Short cooks come and go with every slider move; showing them would only flicker.
-            let long = |j: &&crate::engine::Job| j.verb != "cook" || j.started.elapsed().as_millis() > 250;
+            let long = |j: &&crate::application::engine::Job| j.verb != "cook" || j.started.elapsed().as_millis() > 250;
             let Some(job) = self.status.jobs.iter().rev().flatten().find(long) else {
                 ui.label(quiet("IDLE"));
                 return;

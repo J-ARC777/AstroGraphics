@@ -1,7 +1,7 @@
 //! The nodes that need no code of their own in `doc.rs`: what they are called, their sockets and parameters.
 //! What they do to pixels is in `filters.rs`.
-use crate::doc::{Kind, Param, ParamKind};
-use crate::graph::{Class, Ty};
+use crate::application::graph::doc::{Kind, Param, ParamKind};
+use crate::application::ui::graph_view::{Class, Ty};
 
 /// How the engine makes a node's result.
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -1,11 +1,11 @@
 //! Node editor canvas. The app fills it from the graph each frame; gestures come back as commands.
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
-use crate::canvas::{Canvas, outline, round_corners};
+use crate::application::ui::canvas::{Canvas, outline, round_corners};
 use std::collections::BTreeSet;
 
-use crate::doc::{Edit, GROUPS, KINDS, NodeId};
-use crate::theme::{
+use crate::application::graph::doc::{Edit, GROUPS, KINDS, NodeId};
+use crate::application::ui::theme::{
     self,
     Glyph::{self, *},
     *,
@@ -781,7 +781,7 @@ impl Graph {
 }
 
 /// The node kinds, one submenu per group. Returns the one that was picked.
-pub fn kinds_menu(ui: &mut Ui) -> Option<crate::doc::Kind> {
+pub fn kinds_menu(ui: &mut Ui) -> Option<crate::application::graph::doc::Kind> {
     let mut pick = None;
     for group in GROUPS {
         let kinds: Vec<_> = KINDS.into_iter().filter(|k| k.group() == group).collect();
@@ -933,7 +933,7 @@ mod tests {
         let mut g = Graph::demo();
         g.fit = true;
         let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
+        crate::application::ui::theme::apply(&ctx);
         let size = vec2(1320.0, 290.0);
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
         let mut canvas = Rect::NOTHING;
@@ -958,7 +958,7 @@ mod tests {
     fn nothing_moves_relative_to_its_node_while_zooming() {
         // Draws the graph at many zoom levels, maps every path back to graph units and compares.
         let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
+        crate::application::ui::theme::apply(&ctx);
         let mut g = Graph::demo();
         let mut draw = |zoom: f32| {
             (g.zoom, g.pan) = (zoom, vec2(3.3, 7.7));
@@ -1010,7 +1010,7 @@ mod tests {
     #[ignore = "measurement, not a check"]
     fn draw_cost() {
         let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
+        crate::application::ui::theme::apply(&ctx);
         let mut g = Graph::demo();
         let (mut draw, mut mesh) = (vec![], vec![]);
         for i in 0..1000 {
@@ -1023,7 +1023,7 @@ mod tests {
             std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
             mesh.push(t.elapsed().as_secs_f32() * 1e3);
         }
-        use crate::metrics::percentile;
+        use crate::application::metrics::percentile;
         for (name, v) in [("draw", &draw), ("tessellate", &mesh)] {
             println!("{name}: p50 {:.2} ms, p95 {:.2} ms", percentile(v, 0.5), percentile(v, 0.95));
         }

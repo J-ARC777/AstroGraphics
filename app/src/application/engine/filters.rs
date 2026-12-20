@@ -1,8 +1,8 @@
 //! What the nodes of `nodes.rs` do to pixels: numbers for the shaders in `kernels.wgsl` and `filters.wgsl`,
 //! written from published formulas.
-use crate::doc::{Kind, Node, Value};
-use crate::engine::{Kernel, curve_at, gaussian, slopes};
-use crate::image_io::Planes;
+use crate::application::engine::{Kernel, curve_at, gaussian, slopes};
+use crate::application::graph::doc::{Kind, Node, Value};
+use crate::application::io::image_io::Planes;
 
 /// Functions of the `color` op, in the shader's order.
 #[derive(Clone, Copy)]
@@ -547,7 +547,7 @@ pub struct Warp {
     pub size: [u32; 2],
     pub m: [[f32; 2]; 2],
     pub t: [f32; 2],
-    /// See [`crate::nodes::SAMPLING`].
+    /// See [`crate::application::spec::SAMPLING`].
     pub sampling: usize,
 }
 
@@ -607,8 +607,8 @@ impl Warp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Param, ParamKind};
-    use crate::nodes::{SPECS, Work};
+    use crate::application::graph::doc::{Param, ParamKind};
+    use crate::application::spec::{SPECS, Work};
 
     fn node(kind: Kind, set: &[(usize, Value)]) -> Node {
         let mut n = Node::new(kind, "X".into(), Default::default());

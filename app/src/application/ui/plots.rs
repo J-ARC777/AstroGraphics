@@ -2,11 +2,11 @@
 //! Like the sliders they return graph commands and change nothing.
 use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use crate::doc::{Edit, Kind, MAX_POINTS, Node, NodeId, ParamKind};
-use crate::engine::{curve_at, slopes};
-use crate::filters::hue_at;
-use crate::stretch::{Ghs, Mtf, asinh};
-use crate::theme::*;
+use crate::application::engine::filters::hue_at;
+use crate::application::engine::stretch::{Ghs, Mtf, asinh};
+use crate::application::engine::{curve_at, slopes};
+use crate::application::graph::doc::{Edit, Kind, MAX_POINTS, Node, NodeId, ParamKind};
+use crate::application::ui::theme::*;
 
 /// What the node gets as its input.
 pub struct Behind {
@@ -622,7 +622,7 @@ fn move_frame(n: &Node, i: usize, [x, y]: [f32; 2], aspect: f32) -> Vec<(usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::Value;
+    use crate::application::graph::doc::Value;
 
     #[test]
     fn wheels_keep_all_three_numbers() {

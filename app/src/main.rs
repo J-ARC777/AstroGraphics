@@ -1,37 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Node-based image editor: graph, GPU engine and the window around them.
-mod app;
-mod bench;
-mod canvas;
-mod cli;
-mod doc;
-mod engine;
-mod expr;
-mod filters;
-mod graph;
-mod image_io;
-mod menus;
-mod merge;
-mod metrics;
-mod nodes;
-mod play;
-mod plots;
-mod project;
-mod props;
-mod search;
-mod settings;
-mod starnet;
-mod stars;
-mod stretch;
-mod theme;
-mod viewer;
-mod win;
+mod application;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui_wgpu::WgpuSetup;
 use eframe::wgpu;
+
+use application::io::image_io;
+use application::{app, win};
 
 #[derive(Default)]
 pub struct Args {

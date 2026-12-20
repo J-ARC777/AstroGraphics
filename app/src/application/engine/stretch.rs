@@ -2,7 +2,7 @@
 //! worked out here once; the functions also serve tests, StarNet's linear input and APPLY AS NODE.
 //!
 //! None of them clamps. Outside their range the curves go on in a straight line.
-use crate::doc::{Kind, Node};
+use crate::application::graph::doc::{Kind, Node};
 
 /// Midtones transfer function between a black point and a white point.
 #[derive(Clone, Copy, PartialEq, Debug)]

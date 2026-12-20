@@ -3,9 +3,9 @@ use std::path::PathBuf;
 
 use egui::{Pos2, pos2};
 
-use crate::doc::{Doc, Edit, KINDS, Kind, NodeId};
-use crate::expr;
-use crate::menus::{Cmd, NAMES};
+use crate::application::graph::doc::{Doc, Edit, KINDS, Kind, NodeId};
+use crate::application::graph::expr;
+use crate::application::menus::{Cmd, NAMES};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Line {
@@ -201,7 +201,7 @@ fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{History, Value};
+    use crate::application::graph::doc::{History, Value};
 
     fn doc() -> Doc {
         let (mut d, mut h) = (Doc::starter(), History::default());
