@@ -31,6 +31,7 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
   the viewer offers AUTOSTRETCH.
 - To read a file directly where you are, add a Read File node and press OPEN FILE.
 - Drag from socket to socket to wire nodes. Drag a wire off an input to disconnect it. Right-click to add a node.
+- Put a new node on a wire, or drag a node without wires onto one, and it goes into that wire. The wire lights up first.
   Let go of a new wire over empty graph to choose a node for its end.
 - Orange nodes are files and baked pixels, white nodes make masks. Blue sockets and wires are RGB, grey ones are mono,
   white ones are masks and violet ones are data. Point at a socket

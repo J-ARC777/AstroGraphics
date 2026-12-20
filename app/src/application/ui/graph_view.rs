@@ -182,6 +182,8 @@ pub struct Graph {
     pub grid: f32,
     /// The node that takes what is dragged over it.
     pub mark: Option<NodeId>,
+    /// The wire that a node held over it goes into when it is let go.
+    splice: Option<usize>,
     drag: Option<Drag>,
     /// Where the context menu was opened, and on which node.
     menu: (Pos2, Option<NodeId>),
@@ -237,6 +239,7 @@ impl Graph {
             fit: true,
             grid: 0.0,
             mark: None,
+            splice: None,
             drag: None,
             menu: (Pos2::ZERO, None),
             ask: false,
@@ -644,10 +647,15 @@ impl Graph {
         let (origin, zoom) = (rect.min + self.pan, self.zoom);
         let to_graph = |p: Pos2| ((p - origin) / zoom).to_pos2();
         let pointer = resp.interact_pointer_pos().map(to_graph);
+        self.splice = None;
         if let Some(g) = &mut self.ghost {
-            if let Some(p) = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)) {
-                g.node.pos = to_graph(p) - vec2(W * 0.5, 41.0);
+            let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)).map(to_graph);
+            if let Some(p) = at {
+                g.node.pos = p - vec2(W * 0.5, 41.0);
             }
+            let g = self.ghost.as_ref().unwrap();
+            self.splice = at.and_then(|p| self.wire_under(&g.node, Vec2::ZERO, p));
+            let g = self.ghost.as_mut().unwrap();
             if resp.secondary_clicked() {
                 self.ghost = None;
                 self.paint(ui, rect, pointer);
@@ -656,9 +664,14 @@ impl Graph {
             if resp.clicked() || g.now {
                 self.fit = false; // keep the view still around the cursor
                 let (kind, pos) = (g.kind, g.node.pos);
-                edits.push(match g.after {
-                    Some(after) => Edit::Place { kind, pos, hook: Hook::After(after) },
-                    None => Edit::Add { kind, pos },
+                let on = self.splice.map(|i| &self.wires[i]);
+                edits.push(match (on, g.after) {
+                    (Some(w), _) => {
+                        let (from, to) = (self.nodes[w.from].id, self.nodes[w.to].id);
+                        Edit::PlaceOn { kind, pos, from, to, input: w.input }
+                    }
+                    (None, Some(after)) => Edit::Place { kind, pos, hook: Hook::After(after) },
+                    (None, None) => Edit::Add { kind, pos },
                 });
                 self.ghost = None;
                 self.paint(ui, rect, pointer);
@@ -726,6 +739,19 @@ impl Graph {
                     self.fit = false;
                 }
                 _ => {}
+            }
+        }
+        // A node without wires, held over a wire, goes into it when it is let go.
+        if let (Some(Drag::Node(id, hold)), Some(p)) = (self.drag, pointer)
+            && let Some(i) = self.index(id).filter(|i| !self.wires.iter().any(|w| w.from == *i || w.to == *i))
+        {
+            let n = &self.nodes[i];
+            self.splice = self.wire_under(n, p - hold - n.pos, p);
+            if resp.drag_stopped()
+                && let Some(w) = self.splice.map(|s| &self.wires[s])
+            {
+                let (from, to) = (self.nodes[w.from].id, self.nodes[w.to].id);
+                edits.push(Edit::Splice { id, from, to, input: w.input });
             }
         }
         let mut boxed = false;
@@ -1106,6 +1132,36 @@ impl Graph {
         self.nodes[w.to].colors && w.input == 0 && self.nodes[w.from].channels == Some(1)
     }
 
+    /// The wire nearest to a place that runs under a node, moved by `by`, and can go through it.
+    fn wire_under(&self, n: &Node, by: Vec2, p: Pos2) -> Option<usize> {
+        if n.is_data() {
+            return None;
+        }
+        let area = n.rect().translate(by).shrink(4.0);
+        let fits = |w: &Wire| {
+            let out = self.nodes[w.from].output.unwrap_or(Ty::Image);
+            let takes = n.inputs.iter().any(|s| accepts(out, *s));
+            let gives = n.output.zip(self.nodes[w.to].inputs.get(w.input)).is_some_and(|(o, s)| accepts(o, *s));
+            takes && gives && self.nodes[w.from].id != n.id && self.nodes[w.to].id != n.id
+        };
+        let mut best = None;
+        for (i, w) in self.wires.iter().enumerate().filter(|(_, w)| fits(w)) {
+            let ty = self.nodes[w.from].output.unwrap_or(Ty::Image);
+            let pts = route(self.nodes[w.from].out(), self.nodes[w.to].input(w.input), ty.lane());
+            for q in pts.windows(2) {
+                let seg = Rect::from_two_pos(q[0], q[1]);
+                if !seg.intersects(area) {
+                    continue;
+                }
+                let d = seg.distance_sq_to_pos(p);
+                if best.is_none_or(|(_, b)| d < b) {
+                    best = Some((i, d));
+                }
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
     fn wire_color(&self, from: usize) -> Color32 {
         let n = &self.nodes[from];
         // White lines next to white text would be too loud.
@@ -1144,6 +1200,9 @@ impl Graph {
                 continue;
             }
             let color = if self.wrong(w) { ERROR } else { self.wire_color(w.from) };
+            if self.splice.is_some_and(|s| std::ptr::eq(&self.wires[s], w)) {
+                c.line(&round_corners(pts, 6.0), 4.0, color);
+            }
             for run in split_at_crossings(pts, w.from, &verticals) {
                 let line = round_corners(&run, 6.0);
                 if self.lost(w) {

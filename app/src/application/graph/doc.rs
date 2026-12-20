@@ -313,6 +313,21 @@ pub enum Edit {
         to: NodeId,
         input: usize,
     },
+    /// Puts a node into the wire from one node to an input of another.
+    Splice {
+        id: NodeId,
+        from: NodeId,
+        to: NodeId,
+        input: usize,
+    },
+    /// Adds a node at a place in the wire from one node to an input of another.
+    PlaceOn {
+        kind: Kind,
+        pos: Pos2,
+        from: NodeId,
+        to: NodeId,
+        input: usize,
+    },
     Disconnect {
         to: NodeId,
         input: usize,
@@ -426,6 +441,12 @@ impl Edit {
             Edit::Mix { id, value } => format!("set {}.mix {value:.2}", name(id)),
             Edit::Connect { from, to, input } => format!("connect {} {}:{}", name(from), name(to), input + 1),
             Edit::Disconnect { to, input } => format!("disconnect {}:{}", name(to), input + 1),
+            Edit::Splice { id, from, to, input } => {
+                format!("splice {} {} {}:{}", name(id), name(from), name(to), input + 1)
+            }
+            Edit::PlaceOn { kind, pos, from, to, input } => {
+                format!("place_on {} {:.0} {:.0} {} {}:{}", kind.id(), pos.x, pos.y, name(from), name(to), input + 1)
+            }
             Edit::View(id) => format!("view {}", name(id)),
             Edit::Bypass(id) => format!("bypass {}", name(id)),
             Edit::Freeze(id) => format!("freeze {}", name(id)),
@@ -919,6 +940,21 @@ impl Doc {
                 if n.kind == Kind::Output {
                     n.follow(socket);
                 }
+            }
+            Edit::Splice { id, from, to, input } => {
+                if self.nodes.get(to).and_then(|n| n.inputs.get(*input).copied()) != Some(Some(*from)) {
+                    return Err("that wire no longer exists".into());
+                }
+                let (n, f) = (self.nodes.get(id), self.nodes.get(from));
+                let (n, f) = n.zip(f).ok_or("that node no longer exists")?;
+                let k = f.output().and_then(|o| n.kind.takes(o));
+                let k = k.ok_or_else(|| format!("{} cannot follow {}", n.name, f.name))?;
+                self.apply(&Edit::Connect { from: *from, to: *id, input: k })?;
+                self.apply(&Edit::Connect { from: *id, to: *to, input: *input })?;
+            }
+            Edit::PlaceOn { kind, pos, from, to, input } => {
+                let id = self.add(*kind, *pos);
+                self.apply(&Edit::Splice { id, from: *from, to: *to, input: *input })?;
             }
             Edit::Disconnect { to, input } => {
                 *self.node_mut(*to)?.inputs.get_mut(*input).ok_or("that input does not exist")? = None;
@@ -1458,6 +1494,34 @@ mod tests {
     fn run(d: &mut Doc, h: &mut History, e: Edit) {
         h.end_gesture();
         assert!(!matches!(h.run(d, e.clone()).unwrap(), Ran::Nothing), "{e:?} changed nothing");
+    }
+
+    #[test]
+    fn a_node_dropped_on_a_wire_goes_into_it() {
+        let (mut d, mut h) = (Doc::blank(), History::default());
+        let (read, write) = (0, 1);
+        run(
+            &mut d,
+            &mut h,
+            Edit::PlaceOn { kind: Kind::Blur, pos: pos2(200.0, 80.0), from: read, to: write, input: 0 },
+        );
+        let blur = d.last_added().unwrap();
+        assert_eq!((d.nodes[&blur].inputs[0], d.nodes[&write].inputs[0]), (Some(read), Some(blur)));
+        run(&mut d, &mut h, Edit::Add { kind: Kind::Invert, pos: pos2(300.0, 80.0) });
+        let inv = d.last_added().unwrap();
+        run(&mut d, &mut h, Edit::Splice { id: inv, from: blur, to: write, input: 0 });
+        assert_eq!((d.nodes[&inv].inputs[0], d.nodes[&write].inputs[0]), (Some(blur), Some(inv)));
+        // One step each to undo.
+        h.undo(&mut d);
+        assert_eq!(d.nodes[&write].inputs[0], Some(blur));
+        let gone = h.run(&mut d, Edit::Splice { id: inv, from: read, to: write, input: 0 });
+        assert!(gone.err().unwrap().contains("no longer"));
+        let stars = d.add(Kind::Stars, pos2(0.0, 0.0));
+        assert!(
+            h.run(&mut d, Edit::Splice { id: stars, from: blur, to: write, input: 0 }).is_err(),
+            "stars are no image"
+        );
+        assert_eq!(d.nodes[&write].inputs[0], Some(blur), "nothing changed");
     }
 
     #[test]

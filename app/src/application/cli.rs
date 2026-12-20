@@ -39,7 +39,7 @@ const USAGE: &[&str] = &[
     "reset <node> [parameter…]",
     "connect <node> <node>[:input]",
     "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
-    "disconnect <node>[:input]",
+    "disconnect <node>[:input]     splice <node> <from> <to>[:input]     place_on <type> x y <from> <to>[:input]",
     "import <image>     import \"<image>\" x y     output <node>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
@@ -176,6 +176,17 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             count(2..=2)?;
             let (to, input) = socket(words[1])?;
             Edit::Connect { from: doc.find(words[0])?, to, input }
+        }
+        "splice" => {
+            count(3..=3)?;
+            let (to, input) = socket(words[2])?;
+            Edit::Splice { id: doc.find(words[0])?, from: doc.find(words[1])?, to, input }
+        }
+        "place_on" => {
+            count(5..=5)?;
+            let (to, input) = socket(words[4])?;
+            let pos = pos2(number(words[1])?, number(words[2])?);
+            Edit::PlaceOn { kind: kind(words[0])?, pos, from: doc.find(words[3])?, to, input }
         }
         "disconnect" => {
             count(1..=1)?;
