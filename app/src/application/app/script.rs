@@ -78,7 +78,10 @@ impl App {
         }
         match play.next(idle) {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
-            Ok(Some(Act::Shot(path))) => save_screen(ctx, path, false),
+            Ok(Some(Act::Shot(path))) => {
+                self.pop_shot = Some(path.clone()).filter(|_| self.args.windows);
+                save_screen(ctx, path, false);
+            }
             Ok(Some(Act::Size(s))) => {
                 // Scripts count the window in points of the design, whatever the interface size.
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s / ctx.zoom_factor()));

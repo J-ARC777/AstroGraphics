@@ -154,6 +154,8 @@ pub struct App {
     /// zoomed there on their own.
     pops: [bool; POPS.len()],
     pop_view: View,
+    /// A script wants pictures of these windows too, next to this file.
+    pop_shot: Option<PathBuf>,
     pop_graph: Graph,
     /// The window with the menu for new nodes.
     search_in: ViewportId,
@@ -349,6 +351,7 @@ impl App {
             pops: [false; POPS.len()],
             pop_view: View { copy: true, ..View::start() },
             pop_graph: Graph::new(None),
+            pop_shot: None,
             search_in: ViewportId::ROOT,
             graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
@@ -1518,6 +1521,10 @@ impl App {
                     self.pops[i] = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
                 }
+                if let Some(p) = self.pop_shot.as_ref().filter(|_| own) {
+                    let file = format!("{}_{i}.tif", p.file_stem().unwrap_or_default().to_string_lossy());
+                    script::save_screen(&ctx, p.with_file_name(file), false);
+                }
                 let searching = self.search.is_some();
                 let place = self.graph_rect;
                 if i == 1 {
@@ -1558,6 +1565,7 @@ impl App {
                 }
             });
         }
+        self.pop_shot = None;
         if self.search.is_none() {
             self.search_in = ViewportId::ROOT;
         }
