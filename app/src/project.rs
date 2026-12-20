@@ -56,11 +56,7 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         }
         if let Some(g) = &n.group {
             own += &format!("  group {} {}", refer(&g.doc, dir, done, out), g.out);
-            for sockets in &g.feeds {
-                let all: Vec<_> = sockets.iter().map(|(id, i)| format!("{id}:{i}")).collect();
-                own += &format!(" {}", all.join("+"));
-            }
-            own.push('\n');
+            own += if g.fixed { " fixed\n" } else { "\n" };
         }
         if let Some(r) = &n.result {
             own += &format!("  result {:016x} {}\n", r.key, r.path.display());
@@ -104,7 +100,7 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 && let (Some((id, mut n)), Some((nodes, _))) = (last.take(), &mut open)
             {
                 // Open inputs are not written.
-                let want = n.sockets().len();
+                let want = n.sockets().len(); // none for an Input node, which may have one in a snapshot
                 if n.inputs.len() < want {
                     n.inputs.resize(want, None);
                 }
@@ -170,14 +166,20 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 }
                 "group" => {
                     let mut words = rest.split(' ');
-                    let doc = graph(words.next().unwrap_or(""))?.clone();
+                    let mut doc = graph(words.next().unwrap_or(""))?.clone();
                     let out = id(words.next().unwrap_or(""))?;
                     let socket = |s: &str| -> Result<Socket, String> {
                         let (n, i) = s.split_once(':').ok_or("a subgraph input is wrong")?;
                         Ok((id(n)?, i.parse().map_err(|_| "a subgraph input is wrong")?))
                     };
-                    let feeds = words.map(|w| w.split('+').map(socket).collect()).collect::<Result<_, _>>()?;
-                    let g = Group { doc, out, feeds };
+                    // Before M5, subgraphs had no Input nodes, but a list of sockets for each input.
+                    let words: Vec<&str> = words.collect();
+                    let fixed = words == ["fixed"];
+                    if !fixed && !words.is_empty() {
+                        let feeds = words.iter().map(|w| w.split('+').map(socket).collect());
+                        Arc::make_mut(&mut doc).add_doors(&feeds.collect::<Result<Vec<_>, String>>()?)?;
+                    }
+                    let g = Group { doc, out, fixed };
                     g.check()?;
                     n.group = Some(Arc::new(g));
                 }
@@ -215,7 +217,8 @@ pub fn load(path: &Path) -> Result<Doc, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Edit, History, KINDS};
+    use crate::doc::{Edit, History, KINDS, Keys};
+    use crate::graph::Ty;
 
     fn dir() -> PathBuf {
         std::env::temp_dir().join("project folder")
@@ -248,10 +251,10 @@ mod tests {
         ] {
             h.run(&mut d, e).unwrap();
         }
-        for k in KINDS {
+        for k in KINDS.into_iter().filter(|k| *k != Kind::Input) {
             h.run(&mut d, Edit::Add { kind: k, pos: pos2(0.0, 900.0) }).unwrap();
         }
-        assert!(KINDS.iter().all(|k| d.nodes.values().any(|n| n.kind == *k)));
+        assert!(KINDS.iter().all(|k| !d.find_all(&|n| n.kind == *k).is_empty()));
         d
     }
 
@@ -290,7 +293,7 @@ mod tests {
         for cut in (0..grouped.len()).step_by(11).filter(|c| grouped.is_char_boundary(*c)) {
             let _ = from_text(&grouped[..cut], Path::new("")); // must not panic
         }
-        for (from, to) in [("  group 5", "  group 99"), (":0", ":9"), ("  result ", "  result x")] {
+        for (from, to) in [("  group 5", "  group 99"), ("  group ", "  group x"), ("  result ", "  result x")] {
             assert!(grouped.contains(from), "{from} in\n{grouped}");
             assert!(from_text(&grouped.replacen(from, to, 1), Path::new("")).is_err(), "{from} -> {to} was accepted");
         }
@@ -327,5 +330,33 @@ mod tests {
         assert_eq!(load(&path).unwrap().nodes, Doc::starter().nodes);
         std::fs::remove_file(&path).unwrap();
         assert!(save(&Doc::default(), &path.join("no folder here")).is_err());
+    }
+
+    /// A project from before M5: READ had a shorter name, and subgraphs listed their open sockets.
+    #[test]
+    fn older_subgraphs_get_input_nodes() {
+        let mut d = Doc::starter();
+        let mut h = History::default();
+        let want = Keys::of(&d.flat().0, 5);
+        h.run(&mut d, Edit::Merge { ids: vec![2, 3, 4], bake: false }).unwrap();
+        let text = to_text(&d, Path::new(""));
+        let door = d.group_at(&[6]).unwrap().doc.doors()[0];
+        let mut out = vec![];
+        let mut skip = false;
+        for line in text.lines() {
+            if !line.starts_with("  ") {
+                skip = line.starts_with(&format!("node {door} input "));
+            }
+            let door = door.to_string();
+            let cut = line.starts_with("  in ") && line.split(' ').next_back() == Some(door.as_str());
+            if skip || cut {
+                continue;
+            }
+            let line = line.replace(" read_file ", " read ");
+            out.push(if line.starts_with("  group ") { format!("{line} 2:0") } else { line });
+        }
+        let old = from_text(&out.join("\n"), Path::new("")).unwrap();
+        assert_eq!(old.group_at(&[6]).unwrap().inputs(), [Ty::Image]);
+        assert_eq!(Keys::of(&old.flat().0, 5), want);
     }
 }

@@ -17,6 +17,7 @@ use crate::expr::{self, Program};
 use crate::graph::{Class, Graph, Node, State, Ty, Wire, kinds_menu};
 use crate::image_io::{self, is_image};
 use crate::menus::{Cmd, MENUS, NODES, SHORTCUTS};
+use crate::merge::Places;
 use crate::metrics::{FrameClock, Latency};
 use crate::play::{Act, Play};
 use crate::project::{self, is_project};
@@ -31,7 +32,12 @@ use crate::{Args, win};
 pub struct App {
     gpu: egui_wgpu::RenderState,
     gpu_name: String,
+    /// The main graph, with everything in it.
     doc: Doc,
+    /// The subgraphs one is in: numbers from the main graph inwards.
+    path: Vec<NodeId>,
+    /// The graph on the canvas: a copy of the one at `path`.
+    level: Doc,
     live: Live,
     settings: Settings,
     history: History,
@@ -67,7 +73,7 @@ pub struct App {
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
     /// What went wrong, and whether it was in an export or a StarNet run. Those stay until the next try.
-    errors: HashMap<NodeId, (String, bool)>,
+    errors: HashMap<Vec<NodeId>, (String, bool)>,
     /// Key of the pixels each Write node last exported.
     written: HashMap<NodeId, u64>,
     /// The last log line is an edit that the current gesture may still change.
@@ -112,26 +118,26 @@ pub struct App {
 /// What follows from the graph. Made again after every change.
 #[derive(Default)]
 struct Live {
-    /// The graph as the engine gets it.
+    /// The graph as the engine gets it for exports.
     flat: Arc<Doc>,
-    /// The subgraph each inner node belongs to.
-    owner: HashMap<NodeId, NodeId>,
-    /// Merged nodes whose input changed.
-    stale: HashSet<NodeId>,
+    /// The same for the viewer. It differs inside a merged or bypassed subgraph, which is live as long as
+    /// somebody looks into it.
+    seen: Arc<Doc>,
+    /// Where the nodes of `seen` come from.
+    places: Places,
+    /// Paths of merged nodes whose input changed.
+    stale: HashSet<Vec<NodeId>>,
 }
 
-impl Live {
-    /// The node on the canvas that a node of the flat graph stands for.
-    fn outer(&self, id: NodeId) -> NodeId {
-        self.owner.get(&id).copied().unwrap_or(id)
-    }
+fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
+    path.iter().copied().chain([id]).collect()
 }
 
 /// What a file dialog was opened for.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Pick {
-    /// Into a given Read node, or wherever it fits best.
-    Open(Option<NodeId>),
+    /// Into a Read File node, given by its path, or as a subgraph of its own.
+    Open(Option<Vec<NodeId>>),
     Save {
         node: NodeId,
         export: bool,
@@ -139,7 +145,7 @@ enum Pick {
     Project,
     SaveProject,
     /// The StarNet program; then runs a node.
-    StarNet(Option<NodeId>),
+    StarNet(Option<Vec<NodeId>>),
 }
 
 /// What other threads report back.
@@ -173,7 +179,7 @@ struct Cli {
     focus: bool,
 }
 
-const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O";
+const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O. It gets a subgraph of its own";
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
@@ -207,10 +213,12 @@ impl App {
             gate,
             size: [0; 2],
             doc: match args.nodes {
-                _ if !args.bench => Doc::starter(),
+                _ if !args.bench => Doc::blank(),
                 Some(n) => Doc::long(n),
                 None => Doc::fifty(),
             },
+            path: vec![],
+            level: Doc::default(),
             live: Live::default(),
             settings: Settings::load(),
             history: History::default(),
@@ -250,7 +258,7 @@ impl App {
             idle_at: Instant::now(),
             view: View::start(),
             stretch: Stretch::start(),
-            graph: Graph::new(Some(1)),
+            graph: Graph::new(args.bench.then_some(1)),
             changed_at: None,
             frame_start: Instant::now(),
             clock: FrameClock::default(),
@@ -267,8 +275,11 @@ impl App {
         app.log(format!("gpu   {} ({:?}, driver {})", info.name, info.backend, info.driver_info), TEXT);
         app.saved = app.doc.clone();
         app.refresh();
-        if let Some(f) = app.args.file.clone() {
-            app.open_any(&cc.egui_ctx, f);
+        match app.args.file.clone() {
+            // The benchmark graphs have their own Read File node.
+            Some(f) if app.args.bench => app.open(&cc.egui_ctx, Some(vec![0]), f),
+            Some(f) => app.open_any(&cc.egui_ctx, f),
+            None => {}
         }
         app
     }
@@ -283,18 +294,83 @@ impl App {
 
     /// Call after the graph changed.
     fn refresh(&mut self) {
-        let (flat, owner) = self.doc.flat();
-        self.live = Live { flat: Arc::new(flat), owner, stale: self.doc.stale() };
+        // An undo can take away the subgraph that is open.
+        while self.doc.level(&self.path).is_none() {
+            self.path.pop();
+        }
+        self.level = self.doc.level(&self.path).unwrap().clone();
+        // Inside, the output shows until somebody views another node.
+        self.level.viewed = self.level.viewed.or(self.doc.group_at(&self.path).map(|g| g.out));
+        let (flat, mut places) = self.doc.flat();
+        let flat = Arc::new(flat);
+        let mut stale = self.doc.stale();
+        let mut seen = flat.clone();
+        let shut = |n| {
+            let (id, above) = self.path[..n].split_last().unwrap();
+            let node = &self.doc.level(above).unwrap().nodes[id];
+            !node.is_live_group()
+        };
+        if (1..=self.path.len()).any(shut) {
+            let open = self.doc.opened(&self.path);
+            stale.extend(open.stale());
+            let (doc, all) = open.flat();
+            (seen, places) = (Arc::new(doc), all);
+        }
+        self.live = Live { flat, seen, places, stale };
     }
 
-    /// Runs a graph command. Everything that changes the graph goes through here.
-    /// False if it was refused.
+    /// The number in the flat graph of a node on the canvas.
+    fn flat_id(&self, id: NodeId) -> NodeId {
+        self.live.places.at.get(&join(&self.path, id)).copied().unwrap_or(id)
+    }
+
+    /// The node on the canvas that a node of the flat graph is, or is in.
+    fn here(&self, flat: NodeId) -> Option<NodeId> {
+        self.live.places.place.get(&flat)?.strip_prefix(self.path.as_slice())?.first().copied()
+    }
+
+    /// Shows another level of the graph.
+    fn go(&mut self, path: Vec<NodeId>, select: Option<NodeId>) {
+        self.history.end_gesture();
+        self.path = path;
+        self.refresh();
+        self.graph.select(select.or(self.level.viewed));
+        self.graph.fit = true;
+        (self.against, self.search) = (None, None);
+    }
+
+    /// Opens a subgraph on the canvas.
+    fn enter(&mut self, id: NodeId) {
+        if self.level.nodes.get(&id).is_some_and(|n| n.group.is_some()) {
+            self.go(join(&self.path, id), None);
+        } else {
+            self.log("error select a subgraph to open it".into(), ERROR);
+        }
+    }
+
+    /// Goes back out of a subgraph.
+    fn leave_level(&mut self) {
+        if let Some((id, above)) = self.path.split_last() {
+            self.go(above.to_vec(), Some(*id));
+        }
+    }
+
+    /// Runs a graph command at the level that is open. False if it was refused.
     fn edit(&mut self, edit: Edit) -> bool {
+        self.edit_at(self.path.clone(), edit)
+    }
+
+    /// Everything that changes the graph goes through here.
+    fn edit_at(&mut self, path: Vec<NodeId>, edit: Edit) -> bool {
         use Edit::*;
-        let added = matches!(edit, Add { .. } | Insert { .. } | Stretch { .. } | Duplicate(_) | Merge { .. });
+        let path = if matches!(edit, Import(_)) { vec![] } else { path };
+        let here = path == self.path;
+        let added = here
+            && matches!(edit, Add { .. } | Insert { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(_));
         // The contents of a subgraph are selected when they come out.
-        let before: Option<Vec<NodeId>> = matches!(edit, Unpack(_)).then(|| self.doc.nodes.keys().copied().collect());
-        match self.history.run(&mut self.doc, edit) {
+        let unpack = here && matches!(edit, Unpack(_));
+        let before: Option<Vec<NodeId>> = unpack.then(|| self.level.nodes.keys().copied().collect());
+        match self.history.run_at(&mut self.doc, &path, edit) {
             Ok(Ran::New(text)) => {
                 self.log(format!("> {text}"), TEXT);
                 self.log_open = true;
@@ -311,10 +387,10 @@ impl App {
         }
         self.refresh();
         if added {
-            self.graph.select(self.doc.last_added());
+            self.graph.select(self.level.last_added());
         }
         if let Some(before) = before {
-            let new: Vec<_> = self.doc.nodes.keys().copied().filter(|i| !before.contains(i)).collect();
+            let new: Vec<_> = self.level.nodes.keys().copied().filter(|i| !before.contains(i)).collect();
             if !new.is_empty() {
                 self.graph.select_all(new);
             }
@@ -360,7 +436,7 @@ impl App {
 
     fn leave_now(&mut self, ctx: &egui::Context, to: Leave) {
         match to {
-            Leave::New => self.set_doc(ctx, Doc::starter(), None),
+            Leave::New => self.set_doc(ctx, Doc::blank(), None),
             Leave::Open(None) => self.pick_file(ctx, Pick::Project),
             Leave::Open(Some(path)) => self.background(ctx, move || match project::load(&path) {
                 Ok(doc) => Done::Loaded(path, doc),
@@ -380,6 +456,7 @@ impl App {
         self.engine.forget();
         (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
         self.history = History::default();
+        self.path.clear();
         self.refresh();
         (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
@@ -388,8 +465,8 @@ impl App {
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
         (self.against, self.search) = (None, None);
-        let first = self.doc.nodes.values().find(|n| n.kind == Kind::Read && !n.path().as_os_str().is_empty());
-        match first.map(|n| n.path().to_path_buf()) {
+        let mut reads = self.live.flat.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
+        match reads.find(|p| !p.as_os_str().is_empty()) {
             Some(p) => self.list_folder(ctx, p),
             None => self.folder = Default::default(),
         }
@@ -406,22 +483,25 @@ impl App {
         });
     }
 
-    /// Puts a file into a Read node: the given one, the one that feeds the selected or viewed node,
-    /// any other, or a new one.
-    fn open(&mut self, ctx: &egui::Context, node: Option<NodeId>, path: PathBuf) {
+    /// Puts a file into the given Read File node. Without one, the image gets a subgraph of its own in the
+    /// main graph, and that opens. An image that is there already just opens.
+    fn open(&mut self, ctx: &egui::Context, node: Option<Vec<NodeId>>, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
-        let near = |id: Option<NodeId>| id.and_then(|i| self.doc.read_of(i));
-        let any = || self.doc.nodes.iter().find(|(_, n)| n.kind == Kind::Read).map(|(i, _)| *i);
-        let node = node.or_else(|| near(self.graph.selected)).or_else(|| near(self.doc.viewed)).or_else(any);
-        let id = node.or_else(|| {
-            self.edit(Edit::Add { kind: Kind::Read, pos: self.middle() });
-            self.doc.last_added()
-        });
-        let Some(id) = id else { return };
         self.history.end_gesture();
-        self.edit(Edit::Set { id, param: 0, value: Value::Path(path.clone()) });
-        if self.doc.viewed.is_none() {
-            self.edit(Edit::View(id));
+        if let Some(node) = node {
+            let Some((id, above)) = node.split_last() else { return };
+            self.edit_at(above.to_vec(), Edit::Set { id: *id, param: 0, value: Value::Path(path.clone()) });
+            if self.path == above && self.level.viewed.is_none() {
+                self.edit(Edit::View(*id));
+            }
+        } else {
+            let there = self.doc.find_all(&|n| n.kind == Kind::Read && n.path() == path);
+            let inside = there.into_iter().find(|p| p.len() > 1).map(|p| p[..p.len() - 1].to_vec());
+            let place = inside.or_else(|| {
+                self.edit(Edit::Import(path.clone())).then(|| self.doc.last_added()).flatten().map(|id| vec![id])
+            });
+            let Some(place) = place else { return };
+            self.go(place, None);
         }
         self.list_folder(ctx, path);
     }
@@ -464,29 +544,35 @@ impl App {
         if self.doc.nodes[&node].path().as_os_str().is_empty() {
             return self.pick_file(ctx, Pick::Save { node, export: true });
         }
-        self.errors.remove(&node);
+        self.errors.remove(&vec![node]);
         self.log(format!("> export {}", self.doc.nodes[&node].name.to_lowercase()), TEXT);
         self.engine.export(self.live.flat.clone(), node);
     }
 
     /// Runs the user's StarNet on a node's input.
     fn run_starnet(&mut self, ctx: &egui::Context, id: NodeId) {
-        let Some(n) = self.doc.nodes.get(&id).filter(|n| n.kind == Kind::StarNet) else {
+        self.run_starnet_at(ctx, &join(&self.path, id));
+    }
+
+    fn run_starnet_at(&mut self, ctx: &egui::Context, path: &[NodeId]) {
+        let Some((id, above)) = path.split_last() else { return };
+        let Some(n) = self.doc.level(above).and_then(|d| d.nodes.get(id)).filter(|n| n.kind == Kind::StarNet) else {
             return self.log("error only StarNet nodes run; use rerun for merged ones".into(), ERROR);
         };
         let name = n.name.clone();
         let Some(program) = self.settings.starnet.clone() else {
             self.log("choose your StarNet command-line program first".into(), WARN);
-            return self.pick_file(ctx, Pick::StarNet(Some(id)));
+            return self.pick_file(ctx, Pick::StarNet(Some(path.to_vec())));
         };
-        if self.status.queue.contains(&id) {
+        let Some(flat) = self.live.places.at.get(path).copied() else { return };
+        if self.status.queue.contains(&flat) {
             return;
         }
-        self.errors.remove(&id);
+        self.errors.remove(path);
         self.log(format!("> starnet {}", crate::doc::plain(&name)), TEXT);
         self.log(format!("warn  {name} works at 16 bits: 32F → 16 → 32F"), WARN);
         let tool = Tool { program, results: self.settings.results.clone() };
-        self.engine.starnet(self.live.flat.clone(), id, tool);
+        self.engine.starnet(self.live.seen.clone(), flat, tool);
         self.status = self.engine.status();
     }
 
@@ -502,27 +588,32 @@ impl App {
         true
     }
 
-    /// Runs stale merged nodes again, those above others first.
+    /// Runs stale merged nodes at every level again, those above others first.
     fn rerun_stale(&mut self, ctx: &egui::Context) {
-        for _ in 0..self.doc.nodes.len() {
-            let stale = &self.live.stale;
-            let above = |id: &NodeId| stale.iter().any(|s| s != id && self.doc.is_upstream(*s, *id));
-            let ready = |id: &&NodeId| self.doc.nodes[*id].group.is_some() && self.doc.nodes[*id].is_merged();
-            let Some(id) = stale.iter().filter(ready).filter(|i| !above(i)).min().copied() else { break };
-            if !self.edit(Edit::Rerun(id)) {
+        let waits = |app: &Self, path: &Vec<NodeId>| {
+            let flat = |p: &Vec<NodeId>| app.live.places.at.get(p).copied().unwrap_or(p[0]);
+            app.live.stale.iter().any(|s| s != path && app.live.seen.is_upstream(flat(s), flat(path)))
+        };
+        let node = |app: &Self, path: &Vec<NodeId>| {
+            let (id, above) = path.split_last().unwrap();
+            app.doc.level(above).unwrap().nodes[id].clone()
+        };
+        for _ in 0..self.live.flat.nodes.len() {
+            let ready = |p: &&Vec<NodeId>| node(self, p).group.is_some() && !waits(self, p);
+            let Some(path) = self.live.stale.iter().filter(ready).min().cloned() else { break };
+            let (id, above) = path.split_last().unwrap();
+            if !self.edit_at(above.to_vec(), Edit::Rerun(*id)) {
                 break;
             }
         }
-        let mut left: Vec<NodeId> = self.live.stale.iter().copied().collect();
+        let mut left: Vec<_> = self.live.stale.iter().cloned().collect();
         left.sort();
-        for id in left {
-            let n = &self.doc.nodes[&id];
-            let waits = self.live.stale.iter().any(|s| *s != id && self.doc.is_upstream(*s, id));
-            if n.kind == Kind::StarNet && !waits {
-                self.run_starnet(ctx, id);
+        for path in left {
+            let n = node(self, &path);
+            if n.kind == Kind::StarNet && !waits(self, &path) {
+                self.run_starnet_at(ctx, &path);
             } else {
-                let why = if waits { "a StarNet run above it comes first" } else { "unpack it to run StarNet again" };
-                self.log(format!("warn  {} stays stale: {why}", n.name), WARN);
+                self.log(format!("warn  {} stays stale: a StarNet run above it comes first", n.name), WARN);
             }
         }
     }
@@ -539,7 +630,7 @@ impl App {
             Cmd::AddNode => {
                 let pointer = ctx.pointer_latest_pos().filter(|p| self.graph_rect.contains(*p));
                 let at = pointer.map_or(self.middle(), |p| self.graph.under(self.graph_rect, p));
-                self.search = Some(Search::new(at));
+                self.search = Some(Search::new(at, pointer.is_none()));
             }
             Cmd::Compare(to) => self.compare(to),
             Cmd::StepBack => self.step(true),
@@ -549,20 +640,24 @@ impl App {
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::Export => {
                 let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
-                match selected.filter(write).or_else(|| self.doc.nodes.keys().copied().find(write)) {
+                match selected
+                    .filter(|_| self.path.is_empty())
+                    .filter(write)
+                    .or_else(|| self.doc.nodes.keys().copied().find(write))
+                {
                     Some(id) => self.export(ctx, id),
                     None => self.log("error the graph has no Write node".into(), ERROR),
                 }
             }
             Cmd::Undo => {
-                if let Some(text) = self.history.undo(&mut self.doc) {
-                    self.refresh();
+                if let Some((text, path)) = self.history.undo(&mut self.doc) {
+                    self.show_step(path);
                     self.log(format!("> undo ({text})"), TEXT);
                 }
             }
             Cmd::Redo => {
-                if let Some(text) = self.history.redo(&mut self.doc) {
-                    self.refresh();
+                if let Some((text, path)) = self.history.redo(&mut self.doc) {
+                    self.show_step(path);
                     self.log(format!("> redo ({text})"), TEXT);
                 }
             }
@@ -570,7 +665,7 @@ impl App {
                 let new = self.graph.selection().into_iter().filter(|id| self.edit(Edit::Duplicate(*id)));
                 let new: Vec<_> = new.collect();
                 // The copies are the newest nodes.
-                self.graph.select_all(self.doc.nodes.keys().rev().take(new.len()).copied().collect::<Vec<_>>());
+                self.graph.select_all(self.level.nodes.keys().rev().take(new.len()).copied().collect::<Vec<_>>());
             }
             Cmd::Delete => {
                 let all = self.graph.selection();
@@ -586,18 +681,22 @@ impl App {
             Cmd::Unpack => selected.into_iter().for_each(|id| _ = self.edit(Edit::Unpack(id))),
             Cmd::Thaw => selected.into_iter().for_each(|id| _ = self.edit(Edit::Thaw(id))),
             Cmd::RerunStale => self.rerun_stale(ctx),
-            Cmd::SelectAll => self.graph.select_all(self.doc.nodes.keys().copied()),
+            Cmd::SelectAll => self.graph.select_all(self.level.nodes.keys().copied()),
             Cmd::SelectUp | Cmd::SelectDown => {
                 let from = self.graph.selection();
                 let linked = |i: &NodeId| {
                     from.iter().any(|f| {
-                        if cmd == Cmd::SelectUp { self.doc.is_upstream(*i, *f) } else { self.doc.is_upstream(*f, *i) }
+                        if cmd == Cmd::SelectUp {
+                            self.level.is_upstream(*i, *f)
+                        } else {
+                            self.level.is_upstream(*f, *i)
+                        }
                     })
                 };
-                self.graph.select_all(self.doc.nodes.keys().copied().filter(linked));
+                self.graph.select_all(self.level.nodes.keys().copied().filter(linked));
             }
             Cmd::ApplyView => {
-                if let Some(after) = self.doc.viewed.filter(|_| self.shown.is_some()) {
+                if let Some(after) = self.level.viewed.filter(|_| self.shown.is_some()) {
                     if !self.stretch.linked {
                         self.log("warn  the node uses one curve for all channels".into(), WARN);
                     }
@@ -610,6 +709,20 @@ impl App {
             Cmd::Add(kind) => {
                 self.edit(Edit::Add { kind, pos: self.middle() });
             }
+            Cmd::View | Cmd::Bypass | Cmd::Freeze => {
+                if let Some(id) = selected {
+                    self.edit(match cmd {
+                        Cmd::View => Edit::View(id),
+                        Cmd::Bypass => Edit::Bypass(id),
+                        _ => Edit::Freeze(id),
+                    });
+                }
+            }
+            Cmd::Template => selected.into_iter().for_each(|id| self.template(id)),
+            Cmd::Into => selected.into_iter().for_each(|id| self.enter(id)),
+            Cmd::Up => self.leave_level(),
+            Cmd::Arrow(dx, 0) if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) => self.step(dx < 0),
+            Cmd::Arrow(dx, dy) => self.graph.walk(dx, dy),
             Cmd::Cook => {
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
@@ -654,9 +767,40 @@ impl App {
         };
     }
 
+    /// After an undo or redo: goes to the level where it happened, so that it can be seen.
+    fn show_step(&mut self, path: Vec<NodeId>) {
+        let moved = path != self.path;
+        self.path = path;
+        self.refresh();
+        if moved {
+            (self.graph.fit, self.against) = (true, None);
+            self.graph.select(self.level.viewed);
+        }
+    }
+
+    /// Compares the viewed node with this one, or with the source again.
+    fn template(&mut self, id: NodeId) {
+        if self.against == Some(id) {
+            self.against = None;
+            return;
+        }
+        let Some(viewed) = self.level.viewed else { return };
+        let files = |id| sources(&self.live.seen, self.flat_id(id));
+        let pixels = self.level.nodes.get(&id).and_then(|n| n.output()).is_some_and(|t| t != Ty::Points);
+        // Images of different sizes cannot lie on top of each other.
+        let shared = files(id).iter().any(|f| files(viewed).contains(f));
+        if !pixels || !shared {
+            return self.log("error the reference must be an image or mask made from the viewed image".into(), ERROR);
+        }
+        self.against = Some(id);
+        if !matches!(self.layout.compare, Compare::Wipe | Compare::Halves) {
+            self.compare(Compare::Wipe);
+        }
+    }
+
     /// The nodes A/B can compare the viewed node with, nearest first. The last one is the source.
     fn references(&self) -> Vec<NodeId> {
-        self.doc.viewed.map_or(vec![], |v| self.doc.chain(v).split_off(1))
+        self.level.viewed.map_or(vec![], |v| self.level.chain(v).split_off(1))
     }
 
     /// Moves the reference one node up or down the graph, and around at the ends.
@@ -674,19 +818,19 @@ impl App {
     /// The selected node and its input, if it can show a region.
     fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
         let id = self.graph.selected?;
-        self.doc.nodes.get(&id).filter(|n| n.kind.previews())?;
-        Some((id, self.doc.before(id)?))
+        self.level.nodes.get(&id).filter(|n| n.kind.previews())?;
+        Some((id, self.level.before(id)?))
     }
 
     /// The node to show, and the one to show it against.
     fn target(&self) -> Option<(NodeId, Option<NodeId>)> {
-        let viewed = self.doc.viewed.filter(|id| self.doc.nodes.contains_key(id));
+        let viewed = self.level.viewed.filter(|id| self.level.nodes.contains_key(id));
         match self.layout.compare {
             Compare::Off => viewed.map(|v| (v, None)),
             Compare::Region => self.region_nodes().map(|(a, b)| (a, Some(b))).or(viewed.map(|v| (v, None))),
             Compare::Wipe | Compare::Halves => {
                 let nodes = self.references();
-                let chosen = self.against.filter(|a| nodes.contains(a)).or(nodes.last().copied());
+                let chosen = self.against.filter(|a| self.level.nodes.contains_key(a)).or(nodes.last().copied());
                 viewed.map(|v| (v, chosen))
             }
         }
@@ -695,7 +839,7 @@ impl App {
     /// Runs a typed command.
     fn run_line(&mut self, ctx: &egui::Context, text: &str) {
         self.history.end_gesture();
-        let line = cli::parse(&self.doc, text, self.middle());
+        let line = cli::parse(&self.level, text, self.middle());
         // Graph commands write their own line.
         if !matches!(line, Ok(Line::Edit(_) | Line::Cmd(Cmd::Undo | Cmd::Redo) | Line::Export(_) | Line::Run(_))) {
             self.log(format!("> {text}"), TEXT);
@@ -712,10 +856,10 @@ impl App {
                 if let Err(e) = Program::parse(&text) {
                     return self.log(format!("error {e}"), ERROR);
                 }
-                let math = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Math);
+                let math = |id: &NodeId| self.level.nodes.get(id).is_some_and(|n| n.kind == Kind::Math);
                 let id = self.graph.selected.filter(math).or_else(|| {
-                    let after = self.graph.selected.or(self.doc.viewed)?;
-                    self.edit(Edit::Insert { kind: Kind::Math, after }).then(|| self.doc.last_added()).flatten()
+                    let after = self.graph.selected.or(self.level.viewed)?;
+                    self.edit(Edit::Insert { kind: Kind::Math, after }).then(|| self.level.last_added()).flatten()
                 });
                 let set = id.map(|id| Edit::Set { id, param: 0, value: Value::Expr(text) });
                 self.run_edits(ctx, set.into_iter().collect());
@@ -738,7 +882,7 @@ impl App {
         match done {
             Done::Picked(Pick::Open(node), path) => self.open(ctx, node, path),
             Done::Picked(Pick::Save { node, export }, path) => {
-                self.edit(Edit::Set { id: node, param: 0, value: Value::Path(path) });
+                self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
                 if export && self.doc.nodes.contains_key(&node) {
                     self.export(ctx, node);
                 }
@@ -747,9 +891,10 @@ impl App {
             Done::Picked(Pick::SaveProject, path) => self.save(ctx, Some(path)),
             Done::Picked(Pick::StarNet(node), path) => {
                 if self.set_starnet(path)
-                    && let Some(id) = node
+                    && let Some((id, above)) = node.as_deref().and_then(|n| n.split_last())
+                    && self.path == above
                 {
-                    self.run_starnet(ctx, id);
+                    self.run_starnet(ctx, *id);
                 }
             }
             Done::Dismissed => self.after_save = None,
@@ -809,8 +954,13 @@ impl App {
         while let Ok(done) = self.done.1.try_recv() {
             self.finish(ctx, done);
         }
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let several = dropped.iter().filter(|p| is_image(p)).count() > 1;
+        for p in dropped {
             self.open_any(ctx, p);
+        }
+        if several {
+            self.go(vec![], None); // where all of them show
         }
         while let Some(m) = self.engine.poll() {
             self.receive(m);
@@ -862,19 +1012,23 @@ impl App {
                 self.summary = Some(s);
             }
             Msg::Failed { node, text, export } => {
-                let outer = self.live.outer(node);
-                let name = self.doc.nodes.get(&outer).map_or("merged node", |n| &n.name).to_owned();
+                let path = self.live.places.place.get(&node).cloned().unwrap_or(vec![node]);
+                let (id, above) = path.split_last().unwrap();
+                let found = self.doc.level(above).and_then(|d| d.nodes.get(id));
+                let name = found.map_or("merged node", |n| &n.name).to_owned();
                 self.log(format!("error {name}: {text}"), ERROR);
                 if !export {
                     (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
                     self.hint = format!("{name}: {text}");
                 }
-                self.errors.insert(outer, (text, export));
+                self.errors.insert(path, (text, export));
             }
             Msg::Ran { node, path, key, cut, seconds } => {
                 self.history.end_gesture();
-                if self.edit(Edit::Result { id: node, path, key: Some(key) }) {
-                    self.errors.remove(&node);
+                let Some(at) = self.live.places.place.get(&node).cloned() else { return };
+                let (id, above) = at.split_last().unwrap();
+                if self.edit_at(above.to_vec(), Edit::Result { id: *id, path, key: Some(key) }) {
+                    self.errors.remove(&at);
                     self.log(format!("starnet done · {seconds:.1} s"), TEXT);
                     if cut > 0 {
                         let text = format!("warn  {cut} values outside 0 to 1 were cut off; stretch the input less");
@@ -894,12 +1048,15 @@ impl App {
     fn request(&mut self) {
         let Some((id, reference)) = self.target() else {
             (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
-            self.hint = "Click V on a node to view it".into();
+            let empty = self.doc.nodes.values().all(|n| n.kind == Kind::Write);
+            self.hint = if empty { WELCOME } else { "Click V on a node to view it" }.into();
             return;
         };
-        let mask = |id| self.doc.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
+        let mask = |id| self.level.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
         self.stretch.masks = [mask(id), reference.is_some_and(mask)];
-        let flat = &self.live.flat;
+        // From here on, nodes have their numbers in the flat graph.
+        let (id, reference) = (self.flat_id(id), reference.map(|r| self.flat_id(r)));
+        let flat = &self.live.seen;
         let key = |id| Keys::of(flat, id);
         let want = (id, key(id), reference.map(|r| (r, key(r))));
         let look = self.look();
@@ -917,7 +1074,7 @@ impl App {
         }
         self.looked = Some(look);
         let files = sources(flat, id);
-        self.errors.retain(|n, (_, job)| *job && self.doc.nodes.contains_key(n));
+        self.errors.retain(|n, (_, job)| *job && self.live.places.at.contains_key(n));
         if !files.is_empty() && files.iter().all(|f| f.as_os_str().is_empty()) {
             (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
             self.hint = WELCOME.into();
@@ -952,20 +1109,22 @@ impl App {
 
     /// Fills the canvas from the graph and the engine's progress.
     fn fill_canvas(&mut self) {
-        let index: HashMap<NodeId, usize> = self.doc.nodes.keys().enumerate().map(|(i, id)| (*id, i)).collect();
+        let index: HashMap<NodeId, usize> = self.level.nodes.keys().enumerate().map(|(i, id)| (*id, i)).collect();
         let jobs = &self.status.jobs;
         let long = |j: &&crate::engine::Job| j.started.elapsed().as_millis() > 250;
-        let job = |id| jobs.iter().flatten().find(|j| self.live.outer(j.node) == id && long(j));
+        let job = |id| jobs.iter().flatten().find(|j| self.here(j.node) == Some(id) && long(j));
+        let error = |path: &[NodeId]| self.errors.iter().find(|(p, _)| p.starts_with(path)).map(|(_, e)| &e.0);
         let node = |(&id, n): (&NodeId, &Arc<crate::doc::Node>)| {
-            let cooked = self.status.cooked.get(&id);
-            let mut detail = match self.status.notes.get(&id).filter(|_| n.kind == Kind::Stars) {
+            let (path, flat) = (join(&self.path, id), self.flat_id(id));
+            let cooked = self.status.cooked.get(&flat);
+            let mut detail = match self.status.notes.get(&flat).filter(|_| n.kind == Kind::Stars) {
                 Some(note) => note.clone(),
                 None => n.summary(),
             };
             if n.is_merged() {
                 detail = format!("MERGED · {detail}");
             }
-            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Stars)) {
+            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Stars | Kind::Input)) {
                 let about = if c.shared { "~" } else { "" };
                 detail += &format!(" · {about}{:.0} ms", c.ms);
             }
@@ -980,13 +1139,13 @@ impl App {
             if n.is_merged() {
                 state = State::Merged;
             }
-            if self.live.stale.contains(&id) {
+            if self.live.stale.contains(&path) {
                 state = State::Stale;
             }
-            if let Some((e, _)) = self.errors.get(&id) {
+            if let Some(e) = error(&path) {
                 (state, detail) = (State::Error, e.clone());
             }
-            if let Some(place) = self.status.queue.iter().position(|q| *q == id).filter(|p| *p > 0) {
+            if let Some(place) = self.status.queue.iter().position(|q| *q == flat).filter(|p| *p > 0) {
                 (state, detail) = (State::Queued, format!("QUEUED #{place}"));
             }
             if let Some(j) = job(id) {
@@ -1014,18 +1173,22 @@ impl App {
                 bypass: n.bypass,
                 freeze: n.frozen.is_some(),
                 holds: n.group.is_some() || n.result.is_some(),
+                group: n.group.is_some(),
             }
         };
-        let nodes = self.doc.nodes.iter().map(node).collect();
-        let wires = self.doc.nodes.iter().flat_map(|(id, n)| {
+        let nodes = self.level.nodes.iter().map(node).collect();
+        let wires = self.level.nodes.iter().flat_map(|(id, n)| {
             let to = index[id];
             let from = n.inputs.iter().enumerate().filter_map(|(k, f)| Some((k, *index.get(&(*f)?)?)));
             from.map(move |(input, from)| Wire { from, to, input })
         });
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
-        self.graph.viewed = self.doc.viewed;
-        self.graph.keep(|id| self.doc.nodes.contains_key(id));
+        self.graph.viewed = self.level.viewed;
+        self.graph.out = self.doc.group_at(&self.path).map(|g| g.out);
+        let ab = matches!(self.layout.compare, Compare::Wipe | Compare::Halves);
+        self.graph.template = self.against.filter(|_| ab);
+        self.graph.keep(|id| self.level.nodes.contains_key(id));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1139,9 +1302,9 @@ impl App {
         egui::Popup::close_all(ctx);
         (self.asking, self.after_save, self.waiting) = (None, None, None);
         (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
-        (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(Some(1)));
+        (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
         self.log.clear();
-        self.set_doc(ctx, Doc::starter(), None);
+        self.set_doc(ctx, Doc::blank(), None);
         if let Some(f) = self.args.file.clone() {
             self.open_any(ctx, f);
         }
@@ -1250,6 +1413,10 @@ impl eframe::App for App {
                     self.graph_rect = ui.available_rect_before_wrap();
                     let edits = self.graph.ui(ui);
                     self.run_edits(ui.ctx(), edits);
+                    if let Some(id) = self.graph.open.take() {
+                        self.enter(id);
+                        ui.ctx().request_repaint();
+                    }
                 },
             );
             Panel::bottom("stretch")
@@ -1274,7 +1441,7 @@ impl eframe::App for App {
 impl App {
     /// Labels for the image and its reference, and whether there should be no reference.
     fn names(&self) -> ([String; 2], bool) {
-        let name = |id: NodeId| self.doc.nodes.get(&id).map_or("?", |n| &n.name).to_owned();
+        let name = |id: NodeId| self.level.nodes.get(&id).map_or("?", |n| &n.name).to_owned();
         match self.target() {
             Some((a, Some(b))) if self.layout.compare == Compare::Region => {
                 ([format!("{} / input", crate::doc::plain(&name(a))), name(b)], false)
@@ -1286,12 +1453,21 @@ impl App {
 
     fn add_dialog(&mut self, ctx: &egui::Context) {
         let Some(search) = &mut self.search else { return };
-        let selected = self.graph.selected.and_then(|i| self.doc.nodes.get(&i)).filter(|n| n.output().is_some());
+        let selected = self.graph.selected.and_then(|i| self.level.nodes.get(&i)).filter(|n| n.output().is_some());
         match search.ui(ctx, self.graph_rect, selected.map(|n| n.name.as_str())) {
             Did::Nothing => {}
             Did::Close => self.search = None,
             Did::Add(kind, after) => {
-                let pos = search.at;
+                let mut pos = search.at;
+                // Not on top of another node.
+                while self
+                    .level
+                    .nodes
+                    .values()
+                    .any(|n| (n.pos.x - pos.x).abs() < 310.0 && (n.pos.y - pos.y).abs() < 120.0)
+                {
+                    pos.y += 150.0;
+                }
                 let after = self.graph.selected.filter(|_| after);
                 self.search = None;
                 self.history.end_gesture();
@@ -1354,7 +1530,7 @@ impl App {
                         };
                         let item = egui::Button::new(label).shortcut_text(quiet(key));
                         let [undo, redo] = self.history.can();
-                        let chosen = self.graph.selected.and_then(|i| self.doc.nodes.get(&i));
+                        let chosen = self.graph.selected.and_then(|i| self.level.nodes.get(&i));
                         let ready = match cmd {
                             Some(Cmd::Undo) => undo,
                             Some(Cmd::Redo) => redo,
@@ -1368,8 +1544,14 @@ impl App {
                                 | Cmd::Merge
                                 | Cmd::Subgraph
                                 | Cmd::SelectUp
-                                | Cmd::SelectDown,
+                                | Cmd::SelectDown
+                                | Cmd::View
+                                | Cmd::Bypass
+                                | Cmd::Freeze
+                                | Cmd::Template,
                             ) => chosen.is_some(),
+                            Some(Cmd::Into) => chosen.is_some_and(|n| n.group.is_some()),
+                            Some(Cmd::Up) => !self.path.is_empty(),
                             c => c.is_some(),
                         };
                         if ui.add_enabled(ready, item).clicked()
@@ -1409,7 +1591,7 @@ impl App {
             ui.with_layout(rtl(), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let hints =
-                    [("F4", "CONSOLE"), ("F3", "PROPERTIES"), ("F", "FIT"), ("CTRL+Z", "UNDO"), ("CTRL+O", "OPEN")];
+                    [("F4", "CONSOLE"), ("F3", "PROPERTIES"), ("H", "FIT"), ("CTRL+Z", "UNDO"), ("CTRL+O", "OPEN")];
                 for (key, what) in hints {
                     ui.label(quiet(what));
                     ui.label(RichText::new(key).font(semibold(13.0)).color(TEXT));
@@ -1430,7 +1612,9 @@ impl App {
                 return;
             };
             let f = job.progress;
-            let name = self.doc.nodes.get(&self.live.outer(job.node)).map_or("", |n| &n.name);
+            let place = self.live.places.place.get(&job.node).and_then(|p| p.split_last());
+            let node = place.and_then(|(id, above)| self.doc.level(above)?.nodes.get(id));
+            let name = node.map_or("", |n| &n.name);
             ui.label(small(format!("{} {name} · RUNNING", job.verb)).color(FOCUS));
             ui.with_layout(rtl(), |ui| {
                 if ui.button("CANCEL").clicked() {
@@ -1513,7 +1697,7 @@ impl App {
 
     fn filmstrip(&mut self, ui: &mut Ui) {
         header(ui, "FILMSTRIP", |_| ());
-        let (mut open, mut view) = (None, None);
+        let (mut open, mut pick) = (None, None);
         section(ui, "FILES", |ui| {
             let (current, files) = &self.folder;
             let Some(dir) = current.parent() else {
@@ -1533,28 +1717,49 @@ impl App {
                 });
             });
         });
-        section(ui, "CACHED / MERGED", |ui| {
-            let merged: Vec<_> = self.doc.nodes.iter().filter(|(_, n)| n.is_merged()).collect();
-            if merged.is_empty() {
-                ui.label(quiet("Nothing merged yet")).on_hover_text("Select nodes and press F9.");
+        section(ui, "SUBGRAPHS", |ui| {
+            // StarNet results hold finished pixels, as merged subgraphs do.
+            let all = self.doc.find_all(&|n| n.group.is_some() || n.result.is_some());
+            if all.is_empty() {
+                ui.label(quiet("None yet"))
+                    .on_hover_text("Drop an image here, or select nodes and press Ctrl+G or F9.");
             }
-            for (id, n) in merged {
-                let stale = self.live.stale.contains(id);
-                ui.horizontal(|ui| {
-                    let on = self.doc.viewed == Some(*id);
-                    if toggle(ui, on, &n.name).on_hover_text(n.summary()).clicked() {
-                        view = Some(*id);
-                    }
-                    if stale {
-                        badge(ui, "STALE", WARN);
-                    }
-                });
-            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for path in all {
+                    let (id, above) = path.split_last().unwrap();
+                    let n = &self.doc.level(above).unwrap().nodes[id];
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0 * above.len() as f32);
+                        let on = self.path.starts_with(&path) || self.path == above && self.level.viewed == Some(*id);
+                        let tip = "Click to view it. Double-click to open it.";
+                        let button = toggle(ui, on, &n.name).on_hover_text(format!("{}\n{tip}", n.summary()));
+                        // Quick clicks elsewhere just before count as well.
+                        if (button.double_clicked() || button.triple_clicked()) && n.group.is_some() {
+                            pick = Some((path.clone(), true));
+                        } else if button.clicked() {
+                            pick = Some((path.clone(), false));
+                        }
+                        if self.live.stale.contains(&path) {
+                            badge(ui, "STALE", WARN);
+                        } else if n.is_merged() {
+                            badge(ui, "MERGED", BUFFER);
+                        }
+                    });
+                }
+            });
         });
-        if let Some(id) = view {
-            self.graph.select(Some(id));
-            let ctx = ui.ctx().clone();
-            self.run_edits(&ctx, vec![Edit::View(id)]);
+        match pick {
+            Some((path, true)) => self.go(path, None),
+            Some((path, false)) => {
+                let (id, above) = path.split_last().unwrap();
+                if self.path != above {
+                    self.go(above.to_vec(), None);
+                }
+                self.graph.select(Some(*id));
+                let ctx = ui.ctx().clone();
+                self.run_edits(&ctx, vec![Edit::View(*id)]);
+            }
+            None => {}
         }
         if let Some(p) = open {
             self.open(ui.ctx(), None, p);
@@ -1563,10 +1768,10 @@ impl App {
 
     fn properties(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
-        let (mut edits, mut ask) = (vec![], None);
+        let (mut edits, mut ask, mut enter) = (vec![], None, None);
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            let Some((id, node)) = self.graph.selected.and_then(|i| Some((i, self.doc.nodes.get(&i)?))) else {
+            let Some((id, node)) = self.graph.selected.and_then(|i| Some((i, self.level.nodes.get(&i)?))) else {
                 ui.label(quiet("Select a node"));
                 return;
             };
@@ -1584,15 +1789,16 @@ impl App {
                 let more = self.graph.selection().len() - 1;
                 ui.label(quiet(if more > 0 { format!("{class} · {more} MORE SELECTED") } else { class.into() }));
             });
-            if let Some((e, _)) = self.errors.get(&id) {
+            let path = join(&self.path, id);
+            for (_, (e, _)) in self.errors.iter().filter(|(p, _)| p.starts_with(&path)) {
                 ui.label(small(e).color(ERROR));
             }
-            if self.live.stale.contains(&id) {
+            if self.live.stale.contains(&path) {
                 ui.label(small("STALE: what is above it changed after it was made.").color(WARN));
             }
             ui.horizontal(|ui| {
                 let flags = [
-                    (self.doc.viewed == Some(id), "VIEW", Edit::View(id), true),
+                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), true),
                     (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
                     (node.frozen.is_some(), "FREEZE", Edit::Freeze(id), node.kind != Kind::Write),
                 ];
@@ -1602,10 +1808,17 @@ impl App {
                     }
                 }
             });
+            if let Some(g) = self.doc.group_at(&self.path).filter(|_| node.output().is_some()) {
+                let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
+                let text = if g.out == id && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
+                if toggle(ui, g.out == id, text).on_hover_text(tip).clicked() {
+                    edits.push(Edit::Output(id));
+                }
+            }
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
-            ask = props::params(ui, &self.doc, id, &mut edits);
+            ask = props::params(ui, &self.level, id, &mut edits);
             if let Some(g) = &node.group {
                 ui.label(quiet(format!("CONTENTS · {}", node.summary())));
                 ui.vertical(|ui| {
@@ -1615,6 +1828,9 @@ impl App {
                     inner.iter().for_each(|n| _ = ui.label(small(&n.name)));
                 });
                 ui.horizontal_wrapped(|ui| {
+                    if ui.button("OPEN").on_hover_text("Shows the graph inside (I). U goes back out.").clicked() {
+                        enter = Some(id);
+                    }
                     let buttons = if node.is_merged() {
                         vec![("RE-RUN", Edit::Rerun(id)), ("UNPACK AS SUBGRAPH", Edit::Thaw(id))]
                     } else {
@@ -1628,7 +1844,7 @@ impl App {
                 });
             }
             if node.kind == Kind::StarNet {
-                let waiting = self.status.queue.contains(&id);
+                let waiting = self.status.queue.contains(&self.flat_id(id));
                 ui.horizontal(|ui| {
                     let label = if node.result.is_some() { "RE-RUN" } else { "RUN" };
                     if ui.add_enabled(!waiting, egui::Button::new(label)).clicked() {
@@ -1657,8 +1873,11 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
         let ctx = ui.ctx().clone();
         self.run_edits(&ctx, edits);
+        if let Some(id) = enter {
+            self.enter(id);
+        }
         match ask {
-            Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(id))),
+            Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
             Some(Ask::Save(node)) => self.pick_file(&ctx, Pick::Save { node, export: false }),
             Some(Ask::Export(id)) => self.export(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
@@ -1669,7 +1888,7 @@ impl App {
 
     fn viewer_bar(&mut self, ui: &mut Ui) {
         header(ui, "VIEWER", |ui| {
-            let out = self.doc.viewed.and_then(|i| self.doc.nodes.get(&i)).map_or("none", |n| &n.name);
+            let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
             ui.label(quiet(format!("OUT: {out}")));
             ui.with_layout(rtl(), |ui| {
                 if let Some(img) = self.part.as_ref().map(|p| &p.img).or(self.shown.as_ref()) {
@@ -1704,8 +1923,8 @@ impl App {
                             self.run(&ctx, cmd);
                         }
                     }
-                    let against = self.against.filter(|a| references.contains(a));
-                    let name = against.map_or("SOURCE", |a| &self.doc.nodes[&a].name);
+                    let against = self.against.filter(|a| self.level.nodes.contains_key(a));
+                    let name = against.map_or("SOURCE", |a| &self.level.nodes[&a].name);
                     ui.label(quiet(format!("REF: {name}")));
                 }
                 let region = compare == Compare::Region;
@@ -1715,9 +1934,15 @@ impl App {
                         region || self.region_nodes().is_some(),
                         "AOI",
                         Compare::Region,
-                        "Shows the selected node inside a region, over its input (Q)",
+                        "Shows the selected node inside a region, over its input (Alt+Shift+A)",
                     ),
-                    (ab, ab || !references.is_empty(), "A/B", Compare::Wipe, "Compares with an earlier node (A)"),
+                    (
+                        ab,
+                        ab || !references.is_empty(),
+                        "A/B",
+                        Compare::Wipe,
+                        "Compares with an earlier node (\\), or with the one T marks",
+                    ),
                 ] {
                     let button = ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner;
                     if button.on_hover_text(tip).clicked() {
@@ -1778,7 +2003,25 @@ impl App {
     }
 
     fn graph_bar(&mut self, ui: &mut Ui) {
+        let mut to = None;
+        // The way to the open subgraph.
+        let names: Vec<String> = (1..=self.path.len())
+            .filter_map(|n| {
+                let (id, above) = self.path[..n].split_last()?;
+                Some(self.doc.level(above)?.nodes.get(id)?.name.clone())
+            })
+            .collect();
         header(ui, "IMAGE GRAPH", |ui| {
+            if !names.is_empty() {
+                for (n, name) in std::iter::once("MAIN").chain(names.iter().map(|s| s.as_str())).enumerate() {
+                    if n > 0 {
+                        ui.label(quiet(">"));
+                    }
+                    if toggle(ui, n == names.len(), name).on_hover_text("U goes up one level").clicked() {
+                        to = Some(n);
+                    }
+                }
+            }
             ui.with_layout(rtl(), |ui| {
                 let g = &mut self.graph;
                 let mid = vec2(ui.max_rect().width() * 0.5, 150.0);
@@ -1809,6 +2052,10 @@ impl App {
                 }
             });
         });
+        if let Some(n) = to.filter(|n| *n < self.path.len()) {
+            let inside = self.path[n];
+            self.go(self.path[..n].to_vec(), Some(inside));
+        }
     }
 }
 

@@ -49,6 +49,17 @@ pub enum Cmd {
     SelectDown,
     /// Turns the view stretch into an MTF Stretch node.
     ApplyView,
+    /// Flags of the selected node.
+    View,
+    Bypass,
+    Freeze,
+    /// Makes the selected node the A/B reference, or drops it.
+    Template,
+    /// Opens the selected subgraph, and goes back out.
+    Into,
+    Up,
+    /// An arrow key: steps the A/B reference sideways, or selects the next node that way.
+    Arrow(i8, i8),
 }
 
 /// The commands by name, for the command line.
@@ -89,6 +100,12 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("select_upstream", Cmd::SelectUp),
     ("select_downstream", Cmd::SelectDown),
     ("apply_view", Cmd::ApplyView),
+    ("view", Cmd::View),
+    ("bypass", Cmd::Bypass),
+    ("freeze", Cmd::Freeze),
+    ("template", Cmd::Template),
+    ("into", Cmd::Into),
+    ("up", Cmd::Up),
 ];
 
 pub type Item = (&'static str, &'static str, Option<Cmd>);
@@ -113,13 +130,14 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     ("Graph", &[c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
         c("Merge selection", "F9", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Make subgraph", "Ctrl+G", Cmd::Subgraph),
         i("Save as recipe…", ""), SEP, c("Cook", "F5", Cmd::Cook), c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
-        i("Work-item graph", "Ctrl+1"), i("Image graph", "Ctrl+2"), i("Up one level", "U")]),
+        c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "F", Cmd::Freeze), SEP,
+        i("Work-item graph", "Ctrl+1"), i("Image graph", "Ctrl+2"), c("Open subgraph", "I", Cmd::Into), c("Up one level", "U", Cmd::Up)]),
     // The node groups come first; the app adds them.
     (NODES, &[SEP, i("Recipes", "")]),
     ("View", &[i("View stretch", ""), c("Linked channels", "L", Cmd::Linked), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
-        c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "F", Cmd::Fit),
+        c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit),
         c("Actual pixels 1:1", "1", Cmd::Actual), SEP, i("Channel", ""), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),
-    ("Preview", &[c("A/B compare", "A", Cmd::Compare(Compare::Wipe)), c("AOI region", "Q", Cmd::Compare(Compare::Region)), SEP, i("Reference", ""), c("Step back", "Left", Cmd::StepBack),
+    ("Preview", &[c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Use node as reference", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
         c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
         i("Scopes", ""), SEP, i("Layouts", ""), c("Reset layout", "", Cmd::ResetLayout)]),
@@ -145,10 +163,18 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(NONE, Key::F9, Cmd::Merge),
     k(CTRL, Key::N, Cmd::New),
     k(NONE, Key::Backtick, Cmd::CommandLine),
-    k(NONE, Key::A, Cmd::Compare(Compare::Wipe)),
-    k(NONE, Key::Q, Cmd::Compare(Compare::Region)),
-    k(NONE, Key::ArrowLeft, Cmd::StepBack),
-    k(NONE, Key::ArrowRight, Cmd::StepForward),
+    k(NONE, Key::Backslash, Cmd::Compare(Compare::Wipe)),
+    k(Modifiers::ALT.plus(Modifiers::SHIFT), Key::A, Cmd::Compare(Compare::Region)),
+    k(NONE, Key::V, Cmd::View),
+    k(NONE, Key::B, Cmd::Bypass),
+    k(NONE, Key::F, Cmd::Freeze),
+    k(NONE, Key::T, Cmd::Template),
+    k(NONE, Key::I, Cmd::Into),
+    k(NONE, Key::U, Cmd::Up),
+    k(NONE, Key::ArrowLeft, Cmd::Arrow(-1, 0)),
+    k(NONE, Key::ArrowRight, Cmd::Arrow(1, 0)),
+    k(NONE, Key::ArrowUp, Cmd::Arrow(0, -1)),
+    k(NONE, Key::ArrowDown, Cmd::Arrow(0, 1)),
     k(CTRL, Key::O, Cmd::Open),
     k(CTRL, Key::E, Cmd::Export),
     k(CTRL.plus(Modifiers::SHIFT), Key::Z, Cmd::Redo),
@@ -159,7 +185,7 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(NONE, Key::F5, Cmd::Cook),
     k(NONE, Key::Escape, Cmd::Cancel),
     k(NONE, Key::L, Cmd::Linked),
-    k(NONE, Key::F, Cmd::Fit),
+    k(NONE, Key::H, Cmd::Fit),
     k(NONE, Key::Num1, Cmd::Actual),
     k(NONE, Key::Plus, Cmd::ZoomIn),
     k(NONE, Key::Minus, Cmd::ZoomOut),

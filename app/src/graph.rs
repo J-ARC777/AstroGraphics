@@ -89,6 +89,8 @@ pub struct Node {
     pub freeze: bool,
     /// Has contents to unpack: other nodes, or a StarNet result.
     pub holds: bool,
+    /// Holds other nodes, so it can be opened.
+    pub group: bool,
 }
 
 impl Node {
@@ -127,6 +129,12 @@ pub struct Graph {
     /// More selected nodes.
     others: BTreeSet<NodeId>,
     pub viewed: Option<NodeId>,
+    /// The node whose output is the subgraph's. None in the main graph.
+    pub out: Option<NodeId>,
+    /// The node chosen as the A/B reference.
+    pub template: Option<NodeId>,
+    /// A subgraph the user wants to open. The app takes it.
+    pub open: Option<NodeId>,
     pub zoom: f32,
     pub pan: Vec2, // screen offset of the graph origin from the canvas corner
     pub fit: bool,
@@ -161,6 +169,9 @@ impl Graph {
             selected,
             others: BTreeSet::new(),
             viewed: None,
+            out: None,
+            template: None,
+            open: None,
             zoom: 0.8,
             pan: vec2(14.0, 10.0),
             fit: true,
@@ -193,6 +204,7 @@ impl Graph {
                 bypass: false,
                 freeze: false,
                 holds: false,
+                group: false,
             });
         };
         // The graph from the Main window artboard.
@@ -315,6 +327,25 @@ impl Graph {
             self.selected = self.others.last().copied();
         }
         self.others.retain(|i| Some(*i) != self.selected);
+    }
+
+    /// Selects the next node in a direction, for the arrow keys.
+    pub fn walk(&mut self, dx: i8, dy: i8) {
+        let Some(from) = self.selected.and_then(|i| self.index(i)) else {
+            let first = self.nodes.iter().min_by(|a, b| a.pos.x.total_cmp(&b.pos.x)).map(|n| n.id);
+            return self.select(self.viewed.or(first));
+        };
+        let dir = vec2(dx as f32, dy as f32);
+        let here = self.nodes[from].pos;
+        let cost = |n: &Node| {
+            let d = n.pos - here;
+            let ahead = d.dot(dir);
+            (ahead > 1.0).then(|| ahead + 3.0 * d.dot(dir.rot90()).abs())
+        };
+        let next = self.nodes.iter().filter_map(|n| Some((cost(n)?, n.id))).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, id)) = next {
+            self.select(Some(id));
+        }
     }
 
     fn toggle(&mut self, id: NodeId) {
@@ -461,6 +492,12 @@ impl Graph {
                 edits.push([Edit::View(n.id), Edit::Bypass(n.id), Edit::Freeze(n.id)][flag_at(p.x - n.pos.x)].clone());
             }
         }
+        if resp.double_clicked()
+            && let Some(p) = pointer
+            && let Some(n) = self.node_at(p).filter(|n| n.group && p.y >= n.pos.y + FLAG_H)
+        {
+            self.open = Some(n.id);
+        }
         if resp.dragged() {
             match (self.drag, pointer) {
                 (Some(Drag::Node(id, hold)), Some(p)) => {
@@ -506,7 +543,13 @@ impl Graph {
             if let Some(id) = node {
                 let all = self.selection();
                 let delete = if all.len() > 1 { Edit::DeleteAll(all.clone()) } else { Edit::Delete(id) };
+                if self.nodes.iter().any(|n| n.id == id && n.group) && ui.button("Open").clicked() {
+                    self.open = Some(id);
+                }
                 let mut items = vec![("Duplicate", Edit::Duplicate(id)), ("Delete", delete)];
+                if self.out.is_some() {
+                    items.push(("Set as output", Edit::Output(id)));
+                }
                 items.push(("Merge", Edit::Merge { ids: all.clone(), bake: true }));
                 items.push(("Make subgraph", Edit::Merge { ids: all, bake: false }));
                 if let Some(n) = self.nodes.iter().find(|n| n.id == id && n.holds) {
@@ -653,10 +696,14 @@ impl Graph {
                 State::Error => Some(("ERR", ERROR, true)),
                 _ => None,
             };
-            if let Some((label, color, solid)) = mark {
+            let out = (self.out == Some(n.id)).then_some(("OUT", BUFFER, true));
+            let reference = (self.template == Some(n.id)).then_some(("REF", FOCUS, true));
+            let mut left = name.right().round() + 8.0;
+            for (label, color, solid) in [mark, out, reference].into_iter().flatten() {
                 // 13 px Roboto Mono is 7.8 units wide per character.
                 let width = (label.chars().count() as f32 * 7.8).round() + 10.0;
-                let b = Rect::from_min_size(pos2(name.right().round() + 8.0, y - 9.0), vec2(width, 18.0));
+                let b = Rect::from_min_size(pos2(left, y - 9.0), vec2(width, 18.0));
+                left += width + 4.0;
                 if solid {
                     c.fill(b, [2.0; 4], color);
                 } else {

@@ -1,83 +1,243 @@
 //! Nodes that hold other nodes: subgraphs and merged runs.
 //!
-//! A subgraph is live. Before cooking, [`Doc::flat`] puts its inner nodes back into the graph, so the
+//! A subgraph can be opened and worked in like the main graph: see [`Doc::level`] and [`Doc::put`]. It is
+//! live. Before cooking, [`Doc::flat`] puts its inner nodes back into the graph, so the
 //! engine never sees it. A merged node is a subgraph with a snapshot of the graph it was merged in: it
 //! keeps its pixels when nodes above it change, and shows as stale until it is run again.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use egui::vec2;
 
-use crate::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, resolve};
+use crate::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, resolve};
 use crate::graph::Ty;
 
 /// An input socket of an inner node.
 pub type Socket = (NodeId, usize);
 
-/// The inside of a subgraph.
+/// The inside of a subgraph. Its Input nodes, in the order of their numbers, are the subgraph's inputs.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Group {
     pub doc: Arc<Doc>,
     /// The inner node whose output is the subgraph's.
     pub out: NodeId,
-    /// The inner sockets that each input of the subgraph feeds.
-    pub feeds: Vec<Vec<Socket>>,
+    /// The user chose the output. Otherwise it is the last node of the stack.
+    pub fixed: bool,
 }
 
 impl Group {
     pub fn inputs(&self) -> Vec<Ty> {
-        let ty = |s: &Socket| self.doc.nodes[&s.0].sockets()[s.1];
-        // A mask socket is the stricter one only for what it shows, so any image socket wins.
-        (self.feeds.iter()).map(|f| f.iter().map(ty).find(|t| *t != Ty::Mask).unwrap_or(Ty::Mask)).collect()
+        self.doc.doors().iter().filter_map(|i| self.doc.nodes[i].output()).collect()
     }
 
     pub fn output(&self) -> Option<Ty> {
-        self.doc.nodes[&self.out].output()
+        self.doc.nodes.get(&self.out)?.output()
     }
 
     /// Number of operations, those in inner subgraphs included.
     pub fn ops(&self) -> usize {
-        self.doc.nodes.values().map(|n| n.group.as_ref().map_or(1, |g| g.ops())).sum()
+        let real = self.doc.nodes.values().filter(|n| n.kind != Kind::Input);
+        real.map(|n| n.group.as_ref().map_or(1, |g| g.ops())).sum()
     }
 
     /// For groups read from a file.
     pub fn check(&self) -> Result<(), String> {
-        let socket = |(id, i): &Socket| self.doc.nodes.get(id).and_then(|n| n.inputs.get(*i)) == Some(&None);
-        let mut seen = HashSet::new();
-        let good = self.doc.nodes.get(&self.out).is_some_and(|n| n.output().is_some())
-            && self.feeds.iter().all(|f| !f.is_empty())
-            && self.feeds.iter().flatten().all(|s| socket(s) && seen.insert(*s));
-        if good { Ok(()) } else { Err("the inside of a subgraph does not fit together".into()) }
+        if self.output().is_none() || self.doc.nodes.values().any(|n| n.kind == Kind::Write) {
+            return Err("the inside of a subgraph does not fit together".into());
+        }
+        Ok(())
+    }
+
+    /// Finds the output again after its inside changed from `old`. `pick` is a node the user chose for it;
+    /// choosing the same one again leaves the choice to the app.
+    fn settle(mut self, old: &Group, pick: Option<NodeId>) -> Result<Self, String> {
+        if let Some(p) = pick {
+            let again = self.fixed && self.out == p;
+            (self.out, self.fixed) = (p, !again);
+        }
+        let gives = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.output().is_some());
+        if !gives(&self.out) {
+            let last = || {
+                let all = self.doc.nodes.iter().filter(|(i, _)| gives(i));
+                all.max_by(|a, b| a.1.pos.x.total_cmp(&b.1.pos.x)).map(|(i, _)| *i)
+            };
+            let heir = old.doc.chain(self.out).into_iter().find(|i| gives(i)).or_else(last);
+            self.out = heir.ok_or("a subgraph needs at least one node that puts something out")?;
+            self.fixed = false;
+        }
+        if !self.fixed {
+            self.out = self.doc.furthest(self.out);
+        }
+        Ok(self)
     }
 }
 
 /// First number for inner nodes in a flat graph. Out of reach of the numbers users create.
 const INNER: NodeId = 1 << 30;
 
+/// Where the nodes of a flat graph come from. A path is the subgraphs to go through, then the node.
+#[derive(Clone, Default)]
+pub struct Places {
+    /// Number in the flat graph by path.
+    pub at: HashMap<Vec<NodeId>, NodeId>,
+    /// The deepest path to each flat node.
+    pub place: HashMap<NodeId, Vec<NodeId>>,
+}
+
+fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
+    path.iter().copied().chain([id]).collect()
+}
+
 impl Doc {
-    /// The graph with the contents of every live subgraph in its place. The inner output node takes
-    /// the subgraph's number. Also tells which subgraph each inner node belongs to.
-    pub fn flat(&self) -> (Doc, HashMap<NodeId, NodeId>) {
-        let mut d = self.clone();
-        let mut owner = HashMap::new();
-        let mut todo: Vec<NodeId> = d.nodes.iter().filter(|(_, n)| n.is_live_group()).map(|(i, _)| *i).collect();
-        let mut next = d.nodes.keys().next_back().map_or(INNER, |i| INNER.max(i + 1));
-        while let Some(id) = todo.pop() {
-            let shell = d.nodes[&id].clone();
-            let Some(g) = &shell.group else { continue };
-            let top = owner.get(&id).copied().unwrap_or(id);
-            let mut number = || (next, next += 1).0;
-            let new: HashMap<NodeId, NodeId> =
-                g.doc.nodes.keys().map(|i| (*i, if *i == g.out { id } else { number() })).collect();
-            for (i, n) in copies(g, &new, &shell.inputs) {
-                if n.is_live_group() {
-                    todo.push(i);
-                }
-                owner.insert(i, top);
-                d.nodes.insert(i, Arc::new(n));
+    /// The Input nodes: the way into a subgraph.
+    pub fn doors(&self) -> Vec<NodeId> {
+        self.nodes.iter().filter(|(_, n)| n.kind == Kind::Input).map(|(i, _)| *i).collect()
+    }
+
+    /// The last node below this one that puts out the same type.
+    fn furthest(&self, from: NodeId) -> NodeId {
+        let ty = self.nodes[&from].output();
+        let below = |id: NodeId| {
+            let (mut seen, mut todo) = (BTreeSet::new(), vec![id]);
+            while let Some(i) = todo.pop() {
+                let fed = self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(i))).map(|(k, _)| *k);
+                todo.extend(fed.filter(|k| seen.insert(*k)).collect::<Vec<_>>());
+            }
+            seen.retain(|i| self.nodes[i].output() == ty);
+            seen
+        };
+        let ends = below(from).into_iter().filter(|i| below(*i).is_empty());
+        ends.max_by(|a, b| self.nodes[a].pos.x.total_cmp(&self.nodes[b].pos.x)).unwrap_or(from)
+    }
+
+    /// The graph inside the subgraphs on a path. `None` when there is no such place.
+    pub fn level(&self, path: &[NodeId]) -> Option<&Doc> {
+        path.iter().try_fold(self, |d, id| Some(&*d.nodes.get(id)?.group.as_ref()?.doc))
+    }
+
+    /// The subgraph a path leads to.
+    pub fn group_at(&self, path: &[NodeId]) -> Option<&Group> {
+        let (id, above) = path.split_last()?;
+        self.level(above)?.nodes.get(id)?.group.as_deref()
+    }
+
+    /// Puts a changed graph back at its place. The subgraphs around it follow: their inputs, and their
+    /// output. `pick` is a node the user chose as the output.
+    pub fn put(&mut self, path: &[NodeId], level: Doc, pick: Option<NodeId>) -> Result<(), String> {
+        let Some((id, rest)) = path.split_first() else {
+            *self = level;
+            return Ok(());
+        };
+        let mut n = Node::clone(self.nodes.get(id).ok_or("that subgraph no longer exists")?);
+        let old = n.group.clone().ok_or("that node is no subgraph")?;
+        let (doc, pick) = match rest {
+            [] => (level, pick),
+            _ => {
+                let mut d = Doc::clone(&old.doc);
+                d.put(rest, level, pick)?;
+                (d, None)
+            }
+        };
+        let shape = |d: &Doc| d.nodes.iter().map(|(i, n)| (*i, n.inputs.clone(), n.output())).collect::<Vec<_>>();
+        let changed = pick.is_some() || shape(&doc) != shape(&old.doc);
+        let mut g = Group { doc: Arc::new(doc), ..*old };
+        if changed {
+            g = g.settle(&old, pick)?;
+            let was = old.doc.doors();
+            let from = |d: &NodeId| was.iter().position(|w| w == d).and_then(|k| n.inputs[k]);
+            n.inputs = g.doc.doors().iter().map(from).collect();
+        }
+        n.group = Some(Arc::new(g));
+        self.nodes.insert(*id, Arc::new(n));
+        if changed {
+            self.drop_misfits();
+        }
+        Ok(())
+    }
+
+    /// Takes off wires whose ends no longer have fitting types.
+    pub fn drop_misfits(&mut self) {
+        let out: HashMap<NodeId, Option<Ty>> = self.nodes.iter().map(|(i, n)| (*i, n.output())).collect();
+        for n in self.nodes.values_mut() {
+            let sockets = n.sockets();
+            let fits = |i: &Option<NodeId>, ty: Ty| i.is_none_or(|i| out[&i].is_some_and(|o| accepts(o, ty)));
+            if !n.inputs.iter().zip(&sockets).all(|(i, ty)| fits(i, *ty)) {
+                let n = Arc::make_mut(n);
+                n.inputs.iter_mut().zip(sockets).filter(|(i, ty)| !fits(i, *ty)).for_each(|(i, _)| *i = None);
             }
         }
-        (d, owner)
+    }
+
+    /// With the subgraphs on a path live, so that the nodes in them can be shown even when they are merged.
+    pub fn opened(&self, path: &[NodeId]) -> Doc {
+        let mut d = self.clone();
+        if let Some((id, rest)) = path.split_first()
+            && let Some(n) = d.nodes.get_mut(id)
+            && let Some(g) = n.group.clone()
+        {
+            let n = Arc::make_mut(n);
+            (n.frozen, n.bypass) = (None, false);
+            n.group = Some(Arc::new(Group { doc: Arc::new(g.doc.opened(rest)), ..*g }));
+        }
+        d
+    }
+
+    /// The graph with the contents of every live subgraph in its place. The inner output node takes
+    /// the subgraph's number. The numbers of the others depend only on where they are.
+    pub fn flat(&self) -> (Doc, Places) {
+        let mut d = self.clone();
+        let mut p = Places::default();
+        for id in d.nodes.keys() {
+            p.at.insert(vec![*id], *id);
+            p.place.insert(*id, vec![*id]);
+        }
+        let mut todo: Vec<(NodeId, Vec<NodeId>)> =
+            d.nodes.iter().filter(|(_, n)| n.is_live_group()).map(|(i, _)| (*i, vec![*i])).collect();
+        while let Some((id, path)) = todo.pop() {
+            let shell = d.nodes[&id].clone();
+            let Some(g) = &shell.group else { continue };
+            let mut new = HashMap::new();
+            for i in g.doc.nodes.keys() {
+                let inner = join(&path, *i);
+                let number = if *i == g.out {
+                    id
+                } else {
+                    let mut h = DefaultHasher::new();
+                    inner.hash(&mut h);
+                    let first = (h.finish() % INNER as u64) as NodeId;
+                    (0..).map(|k| INNER + (first + k) % INNER).find(|n| !p.place.contains_key(n)).unwrap()
+                };
+                new.insert(*i, number);
+                p.at.insert(inner.clone(), number);
+                p.place.insert(number, inner);
+            }
+            let doors = g.doc.doors();
+            for (i, n) in &g.doc.nodes {
+                let mut n = Node::clone(n);
+                n.inputs.iter_mut().flatten().for_each(|i| *i = new[i]);
+                if let Some(k) = doors.iter().position(|d| d == i) {
+                    n.inputs = vec![shell.inputs[k]]; // passes it on, see `resolve`
+                }
+                if n.is_live_group() {
+                    todo.push((new[i], join(&path, *i)));
+                }
+                d.nodes.insert(new[i], Arc::new(n));
+            }
+        }
+        (d, p)
+    }
+
+    /// What a node at some level puts out now, to keep.
+    pub fn snapshot(&self, path: &[NodeId], id: NodeId) -> Result<Frozen, String> {
+        let mut d = self.opened(path);
+        let mut level = d.level(path).ok_or("that subgraph no longer exists")?.clone();
+        let n = level.node_mut(id)?;
+        n.frozen = None;
+        n.bypass &= n.group.is_none(); // the snapshot has the contents, for when the bypass ends
+        d.put(path, level, None)?;
+        let (flat, places) = d.flat();
+        Ok(Frozen { id: places.at[&join(path, id)], doc: Arc::new(flat) })
     }
 
     /// Puts nodes into one subgraph. Returns its number.
@@ -135,17 +295,43 @@ impl Doc {
         }
         let pos = self.nodes[&out].pos;
         let (from, feeds): (Vec<_>, Vec<_>) = feeds.into_iter().unzip();
-        let group = Group { doc: Arc::new(Doc::build(inner, None)?), out, feeds };
+        let mut inner = Doc::build(inner, None)?;
+        inner.add_doors(&feeds)?;
+        let group = Group { doc: Arc::new(inner), out, fixed: false };
         let new = self.add(Kind::Group, pos);
         let n = self.node_mut(new)?;
         n.group = Some(Arc::new(group));
         n.inputs = from.into_iter().map(Some).collect();
         self.nodes.retain(|i, _| !inside.contains(i));
-        self.rewire(out, new);
+        self.rewire(out, Some(new));
         if self.viewed.is_some_and(|v| inside.contains(&v)) {
             self.viewed = Some(new);
         }
         Ok(new)
+    }
+
+    /// Gives each group of open sockets an Input node.
+    pub fn add_doors(&mut self, feeds: &[Vec<Socket>]) -> Result<(), String> {
+        for (k, sockets) in feeds.iter().enumerate() {
+            let wrong = "the inside of a subgraph does not fit together";
+            let ty = |s: &Socket| self.nodes.get(&s.0).and_then(|n| n.sockets().get(s.1).copied());
+            let types: Vec<Ty> = sockets.iter().map(ty).collect::<Option<_>>().ok_or(wrong)?;
+            // A mask socket is the stricter one only for what it shows, so any image socket wins.
+            let ty = types.iter().find(|t| **t != Ty::Mask).or(types.first()).ok_or(wrong)?;
+            let first = self.nodes[&sockets[0].0].pos;
+            let door = self.add(Kind::Input, first + vec2(-360.0, 150.0 * k as f32));
+            let n = self.node_mut(door)?;
+            n.params[0] = crate::doc::Value::Choice(match ty {
+                Ty::Mask => 1,
+                Ty::Points => 2,
+                _ => 0,
+            });
+            for (id, i) in sockets {
+                let socket = self.node_mut(*id)?.inputs.get_mut(*i).filter(|s| s.is_none()).ok_or(wrong)?;
+                *socket = Some(door);
+            }
+        }
+        Ok(())
     }
 
     /// Puts the contents of a subgraph or merged node back into the graph.
@@ -158,48 +344,52 @@ impl Doc {
             self.node_mut(id)?.result = None;
             return Ok(());
         };
+        let doors = g.doc.doors();
+        let contents = || g.doc.nodes.iter().filter(|(i, _)| !doors.contains(i));
         // Names used before come back, unless a node outside has taken one.
         let mut taken: HashSet<String> =
             self.nodes.iter().filter(|(i, _)| **i != id).map(|(_, n)| n.name.clone()).collect();
         let clash: HashSet<NodeId> =
-            g.doc.nodes.iter().filter(|(_, n)| !taken.insert(n.name.clone())).map(|(i, _)| *i).collect();
+            contents().filter(|(_, n)| !taken.insert(n.name.clone())).map(|(i, _)| *i).collect();
         let shift = shell.pos - g.doc.nodes[&g.out].pos;
-        let new: HashMap<NodeId, NodeId> =
-            g.doc.nodes.iter().map(|(i, n)| (*i, self.add(n.kind, n.pos + shift))).collect();
-        let renamed: HashSet<NodeId> = clash.iter().map(|i| new[i]).collect();
-        for (i, mut n) in copies(g, &new, &shell.inputs) {
-            if renamed.contains(&i) {
+        let new: HashMap<NodeId, NodeId> = contents().map(|(i, n)| (*i, self.add(n.kind, n.pos + shift))).collect();
+        // What an Input node passed on now comes straight from outside.
+        let source = |i: NodeId| match doors.iter().position(|d| *d == i) {
+            Some(k) => shell.inputs[k],
+            None => Some(new[&i]),
+        };
+        for (i, n) in contents() {
+            let mut n = Node::clone(n);
+            n.inputs.iter_mut().for_each(|f| *f = f.and_then(source));
+            if clash.contains(i) {
                 let free = (1..).map(|k| format!("{} {k}", n.kind.name())).find(|s| !taken.contains(s));
                 n.name = free.unwrap();
                 taken.insert(n.name.clone());
             }
             n.pos += shift;
-            self.nodes.insert(i, Arc::new(n));
+            self.nodes.insert(new[i], Arc::new(n));
         }
         self.nodes.remove(&id);
-        self.rewire(id, new[&g.out]);
+        self.rewire(id, source(g.out));
         if self.viewed == Some(id) {
-            self.viewed = Some(new[&g.out]);
+            self.viewed = source(g.out);
         }
+        self.drop_misfits();
         Ok(())
     }
 
     /// Everything that took pixels from `from` takes them from `to`.
-    fn rewire(&mut self, from: NodeId, to: NodeId) {
+    fn rewire(&mut self, from: NodeId, to: Option<NodeId>) {
         for n in self.nodes.values_mut().filter(|n| n.inputs.contains(&Some(from))) {
-            Arc::make_mut(n).inputs.iter_mut().filter(|i| **i == Some(from)).for_each(|i| *i = Some(to));
+            Arc::make_mut(n).inputs.iter_mut().filter(|i| **i == Some(from)).for_each(|i| *i = to);
         }
     }
 
     /// Keeps the node's current result. For a subgraph this makes it merged.
+    /// Inside a subgraph, `History` corrects the snapshot: it needs what is around.
     pub fn freeze(&mut self, id: NodeId) -> Result<(), String> {
-        let n = self.node_mut(id)?;
-        n.frozen = None;
-        let bypass = n.bypass;
-        n.bypass &= n.group.is_none(); // the snapshot has the contents, for when the bypass ends
-        let doc = Arc::new(self.flat().0);
-        self.node_mut(id)?.bypass = bypass;
-        self.node_mut(id)?.frozen = Some(Frozen { doc, id });
+        let now = self.snapshot(&[], id)?;
+        self.node_mut(id)?.frozen = Some(now);
         Ok(())
     }
 
@@ -214,46 +404,28 @@ impl Doc {
         h.finish()
     }
 
-    /// Merged nodes whose result no longer matches what is above them.
-    pub fn stale(&self) -> HashSet<NodeId> {
-        let baked = |n: &Node| n.group.is_some() && n.frozen.is_some();
-        let some = self.nodes.values().any(|n| baked(n) || n.result.is_some());
+    /// Paths of merged nodes whose result no longer matches what is above them. Looks at every level
+    /// that is live.
+    pub fn stale(&self) -> HashSet<Vec<NodeId>> {
+        let (flat, places) = self.flat();
         let mut out = HashSet::new();
-        if !some {
-            return out;
-        }
-        let flat = self.flat().0;
-        for (id, n) in &self.nodes {
-            if let Some(r) = &n.result {
-                if n.frozen.is_none() && flat.starnet_key(*id) != r.key {
-                    out.insert(*id);
+        for (path, flat_id) in &places.at {
+            let (id, above) = path.split_last().unwrap();
+            let n = &self.level(above).unwrap().nodes[id];
+            let old = match &n.result {
+                Some(r) => n.frozen.is_none() && flat.starnet_key(*flat_id) != r.key,
+                None if n.group.is_some() && n.frozen.is_some() => {
+                    let now = self.snapshot(above, *id).map(|s| Keys::of(&s.doc, s.id));
+                    now.is_ok_and(|k| k != Keys::of(&flat, *flat_id))
                 }
-            } else if baked(n) {
-                let mut live = self.clone();
-                live.node_mut(*id).unwrap().frozen = None;
-                if Keys::of(&live.flat().0, *id) != Keys::of(&flat, *id) {
-                    out.insert(*id);
-                }
+                None => false,
+            };
+            if old {
+                out.insert(path.clone());
             }
         }
         out
     }
-}
-
-/// The inner nodes with new numbers, wired to what feeds the subgraph.
-fn copies(g: &Group, new: &HashMap<NodeId, NodeId>, outside: &[Option<NodeId>]) -> Vec<(NodeId, Node)> {
-    let mut out: BTreeMap<NodeId, Node> = BTreeMap::new();
-    for (id, n) in &g.doc.nodes {
-        let mut n = Node::clone(n);
-        n.inputs.iter_mut().flatten().for_each(|i| *i = new[i]);
-        out.insert(*id, n);
-    }
-    for (sockets, from) in g.feeds.iter().zip(outside) {
-        for (id, i) in sockets {
-            out.get_mut(id).unwrap().inputs[*i] = *from;
-        }
-    }
-    out.into_iter().map(|(id, n)| (new[&id], n)).collect()
 }
 
 impl Doc {
@@ -321,7 +493,7 @@ mod tests {
         let first = key(&d, 5);
         run(&mut d, expose(2.0));
         assert_eq!(key(&d, 5), first, "merged pixels stay");
-        assert_eq!(d.stale(), [id].into());
+        assert_eq!(d.stale(), [vec![id]].into());
         run(&mut d, Edit::Rerun(id));
         assert!(d.stale().is_empty() && key(&d, 5) != first);
         run(&mut d, Edit::Thaw(id));
@@ -341,9 +513,9 @@ mod tests {
         run(&mut d, Edit::Merge { ids: vec![1, inner], bake: false });
         let outer = d.last_added().unwrap();
         assert_eq!((d.nodes[&outer].group.as_ref().unwrap().ops(), key(&d, 5)), (4, want));
-        let (flat, owner) = d.flat();
+        let (flat, places) = d.flat();
         assert!(flat.nodes.values().all(|n| n.group.is_none()));
-        assert!(flat.nodes.keys().all(|i| d.nodes.contains_key(i) || owner[i] == outer));
+        assert!(flat.nodes.keys().all(|i| d.nodes.contains_key(i) || places.place[i][0] == outer));
         run(&mut d, Edit::Duplicate(outer));
         let copy = d.last_added().unwrap();
         assert_eq!(key(&d, copy), key(&d, outer));
@@ -397,8 +569,112 @@ mod tests {
         run(&mut d, Edit::Set { id: 6, param: 1, value: Value::Choice(1) });
         assert!(d.stale().is_empty(), "mix and output need no new run");
         run(&mut d, expose(1.0));
-        assert_eq!(d.stale(), [6].into());
+        assert_eq!(d.stale(), [vec![6]].into());
         run(&mut d, Edit::Unpack(6));
         assert!(!d.nodes[&6].is_merged());
+    }
+
+    fn at(d: &mut Doc, h: &mut History, path: &[NodeId], e: Edit) {
+        h.end_gesture();
+        assert!(!matches!(h.run_at(d, path, e.clone()).unwrap(), Ran::Nothing), "{e:?} changed nothing");
+    }
+
+    #[test]
+    fn an_imported_image_is_a_subgraph_that_shows_its_last_node() {
+        let (mut d, mut h) = (Doc::blank(), History::default());
+        let file = |s: &str| Edit::Import(s.into());
+        at(&mut d, &mut h, &[], file("D:/x/M 42 (final).tif"));
+        let a = d.last_added().unwrap();
+        assert_eq!((d.nodes[&a].name.as_str(), d.viewed), ("M 42 FINAL", Some(a)));
+        assert_eq!(d.nodes[&0].inputs, [Some(a)], "the first one goes to Write");
+        at(&mut d, &mut h, &[], file("D:/y/m 42 final.fits"));
+        let b = d.last_added().unwrap();
+        assert_eq!((d.nodes[&b].name.as_str(), d.nodes[&0].inputs[0]), ("M 42 FINAL 2", Some(a)));
+        assert_ne!(d.nodes[&a].pos, d.nodes[&b].pos);
+
+        let out = |d: &Doc| d.group_at(&[a]).map(|g| (g.out, g.fixed)).unwrap();
+        assert_eq!(out(&d), (0, false));
+        at(&mut d, &mut h, &[a], Edit::Insert { kind: Kind::Exposure, after: 0 });
+        at(&mut d, &mut h, &[a], Edit::Insert { kind: Kind::Curves, after: 1 });
+        assert_eq!(out(&d), (2, false), "the output is the last node of the stack");
+        at(&mut d, &mut h, &[a], Edit::View(0));
+        assert_eq!((out(&d).0, d.viewed), (2, Some(b)), "looking at another node inside changes nothing outside");
+        at(&mut d, &mut h, &[a], Edit::Output(1));
+        at(&mut d, &mut h, &[a], Edit::Insert { kind: Kind::Blur, after: 2 });
+        assert_eq!(out(&d), (1, true), "a chosen output stays");
+        at(&mut d, &mut h, &[a], Edit::Output(1));
+        assert_eq!(out(&d), (3, false));
+        at(&mut d, &mut h, &[a], Edit::Delete(3));
+        assert_eq!(out(&d), (2, false));
+        at(&mut d, &mut h, &[a], Edit::Output(0));
+        at(&mut d, &mut h, &[a], Edit::Delete(0));
+        assert_eq!(out(&d), (2, false), "another node takes over from a deleted output");
+        let before = d.clone();
+        let none = h.run_at(&mut d, &[a], Edit::DeleteAll(vec![1, 2]));
+        assert!(none.err().unwrap().contains("at least one node"));
+        assert!(d.same_nodes(&before));
+    }
+
+    #[test]
+    fn work_at_every_level_undoes_where_it_was_done() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        at(&mut d, &mut h, &[], Edit::Merge { ids: vec![1, 2, 3, 4], bake: false });
+        let a = d.last_added().unwrap();
+        let inner = d.group_at(&[a]).unwrap().doc.nodes.keys().copied().next().unwrap();
+        at(&mut d, &mut h, &[a], Edit::Merge { ids: vec![inner], bake: false });
+        let b = d.level(&[a]).unwrap().last_added().unwrap();
+        let path = [a, b];
+        let deep = d.level(&path).unwrap().clone();
+        let door = deep.doors()[0];
+        let node = *deep.nodes.keys().find(|i| **i != door).unwrap();
+        let (key1, places1) = (key(&d, 5), d.flat().1.at);
+        let before = d.clone();
+        let set = |v| Edit::Set { id: node, param: 0, value: Value::Float(v) };
+        for v in [1.0, 2.0] {
+            h.run_at(&mut d, &path, set(v)).unwrap();
+        }
+        assert_ne!(key(&d, 5), key1, "what happens inside shows outside");
+        assert_eq!(d.flat().1.at, places1, "nodes keep their numbers");
+        assert!(!d.same_nodes(&before));
+        assert_eq!(h.undo(&mut d).unwrap().1, path, "a drag is one step, at its level");
+        assert!(d.same_nodes(&before) && key(&d, 5) == key1);
+        // Freezing inside keeps what comes in from outside.
+        at(&mut d, &mut h, &path, Edit::Freeze(node));
+        assert_eq!(key(&d, 5), key1);
+        at(&mut d, &mut h, &[], Edit::Set { id: 0, param: 0, value: Value::Path("other.tif".into()) });
+        assert!(d.flat().0.nodes[&d.flat().1.at[&vec![a, b, node]]].frozen.is_some());
+        // Merged inside: goes stale from outside, and can run again.
+        at(&mut d, &mut h, &[a], Edit::Freeze(b));
+        assert!(d.stale().is_empty());
+        at(&mut d, &mut h, &path, Edit::Freeze(node));
+        assert_eq!(d.stale(), [vec![a, b]].into());
+        at(&mut d, &mut h, &[a], Edit::Rerun(b));
+        assert!(d.stale().is_empty());
+        let open = d.opened(&path).flat().0;
+        assert!(open.nodes.values().all(|n| n.group.is_none()), "inside a merged one, its nodes can be seen");
+        while h.undo(&mut d).is_some() {}
+        assert_eq!(d.nodes, Doc::starter().nodes);
+    }
+
+    #[test]
+    fn inputs_come_and_go_with_their_nodes() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        at(&mut d, &mut h, &[], Edit::Merge { ids: vec![2], bake: false });
+        let a = d.last_added().unwrap();
+        assert_eq!(d.nodes[&a].inputs, [Some(1)]);
+        at(&mut d, &mut h, &[a], Edit::Add { kind: Kind::Input, pos: pos2(0.0, 300.0) });
+        assert_eq!(d.nodes[&a].inputs, [Some(1), None]);
+        at(&mut d, &mut h, &[], Edit::Connect { from: 0, to: a, input: 1 });
+        let second = *d.level(&[a]).unwrap().doors().last().unwrap();
+        at(&mut d, &mut h, &[a], Edit::Set { id: second, param: 0, value: Value::Choice(2) });
+        assert_eq!(d.nodes[&a].inputs, [Some(1), None], "an image does not fit a star input");
+        at(&mut d, &mut h, &[], Edit::Connect { from: 0, to: a, input: 0 });
+        let first = d.level(&[a]).unwrap().doors()[0];
+        at(&mut d, &mut h, &[a], Edit::Delete(first));
+        assert_eq!(d.nodes[&a].inputs, [None]);
+        for (path, kind, why) in [(vec![a], Kind::Write, "main graph"), (vec![], Kind::Input, "only a subgraph")] {
+            let e = Edit::Add { kind, pos: pos2(0.0, 0.0) };
+            assert!(h.run_at(&mut d, &path, e).err().unwrap().contains(why));
+        }
     }
 }

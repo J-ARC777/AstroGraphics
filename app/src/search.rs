@@ -12,6 +12,8 @@ pub struct Search {
     group: Option<&'static str>,
     /// Where in the graph the node goes.
     pub at: Pos2,
+    /// The mouse is not over the graph, so there is no cursor to add at.
+    away: bool,
     opened: bool,
 }
 
@@ -39,25 +41,36 @@ fn find(text: &str) -> Vec<Kind> {
 }
 
 impl Search {
-    pub fn new(at: Pos2) -> Self {
-        Self { text: String::new(), pick: 0, group: None, at, opened: false }
+    pub fn new(at: Pos2, away: bool) -> Self {
+        Self { text: String::new(), pick: 0, group: None, at, away, opened: false }
     }
 
     /// `selected` is the name of the node to add after, if any.
     pub fn ui(&mut self, ctx: &egui::Context, graph: Rect, selected: Option<&str>) -> Did {
         let all = find(&self.text);
-        let shown: Vec<Kind> = all.iter().copied().filter(|k| self.group.is_none_or(|g| g == k.group())).collect();
         let mut did = Did::Nothing;
-        let (up, down, after, add, close) = ctx.input_mut(|i| {
+        let (up, down, left, right, after, add, close) = ctx.input_mut(|i| {
             let mut key = |m, k| i.consume_key(m, k);
             (
                 key(Modifiers::NONE, Key::ArrowUp),
                 key(Modifiers::NONE, Key::ArrowDown),
+                key(Modifiers::NONE, Key::ArrowLeft),
+                key(Modifiers::NONE, Key::ArrowRight),
                 key(Modifiers::SHIFT, Key::Enter),
                 key(Modifiers::NONE, Key::Enter),
                 key(Modifiers::NONE, Key::Escape),
             )
         });
+        // Left and Right go through the categories that have something to show.
+        if left || right {
+            let has = |g: &&str| all.iter().any(|k| k.group() == *g);
+            let mut groups = vec![None];
+            groups.extend(GROUPS.iter().copied().filter(|g| has(g)).map(Some));
+            let at = groups.iter().position(|g| *g == self.group).unwrap_or(0);
+            self.group = groups[(at + if right { 1 } else { groups.len() - 1 }) % groups.len()];
+            self.pick = 0;
+        }
+        let shown: Vec<Kind> = all.iter().copied().filter(|k| self.group.is_none_or(|g| g == k.group())).collect();
         let last = shown.len().saturating_sub(1);
         self.pick = self.pick.min(last);
         if up {
@@ -69,7 +82,7 @@ impl Search {
         if close {
             did = Did::Close;
         } else if let Some(k) = shown.get(self.pick).filter(|_| add || after) {
-            did = Did::Add(*k, after && selected.is_some());
+            did = Did::Add(*k, (after || self.away) && selected.is_some());
         }
 
         let width = (graph.width() - 48.0).clamp(420.0, 680.0);
@@ -148,10 +161,15 @@ impl Search {
                         ui.spacing_mut().interact_size.y = 18.0;
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let after = selected.map(|s| format!("ADD AFTER {s}"));
+                        let (enter, shift) = match after {
+                            Some(a) if self.away => (a, None),
+                            a if self.away => ("ADD".into(), a),
+                            a => ("ADD AT CURSOR".into(), a),
+                        };
                         let keys = [
-                            ("UP/DOWN", Some("MOVE".to_owned())),
-                            ("ENTER", Some("ADD AT CURSOR".into())),
-                            ("SHIFT+ENTER", after),
+                            ("ARROWS", Some("MOVE".to_owned())),
+                            ("ENTER", Some(enter)),
+                            ("SHIFT+ENTER", shift),
                             ("ESC", Some("CLOSE".into())),
                         ];
                         for (key, what) in keys {

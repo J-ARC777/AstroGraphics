@@ -2,12 +2,13 @@
 
     cargo run --release -- image.tif
 
-A node-based image editor for TIFF and FITS. M4 state: a real graph that cooks on the GPU, with A/B and AOI
-previews, a command line, project files, stretches, star detection, masks, merging and StarNet.
+A node-based image editor for TIFF and FITS. M4 state, plus subgraphs one can work in and keys for the
+graph: it cooks on the GPU, with A/B and AOI previews, a command line, project files, stretches, star detection,
+masks, merging and StarNet.
 
 | Group | Nodes |
 | --- | --- |
-| BUFFER / IO | Read, Write |
+| BUFFER / IO | Read File, Input (inside subgraphs), Write |
 | ADJUST, FILTER, CHANNEL | Exposure, Curves, Gauss Blur, StarNet, Layer Blend, Pixel Math |
 | STRETCH | MTF, GHS, Asinh |
 | ANALYSIS | Star Detect |
@@ -15,21 +16,35 @@ previews, a command line, project files, stretches, star detection, masks, mergi
 
 ## Use
 
-- Drop an image on the window or press Ctrl+O. It goes into the Read node that feeds the selected node.
+- Drop an image on the window or press Ctrl+O. It gets a subgraph of its own, named after the file, and that opens.
+  The main graph shows one node per image. Dropping an image that is already there opens its subgraph again.
+- To read a file directly where you are, add a Read File node and press OPEN FILE.
 - Drag from socket to socket to wire nodes. Drag a wire off an input to disconnect it. Right-click to add a node.
-- Tab over the graph opens the node search. Enter adds the node at the cursor, Shift+Enter puts it after the
-  selected node.
-- V, B and F on a node view, bypass and freeze it. A frozen node keeps its result while you change things above it.
+- Tab over the graph opens the node search. The arrow keys choose a node and its group. Enter adds the
+  node at the cursor, Shift+Enter puts it after the selected node. With the mouse elsewhere, Enter does that too.
+- V, B and F view, bypass and freeze the selected node; so do the flags on it. A frozen node keeps its result while you change things above it.
 - Curves: click to add a point, drag to move it, right-click to remove it.
 - Write never runs by itself. Press EXPORT (Ctrl+E). It will not overwrite a file that a Read node uses.
 - Ctrl+Z undoes every graph change; a whole drag is one step. F5 cooks again and rereads changed files. Esc cancels.
-- A compares the viewed node with a reference: drag the line. Left and Right step the reference along the chain.
+- \ compares the viewed node with a reference: drag the line. Left and Right step the reference along the chain.
+  T makes the selected node the reference, and T again drops it. It must come from the same image.
   `compare_halves` shows both side by side instead.
-- Q shows the selected node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
+- Alt+Shift+A shows the selected node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
 - Ctrl+S saves a project (`.nodegraph`, a text file). Images are linked, not copied.
 
+- H fits the image and the graph. The arrow keys select the next node, except Left and Right during A/B.
 - Click with Shift, or drag with Shift over empty graph, to select several nodes.
 - APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.
+
+## Subgraphs
+
+I or a double-click opens the selected subgraph, and U goes back out. The names above the graph show where you are.
+Every level has its own viewed node. From outside, a subgraph shows only its output: the last node of the stack,
+marked OUT. "Set as output" on a node inside chooses another one, and the same again returns to the last one.
+What comes in from outside arrives at Input nodes; add or delete them to change the subgraph's inputs. Write nodes
+exist in the main graph only. The filmstrip lists every subgraph at every level: click to view, double-click to open.
+
+A merged subgraph opens too. Inside, you see its live nodes; outside it keeps its pixels until RE-RUN.
 
 ## Merging
 
@@ -64,6 +79,9 @@ The ` key moves to it. The console shows every edit as a command, and each can b
     pm "G = min(G, (R + B) / 2)"
     connect star_mask_1 curves_1:2
     merge exposure_1 curves_1
+    import "D:\images\m42.tif"
+    into
+    up
 
 ## How it works
 
@@ -73,7 +91,7 @@ The ` key moves to it. The console shows every edit as a command, and each can b
 | `expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
 | `cli.rs`, `search.rs` | Command line and node search |
 | `project.rs`, `settings.rs` | Project files, and what the app remembers on this computer |
-| `merge.rs` | Merged nodes and subgraphs |
+| `merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
 | `stretch.rs`, `stars.rs` | Stretch curves; star detection and star masks (on the CPU) |
 | `starnet.rs` | Runs the user's StarNet |
 | `viewer.rs` | Image view, A/B and AOI |

@@ -36,6 +36,7 @@ const USAGE: &[&str] = &[
     "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
     "connect <node> <node>[:input]",
     "disconnect <node>[:input]",
+    "import <image>     output <node>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
     "open <file>     save <file>     export [node]",
@@ -124,6 +125,8 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "view" => Edit::View(one()?),
         "bypass" => Edit::Bypass(one()?),
         "freeze" => Edit::Freeze(one()?),
+        "output" => Edit::Output(one()?),
+        "import" if !rest.is_empty() => Edit::Import(unquote(rest).into()),
         "add_row" => Edit::AddRow(one()?),
         "remove_row" => {
             count(2..=2)?;
@@ -219,6 +222,8 @@ mod tests {
             Edit::View(2),
             Edit::Bypass(2),
             Edit::Freeze(2),
+            Edit::Output(2),
+            Edit::Import(r"D:\my images\m 42.tif".into()),
             Edit::AddRow(4),
             Edit::RemoveRow { id: 4, row: 1 },
             Edit::DeleteAll(vec![1, 2]),
@@ -240,7 +245,7 @@ mod tests {
     fn short_forms_work() {
         assert_eq!(line("UNDO"), Ok(Line::Cmd(Cmd::Undo)));
         assert_eq!(line("delete"), Ok(Line::Cmd(Cmd::Delete)));
-        assert_eq!(line("connect read_1 write_1"), Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0 })));
+        assert_eq!(line("connect read_file_1 write_1"), Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0 })));
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
         assert_eq!(line("set layer_blend_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
@@ -261,9 +266,9 @@ mod tests {
             ("set pixel_math_1.expression v +", "not finished"),
             ("set curves_1.curve 0,0 1", "list of points"),
             ("set exposure_1.mix 3", "from 0 to 1"),
-            ("connect read_1 write_1:0", "usage: connect"),
-            ("move read_1 1", "usage: move"),
-            ("move read_1 inf 0", "usage: move"),
+            ("connect read_file_1 write_1:0", "usage: connect"),
+            ("move read_file_1 1", "usage: move"),
+            ("move read_file_1 inf 0", "usage: move"),
         ] {
             let e = line(s).unwrap_err();
             assert!(e.contains(part), "{s}: {e}");

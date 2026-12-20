@@ -56,6 +56,12 @@ impl Play {
                     acts.extend((1..=20).map(|i| moved(a.lerp(b, i as f32 / 20.0))));
                     acts.push_back(button(b, PointerButton::Primary, false));
                 }
+                "dclick" => {
+                    acts.push_back(moved(at(1)));
+                    for _ in 0..2 {
+                        acts.extend([true, false].map(|on| button(at(1), PointerButton::Primary, on)));
+                    }
+                }
                 "move" => acts.push_back(moved(at(1))),
                 "type" => acts.push_back(Act::Input(vec![Event::Text(line[4..].trim().into())])),
                 "key" => {
@@ -65,6 +71,7 @@ impl Play {
                         modifiers |= match *w {
                             "ctrl" => Modifiers::CTRL | Modifiers::COMMAND,
                             "shift" => Modifiers::SHIFT,
+                            "alt" => Modifiers::ALT,
                             other => panic!("unknown key {other}"),
                         };
                     }
