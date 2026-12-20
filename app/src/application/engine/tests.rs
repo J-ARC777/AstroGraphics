@@ -2,7 +2,10 @@
 use std::sync::OnceLock;
 
 use super::*;
-use crate::application::graph::doc::{Edit, History, MODES};
+use crate::application::graph::doc::{Edit, History, KINDS, Value};
+use crate::application::math::{curve_at, gaussian, slopes};
+use crate::nodes::channel::blend::MODES;
+use crate::nodes::stretch::{asinh::asinh, ghs::Ghs};
 
 fn wait<T>(f: impl Future<Output = T>) -> T {
     let mut f = std::pin::pin!(f);
@@ -764,28 +767,28 @@ fn stretches_match_the_formulas_and_are_neutral_at_first() {
     let at = |c: usize, i: usize| img.data[c][i] as f64;
 
     let d = node(&f, Kind::Mtf, &[(0, num(0.1)), (1, num(0.02)), (2, num(0.9))]);
-    let t = stretch::Mtf { shadows: 0.1f32 as f64, midtones: 0.02f32 as f64, highlights: 0.9f32 as f64 };
+    let t = Mtf { shadows: 0.1f32 as f64, midtones: 0.02f32 as f64, highlights: 0.9f32 as f64 };
     close(&render(&e, &d, 6).unwrap(), |c, i| t.at(at(c, i)) as f32, 2e-5);
 
     for b in [-3.0, -1.0, 0.0, 1.5, 8.0] {
         let p = [3.0, b, 0.2, 0.05, 0.7];
         let edits: Vec<_> = p.iter().enumerate().map(|(i, v)| (i, num(*v))).filter(|e| e.1 != num(0.0)).collect();
         let d = node(&f, Kind::Ghs, &edits);
-        let g = stretch::Ghs::new(3.0, b as f64, 0.2, 0.05, 0.7);
+        let g = Ghs::new(3.0, b as f64, 0.2, 0.05, 0.7);
         close(&render(&e, &d, 6).unwrap(), |c, i| g.at(at(c, i)) as f32, 3e-5);
     }
 
     let d = node(&f, Kind::Asinh, &[(0, num(5.0)), (2, Value::Choice(1))]);
-    close(&render(&e, &d, 6).unwrap(), |c, i| stretch::asinh(5.0, at(c, i)) as f32, 2e-5);
+    close(&render(&e, &d, 6).unwrap(), |c, i| asinh(5.0, at(c, i)) as f32, 2e-5);
     let d = node(&m, Kind::Asinh, &[(0, num(5.0))]);
-    close(&render(&e, &d, 6).unwrap(), |c, i| stretch::asinh(5.0, mono.data[c][i] as f64) as f32, 2e-5);
+    close(&render(&e, &d, 6).unwrap(), |c, i| asinh(5.0, mono.data[c][i] as f64) as f32, 2e-5);
 
     // Keeping colors: channel ratios stay, and the brightness follows the curve.
     let d = node(&f, Kind::Asinh, &[(0, num(5.0)), (1, num(0.05))]);
     let got = render(&e, &d, 6).unwrap();
     let light = |p: &Planes, i: usize| 0.2126 * p.data[0][i] + 0.7152 * p.data[1][i] + 0.0722 * p.data[2][i];
     for i in (0..img.data[0].len()).filter(|i| light(&img, *i) > 0.1) {
-        let want = stretch::asinh(5.0, (light(&img, i) as f64 - 0.05) / 0.95) as f32;
+        let want = asinh(5.0, (light(&img, i) as f64 - 0.05) / 0.95) as f32;
         assert!((light(&got, i) - want).abs() < 3e-5, "pixel {i}");
         let factor = want / (light(&img, i) - 0.05);
         assert!((got.data[0][i] - (img.data[0][i] - 0.05) * factor).abs() < 1e-4, "pixel {i}");
@@ -1171,10 +1174,10 @@ fn neutral_new_nodes_change_no_bit() {
         assert!(render(&e, &d, id).unwrap().data == grey.data, "{}", kind.name());
     }
     // And with the mix at 0, nothing changes anything.
-    for s in crate::application::spec::SPECS.iter().filter(|s| s.kind.has_strip() && s.kind != Kind::LumInsert) {
-        let (mut d, id) = only(&f, s.kind, &[]);
+    for k in KINDS.into_iter().filter(|k| k.has_strip() && !matches!(k, Kind::LumInsert | Kind::StarNet)) {
+        let (mut d, id) = only(&f, k, &[]);
         d.node_mut(id).unwrap().mix = 0.0;
-        assert!(render(&e, &d, id).unwrap().data == img.data, "{}", s.name);
+        assert!(render(&e, &d, id).unwrap().data == img.data, "{}", k.name());
     }
 }
 
@@ -1189,7 +1192,7 @@ fn small_filters_match_a_direct_search() {
     };
     for r in [1, 2, 3] {
         let (d, id) = only(&f, Kind::Median, &[("radius", F(r as f32))]);
-        close(&render(&e, &d, id).unwrap(), |c, i| filters::median(&mut near(c, i, r)), 0.0);
+        close(&render(&e, &d, id).unwrap(), |c, i| median(&mut near(c, i, r)), 0.0);
     }
     let (d, id) = only(&f, Kind::BoxBlur, &[("radius", F(2.0))]);
     close(&render(&e, &d, id).unwrap(), |c, i| near(c, i, 2).iter().sum::<f32>() / 25.0, 1e-5);
@@ -1339,7 +1342,7 @@ fn a_gradient_comes_off() {
     }
     let (d, id) = only(&f, Kind::Neutralize, &[]);
     let got = render(&e, &d, id).unwrap();
-    let mids: Vec<f32> = got.data.into_iter().map(|mut p| filters::median(&mut p)).collect();
+    let mids: Vec<f32> = got.data.into_iter().map(|mut p| median(&mut p)).collect();
     assert!((mids[0] - mids[2]).abs() < 1e-3, "{mids:?}");
 }
 
@@ -1362,13 +1365,20 @@ fn masks_have_their_shape() {
     at(Kind::ColorRange, &[("invert", C(1))], &[(20, 50, 0.0), (180, 50, 1.0)]);
 }
 
-/// Every new node, cooked in strips, in part and with other nodes around it, gives the same bits.
+/// Every node, cooked in strips, in part and with other nodes around it, gives the same bits.
 #[test]
-fn parts_of_every_new_node_are_the_same_as_in_the_whole() {
+fn parts_of_every_node_are_the_same_as_in_the_whole() {
     let (f, _) = picture("new-parts", [403, 301]);
     let e = engine(1 << 30);
-    for s in crate::application::spec::SPECS.iter().filter(|s| !matches!(s.kind, Kind::Combine | Kind::LumInsert)) {
-        let mut params: Vec<(&str, Value)> = match s.kind {
+    // Those that need one image and nothing else.
+    let alone = |k: &Kind| {
+        let s = k.spec();
+        let more = matches!(k, Kind::StarNet | Kind::Write | Kind::Combine | Kind::LumInsert);
+        s.inputs.first() == Some(&Ty::Image) && s.output != Some(Ty::Points) && !more
+    };
+    for kind in KINDS.into_iter().filter(alone) {
+        let s = kind.spec();
+        let mut params: Vec<(&str, Value)> = match kind {
             Kind::HueCurves => vec![("saturation", Value::Curve(vec![[0.0, 0.5], [0.4, 0.9], [1.0, 0.5]]))],
             Kind::Rotate => vec![("angle", F(11.0)), ("flip", C(1))],
             Kind::Crop => vec![("left", F(0.2)), ("bottom", F(0.9))],
@@ -1379,11 +1389,11 @@ fn parts_of_every_new_node_are_the_same_as_in_the_whole() {
         if let Some(p) = s.params.first()
             && let crate::application::graph::doc::ParamKind::Float { max, default, .. } = p.kind
             && !params.iter().any(|q| q.0 == p.name)
-            && !matches!(s.kind, Kind::Median | Kind::Deconvolve | Kind::Rotate)
+            && !matches!(kind, Kind::Median | Kind::Deconvolve | Kind::Rotate)
         {
             params.push((p.name, F(default + (max - default) * 0.1)));
         }
-        let (mut d, id) = only(&f, s.kind, &params);
+        let (mut d, id) = only(&f, kind, &params);
         let last = d.add(Kind::Exposure, Default::default());
         let n = d.node_mut(last).unwrap();
         (n.inputs[0], n.params[0]) = (Some(id), F(0.3));

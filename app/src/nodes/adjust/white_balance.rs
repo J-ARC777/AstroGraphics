@@ -1,0 +1,31 @@
+//! White Balance: one gain for each channel.
+use crate::nodes::prelude::*;
+
+pub const NODE: Spec = Spec {
+    name: "WHITE BALANCE",
+    group: "ADJUST",
+    about: "Makes the image warmer or cooler, and corrects green or magenta casts.",
+    words: "temperature tint color cast",
+    params: &[
+        float("temperature", -100.0, 100.0, 0.0, 1),
+        float("tint", -100.0, 100.0, 0.0, 1),
+        float("red", 0.1, 4.0, 1.0, 3),
+        float("green", 0.1, 4.0, 1.0, 3),
+        float("blue", 0.1, 4.0, 1.0, 3),
+    ],
+    only_color: true,
+    work: Work::Pixel(Pixel {
+        names: &["r", "g", "b"],
+        args,
+        code: "fn pixel(v: vec3f, p: vec2u) -> vec3f { return v * vec3f($r, $g, $b); }",
+    }),
+    ..OP
+};
+
+fn args(n: &Node, _: &At) -> Option<Vec<f32>> {
+    // One step of 100 is a stop between red and blue, or half a stop of green.
+    let (t, g) = (n.float(0) / 200.0, n.float(1) / 200.0);
+    let gains = [t.exp2() * n.float(2), (-g).exp2() * n.float(3), (-t).exp2() * n.float(4)];
+    let grey = gains[0] * 0.2126 + gains[1] * 0.7152 + gains[2] * 0.0722;
+    (gains != [1.0; 3]).then(|| gains.map(|v| v / grey).into()) // grey keeps its brightness
+}

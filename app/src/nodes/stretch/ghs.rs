@@ -1,40 +1,27 @@
-//! The math of the stretch nodes, written from the published formulas. The shader gets numbers that are
-//! worked out here once; the functions also serve tests, StarNet's linear input and APPLY AS NODE.
-//!
-//! None of them clamps. Outside their range the curves go on in a straight line.
-use crate::application::graph::doc::{Kind, Node};
+//! GHS Stretch: the generalized hyperbolic stretch, from its published formulas.
+use crate::nodes::prelude::*;
 
-/// Midtones transfer function between a black point and a white point.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Mtf {
-    pub shadows: f64,
-    pub midtones: f64,
-    pub highlights: f64,
-}
-
-impl Mtf {
-    fn scale(&self) -> f64 {
-        1.0 / (self.highlights - self.shadows).max(1e-6)
-    }
-
-    pub fn at(&self, v: f64) -> f64 {
-        let (m, x) = (self.midtones, (v - self.shadows) * self.scale());
-        if m == 0.5 {
-            x
-        } else if x <= 0.0 {
-            x * (1.0 - m) / m
-        } else if x >= 1.0 {
-            1.0 + (x - 1.0) * m / (1.0 - m)
-        } else {
-            (m - 1.0) * x / ((2.0 * m - 1.0) * x - m)
-        }
-    }
-
-    /// The value that [`Mtf::at`] turns into `y`.
-    pub fn back(&self, y: f64) -> f64 {
-        Mtf { shadows: 0.0, midtones: 1.0 - self.midtones, highlights: 1.0 }.at(y) / self.scale() + self.shadows
-    }
-}
+pub const NODE: Spec = Spec {
+    name: "GHS STRETCH",
+    group: "STRETCH",
+    about: "Adds contrast around one brightness and protects the shadows and highlights.",
+    words: "generalized hyperbolic linear contrast",
+    params: &[
+        float("stretch", 0.0, 10.0, 0.0, 2),
+        float("focus", -5.0, 15.0, 0.0, 2),
+        dark("symmetry", 0.0, 1.0, 0.0, 4),
+        float("shadows", 0.0, 1.0, 0.0, 4),
+        float("highlights", 0.0, 1.0, 1.0, 4),
+        choice("color", &["Per channel", "Keep color"]),
+    ],
+    work: Work::Pixel(Pixel {
+        names: &["keep", "d", "b", "sp", "lp", "hp", "low", "low_slope", "high", "high_slope", "first", "scale"],
+        args,
+        code: CODE,
+    }),
+    panel: Some(Panel { shows_input: true, draw: panel }),
+    ..OP
+};
 
 /// Generalized hyperbolic stretch. `d` is how strong, `b` how local, `sp` the brightness that gains most.
 /// Below `lp` and above `hp` it is a straight line.
@@ -99,54 +86,74 @@ impl Ghs {
     }
 }
 
-/// Asinh stretch of a value that has its black point at 0 already.
-pub fn asinh(stretch: f64, x: f64) -> f64 {
-    let beta = stretch.exp_m1();
-    if beta == 0.0 { x } else { (beta * x).asinh() / beta.asinh() }
+fn of(n: &Node) -> Ghs {
+    let [d, b, sp, lp, hp] = [0, 1, 2, 3, 4].map(|i| n.float(i) as f64);
+    Ghs::new(d, b, sp, lp, hp)
 }
 
-/// Numbers for the shader: which function, whether to keep colors, then its own.
-pub fn args(n: &Node) -> Vec<f32> {
-    let p = |i: usize| n.float(i) as f64;
-    let (function, color, own) = match n.kind {
-        Kind::Mtf => {
-            let t = Mtf { shadows: p(0), midtones: p(1), highlights: p(2) };
-            (0, false, vec![t.shadows, t.midtones, t.scale()])
-        }
-        Kind::Ghs => {
-            let g = Ghs::new(p(0), p(1), p(2), p(3), p(4));
-            let (low, high) = (g.sp - g.lp, g.hp - g.sp);
-            let ends = [-g.area(low), g.slope(low), g.area(high), g.slope(high)];
-            let first = g.raw(0.0);
-            let scale = if g.d == 0.0 { 1.0 } else { 1.0 / (g.raw(1.0) - first) };
-            let mut all = vec![g.d, g.b, g.sp, g.lp, g.hp];
-            all.extend(ends);
-            all.extend([first, scale]);
-            (1, n.choice(5) == 1, all)
-        }
-        Kind::Asinh => {
-            let beta = p(0).exp_m1();
-            let scale = if beta == 0.0 { 1.0 } else { 1.0 / beta.asinh() };
-            (2, n.choice(2) == 0, vec![beta, p(1), 1.0 / (1.0 - p(1)), scale])
-        }
-        _ => unreachable!("not a stretch node"),
-    };
-    [function as f32, color as u32 as f32].into_iter().chain(own.into_iter().map(|v| v as f32)).collect()
+/// The shader gets numbers that are worked out here once.
+fn args(n: &Node, _: &At) -> Option<Vec<f32>> {
+    let g = of(n);
+    let (low, high) = (g.sp - g.lp, g.hp - g.sp);
+    let first = g.raw(0.0);
+    let scale = if g.d == 0.0 { 1.0 } else { 1.0 / (g.raw(1.0) - first) };
+    let mut all = vec![n.choice(5) as f64, g.d, g.b, g.sp, g.lp, g.hp];
+    all.extend([-g.area(low), g.slope(low), g.area(high), g.slope(high), first, scale]);
+    Some(all.into_iter().map(|v| v as f32).collect())
+}
+
+const CODE: &str = r"
+// The area under the contrast curve, from the symmetry point out.
+fn ghs_area(u: f32) -> f32 {
+    let d = $d * u;
+    let b = $b;
+    if (b == 0.0) { return 1.0 - exp(-d); }
+    if (b == -1.0) { return log(1.0 + d); }
+    if (b < 0.0) { return (1.0 - pow(1.0 - b * d, (b + 1.0) / b)) / (b + 1.0); }
+    return 1.0 - pow(1.0 + b * d, -1.0 / b);
+}
+fn ghs(v: f32) -> f32 {
+    if ($d == 0.0) { return v; }
+    var o: f32;
+    if (v < $lp) { o = $low + $low_slope * (v - $lp); }
+    else if (v < $sp) { o = -ghs_area($sp - v); }
+    else if (v < $hp) { o = ghs_area(v - $sp); }
+    else { o = $high + $high_slope * (v - $hp); }
+    return (o - $first) * $scale;
+}
+fn pixel(v: vec3f, p: vec2u) -> vec3f {
+    if ($keep != 0.0 && is_color()) {
+        // One factor for all three channels keeps their ratios.
+        let l = luminance(v);
+        let s = ghs(l);
+        if (s == l) { return v; } // no rounding when nothing changes
+        if (l > 1e-9) { return v * (s / l); }
+    }
+    return vec3f(ghs(v.x), ghs(v.y), ghs(v.z));
+}
+";
+
+fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
+    let a = Area::tone(ui, behind);
+    let g = of(n);
+    let f = |x: f32| g.at(x as f64) as f32;
+    a.curve(&f);
+    a.readout(&f);
+    // The limits sit in the corners that the curve leaves free.
+    let [sp, lp, hp] = [2, 3, 4].map(|i| n.float(i));
+    a.line(lp);
+    a.line(hp);
+    match a.handles(ui, &[([sp, f(sp)], "symmetry"), ([lp, 1.0], "shadows"), ([hp, 0.0], "highlights")]) {
+        Some((0, [x, _])) => vec![(2, x)],
+        Some((1, [x, _])) => vec![(3, x.min(sp))],
+        Some((_, [x, _])) => vec![(4, x.max(sp))],
+        None => vec![],
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mtf_hits_its_targets_and_turns_around() {
-        let t = Mtf { shadows: 0.01, midtones: 0.02, highlights: 0.9 };
-        assert!(t.at(0.01).abs() < 1e-12 && (t.at(0.9) - 1.0).abs() < 1e-12);
-        assert!((t.at(0.01 + 0.02 * 0.89) - 0.5).abs() < 1e-12, "the midtones value becomes one half");
-        for v in [-0.3, 0.0, 0.0101, 0.2, 0.89, 1.7] {
-            assert!((t.back(t.at(v)) - v).abs() < 1e-9, "{v}");
-        }
-    }
 
     #[test]
     fn ghs_is_smooth_rising_and_keeps_both_ends() {

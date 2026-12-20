@@ -184,7 +184,7 @@ fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
         };
     }
     let name = |i: usize| {
-        let row = if n.kind == Kind::Blend { format!("{}", i / 2 + 1) } else { String::new() };
+        let row = if n.rows() > 0 { format!("{}", i / 2 + 1) } else { String::new() };
         format!("{}{row}", n.param(i).name)
     };
     let names: Vec<String> = (0..n.params.len()).map(name).collect();

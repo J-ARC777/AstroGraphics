@@ -1,0 +1,217 @@
+//! The nodes, one file each, in folders like the groups of the menu. [`prelude`] tells how to write one.
+pub mod prelude;
+
+pub mod io {
+    pub mod group;
+    pub mod input;
+    pub mod read;
+    pub mod write;
+}
+pub mod adjust {
+    pub mod background;
+    pub mod bit_depth;
+    pub mod black_white;
+    pub mod color_balance;
+    pub mod crop;
+    pub mod curves;
+    pub mod exposure;
+    pub mod hsl;
+    pub mod hue_curves;
+    pub mod invert;
+    pub mod levels;
+    pub mod local_contrast;
+    pub mod math;
+    pub mod neutralize;
+    pub mod remove_green;
+    pub mod resample;
+    pub mod rotate;
+    pub mod saturation;
+    pub mod shadows_highlights;
+    pub mod vignette;
+    pub mod white_balance;
+}
+pub mod filter {
+    pub mod blur;
+    pub mod box_blur;
+    pub mod deconvolve;
+    pub mod glow;
+    pub mod high_pass;
+    pub mod maximum;
+    pub mod minimum;
+    pub mod motion_blur;
+    pub mod starnet;
+    pub mod surface_blur;
+    pub mod unsharp;
+    pub mod wavelets;
+}
+pub mod noise {
+    pub mod add_noise;
+    pub mod denoise;
+    pub mod median;
+}
+pub mod stretch {
+    pub mod asinh;
+    pub mod ghs;
+    pub mod mtf;
+}
+pub mod channel {
+    pub mod blend;
+    pub mod combine;
+    pub mod extract;
+    pub mod lum_insert;
+    pub mod mixer;
+}
+pub mod mask {
+    pub mod color_range;
+    pub mod linear_gradient;
+    pub mod luma;
+    pub mod mask_merge;
+    pub mod mask_refine;
+    pub mod radial_gradient;
+    pub mod star_mask;
+}
+pub mod analysis {
+    pub mod stars;
+}
+
+use crate::application::spec::Spec;
+
+macro_rules! nodes {
+    ($($kind:ident = $($file:ident)::+),* $(,)?) => {
+        /// A kind of node.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Kind {
+            $($kind,)*
+            /// A subgraph or merged run. Made from other nodes, never added by itself.
+            Group,
+        }
+
+        /// The kinds that can be added, in menu order.
+        pub const KINDS: [Kind; [$(Kind::$kind),*].len()] = [$(Kind::$kind),*];
+
+        /// What each kind declares, by its number.
+        pub static SPECS: [Spec; KINDS.len() + 1] = [$($($file)::+::NODE,)* io::group::NODE];
+    };
+}
+
+// The order here is the order in the menus.
+nodes! {
+    Read = io::read,
+    Input = io::input,
+    Write = io::write,
+    Exposure = adjust::exposure,
+    Curves = adjust::curves,
+    Math = adjust::math,
+    Levels = adjust::levels,
+    ShadowsHighlights = adjust::shadows_highlights,
+    LocalContrast = adjust::local_contrast,
+    WhiteBalance = adjust::white_balance,
+    Saturation = adjust::saturation,
+    Hsl = adjust::hsl,
+    HueCurves = adjust::hue_curves,
+    ColorBalance = adjust::color_balance,
+    RemoveGreen = adjust::remove_green,
+    BlackWhite = adjust::black_white,
+    Invert = adjust::invert,
+    Background = adjust::background,
+    Neutralize = adjust::neutralize,
+    Vignette = adjust::vignette,
+    Crop = adjust::crop,
+    Rotate = adjust::rotate,
+    Resample = adjust::resample,
+    BitDepth = adjust::bit_depth,
+    Blur = filter::blur,
+    StarNet = filter::starnet,
+    BoxBlur = filter::box_blur,
+    MotionBlur = filter::motion_blur,
+    SurfaceBlur = filter::surface_blur,
+    Minimum = filter::minimum,
+    Maximum = filter::maximum,
+    Unsharp = filter::unsharp,
+    HighPass = filter::high_pass,
+    Wavelets = filter::wavelets,
+    Deconvolve = filter::deconvolve,
+    Glow = filter::glow,
+    Denoise = noise::denoise,
+    Median = noise::median,
+    AddNoise = noise::add_noise,
+    Mtf = stretch::mtf,
+    Ghs = stretch::ghs,
+    Asinh = stretch::asinh,
+    Blend = channel::blend,
+    Extract = channel::extract,
+    Combine = channel::combine,
+    Mixer = channel::mixer,
+    LumInsert = channel::lum_insert,
+    Luma = mask::luma,
+    StarMask = mask::star_mask,
+    MaskMerge = mask::mask_merge,
+    MaskRefine = mask::mask_refine,
+    LinearGradient = mask::linear_gradient,
+    RadialGradient = mask::radial_gradient,
+    ColorRange = mask::color_range,
+    Stars = analysis::stars,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prelude::*;
+    use super::{KINDS, SPECS};
+    use crate::application::params::Param;
+
+    #[test]
+    fn names_and_groups_are_in_order() {
+        let mut ids: Vec<String> = KINDS.iter().map(|k| k.id()).collect();
+        assert!(KINDS.iter().all(|k| Kind::from_id(&k.id()) == Some(*k) && GROUPS.contains(&k.group())));
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), KINDS.len(), "two nodes have the same name");
+        for s in &SPECS {
+            assert!(!s.about.is_empty() && !s.words.is_empty(), "{}", s.name);
+            let defaults_fit = |p: &Param| p.check(&p.default()).is_ok();
+            assert!(s.params.iter().all(defaults_fit), "{}", s.name);
+        }
+    }
+
+    #[test]
+    fn every_extreme_gives_usable_numbers() {
+        let m = Measured {
+            median: vec![0.1; 3],
+            noise: vec![0.01; 3],
+            small: Planes { size: [8, 6], data: vec![vec![0.1; 48]; 3], depth: "32F" },
+        };
+        for kind in KINDS {
+            let ends = |p: &Param| match p.kind {
+                ParamKind::Float { min, max, .. } => vec![Value::Float(min), Value::Float(max)],
+                ParamKind::Choice(o) => (0..o.len()).map(Value::Choice).collect(),
+                _ => vec![],
+            };
+            let all = kind.params().iter().enumerate().flat_map(|(i, p)| ends(p).into_iter().map(move |v| (i, v)));
+            for change in std::iter::once(None).chain(all.map(Some)) {
+                let mut n = Node::new(kind, "X".into(), Default::default());
+                change.iter().for_each(|(i, v)| n.params[*i] = v.clone());
+                for scale in [1.0, 4.0, 64.0] {
+                    let at = At { scale, full: [640, 480], look: Some(&m) };
+                    let numbers: Vec<f32> = match kind.spec().work {
+                        Work::Pixel(p) | Work::StarNet(p) => (p.args)(&n, &at).unwrap_or_default(),
+                        Work::Layers(_, f) => f(&n).into_iter().flat_map(|l| l.args).collect(),
+                        Work::Measured(_, f) => f(&n, &m).0,
+                        Work::Passes(f) => {
+                            let mut c = Chain::default();
+                            f(&n, &at, &mut c);
+                            c.passes.into_iter().flat_map(|p| p.args).collect()
+                        }
+                        Work::Geometry(f) => {
+                            let w = f(&n, [640, 480]);
+                            assert!(w.size.iter().all(|v| *v >= 1));
+                            w.m.into_iter().flatten().chain(w.t).collect()
+                        }
+                        _ => vec![],
+                    };
+                    let name = kind.name();
+                    assert!(numbers.iter().all(|v| v.is_finite()), "{name} {change:?} at {scale}: {numbers:?}");
+                }
+            }
+        }
+    }
+}

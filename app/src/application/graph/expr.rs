@@ -431,7 +431,7 @@ impl Program {
         self.parts().iter().map(|(_, e)| e.0.len()).sum()
     }
 
-    /// Shader code to go after `kernels.wgsl`. Appends the numbers it uses to `args`, which must
+    /// Shader code to go after `nodes.wgsl`. Appends the numbers it uses to `args`, which must
     /// start with the preview scale and the full image size.
     pub fn shader(&self, args: &mut Vec<f32>) -> String {
         let call = |i: usize, c: usize| format!("e{i}({c}u, in0, in1, in2, place)");

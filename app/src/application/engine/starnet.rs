@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::application::engine::stretch::Mtf;
 use crate::application::io::image_io::{self, Planes};
+use crate::application::math::Mtf;
 
 pub struct Job<'a> {
     pub program: &'a Path,

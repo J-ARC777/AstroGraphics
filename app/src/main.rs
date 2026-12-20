@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Node-based image editor: graph, GPU engine and the window around them.
 mod application;
+mod nodes;
 
 use std::path::PathBuf;
 use std::sync::Arc;

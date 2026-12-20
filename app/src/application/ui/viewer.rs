@@ -588,7 +588,7 @@ mod tests {
             Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
         s.reset(&stats);
         let [shadows, midtones, highlights] = s.as_node().map(f64::from);
-        let node = crate::application::engine::stretch::Mtf { shadows, midtones, highlights };
+        let node = crate::application::math::Mtf { shadows, midtones, highlights };
         let [lo, hi, mid] = s.params();
         for v in [0.011f32, 0.012, 0.05, 0.4, 1.0] {
             let view = mtf(mid[0], (v - lo[0]) / (hi[0] - lo[0]));

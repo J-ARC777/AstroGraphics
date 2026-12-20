@@ -6,469 +6,17 @@ use std::sync::Arc;
 
 use egui::{Pos2, pos2, vec2};
 
-use crate::application::graph::expr::Program;
 use crate::application::graph::merge::Group;
-use crate::application::spec::{Spec, Work};
-use crate::application::ui::graph_view::{Class, Ty};
+pub use crate::application::params::{Param, ParamKind, Value};
+pub use crate::application::spec::GROUPS;
+use crate::application::spec::Ty;
+use crate::application::spec::Work;
+pub use crate::nodes::{KINDS, Kind};
 
 pub type NodeId = u32;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Kind {
-    Read,
-    Exposure,
-    Curves,
-    Blur,
-    Blend,
-    Write,
-    Math,
-    Mtf,
-    Ghs,
-    Asinh,
-    Stars,
-    StarMask,
-    Luma,
-    MaskMerge,
-    MaskRefine,
-    StarNet,
-    // The ones in `nodes.rs`.
-    Levels,
-    ShadowsHighlights,
-    LocalContrast,
-    WhiteBalance,
-    Saturation,
-    Hsl,
-    HueCurves,
-    ColorBalance,
-    RemoveGreen,
-    BlackWhite,
-    Invert,
-    Background,
-    Neutralize,
-    Vignette,
-    Crop,
-    Rotate,
-    Resample,
-    BitDepth,
-    BoxBlur,
-    MotionBlur,
-    SurfaceBlur,
-    Minimum,
-    Maximum,
-    Unsharp,
-    HighPass,
-    Wavelets,
-    Deconvolve,
-    Glow,
-    Denoise,
-    Median,
-    AddNoise,
-    Extract,
-    Combine,
-    Mixer,
-    LumInsert,
-    LinearGradient,
-    RadialGradient,
-    ColorRange,
-    /// Inside a subgraph: what comes in from outside.
-    Input,
-    /// A subgraph or merged run. Made from other nodes, never added by itself.
-    Group,
-}
-
-/// The kinds that can be added, in menu order.
-pub const KINDS: [Kind; 55] = [
-    Kind::Read,
-    Kind::Input,
-    Kind::Write,
-    Kind::Exposure,
-    Kind::Curves,
-    Kind::Math,
-    Kind::Blur,
-    Kind::StarNet,
-    Kind::Mtf,
-    Kind::Ghs,
-    Kind::Asinh,
-    Kind::Blend,
-    Kind::Luma,
-    Kind::StarMask,
-    Kind::MaskMerge,
-    Kind::MaskRefine,
-    Kind::Stars,
-    Kind::Levels,
-    Kind::ShadowsHighlights,
-    Kind::LocalContrast,
-    Kind::WhiteBalance,
-    Kind::Saturation,
-    Kind::Hsl,
-    Kind::HueCurves,
-    Kind::ColorBalance,
-    Kind::RemoveGreen,
-    Kind::BlackWhite,
-    Kind::Invert,
-    Kind::Background,
-    Kind::Neutralize,
-    Kind::Vignette,
-    Kind::Crop,
-    Kind::Rotate,
-    Kind::Resample,
-    Kind::BitDepth,
-    Kind::BoxBlur,
-    Kind::MotionBlur,
-    Kind::SurfaceBlur,
-    Kind::Minimum,
-    Kind::Maximum,
-    Kind::Unsharp,
-    Kind::HighPass,
-    Kind::Wavelets,
-    Kind::Deconvolve,
-    Kind::Glow,
-    Kind::Denoise,
-    Kind::Median,
-    Kind::AddNoise,
-    Kind::Extract,
-    Kind::Combine,
-    Kind::Mixer,
-    Kind::LumInsert,
-    Kind::LinearGradient,
-    Kind::RadialGradient,
-    Kind::ColorRange,
-];
-
-/// Categories in the menus and the search dialog.
-pub const GROUPS: [&str; 10] =
-    ["BUFFER / IO", "ADJUST", "FILTER", "NOISE", "STRETCH", "CHANNEL", "MASK", "ANALYSIS", "DATA", "SUBGRAPHS"];
-
-#[derive(Clone, PartialEq, Debug)]
-pub enum Value {
-    Float(f32),
-    Choice(usize),
-    Path(PathBuf),
-    /// Control points, sorted by x.
-    Curve(Vec<[f32; 2]>),
-    /// A Pixel Math program.
-    Expr(String),
-}
-
-pub enum ParamKind {
-    Float {
-        min: f32,
-        max: f32,
-        default: f32,
-        decimals: usize,
-    },
-    Choice(&'static [&'static str]),
-    Open,
-    Save,
-    Curve,
-    /// A curve over the hue circle. One half changes nothing.
-    Hue,
-    Expr,
-}
-
-pub struct Param {
-    pub name: &'static str,
-    pub kind: ParamKind,
-}
-
-impl Param {
-    fn default(&self) -> Value {
-        match self.kind {
-            ParamKind::Float { default, .. } => Value::Float(default),
-            ParamKind::Choice(_) => Value::Choice(0),
-            ParamKind::Open | ParamKind::Save => Value::Path(PathBuf::new()),
-            ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
-            ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
-            ParamKind::Expr => Value::Expr("v".into()),
-        }
-    }
-
-    fn check(&self, v: &Value) -> Result<(), String> {
-        let ok = match (&self.kind, v) {
-            (ParamKind::Float { min, max, .. }, Value::Float(v)) => {
-                return if (min..=max).contains(&v) {
-                    Ok(())
-                } else {
-                    Err(format!("{} goes from {min} to {max}", self.name))
-                };
-            }
-            (ParamKind::Choice(o), Value::Choice(i)) => *i < o.len(),
-            (ParamKind::Open | ParamKind::Save, Value::Path(_)) => true,
-            (ParamKind::Curve | ParamKind::Hue, Value::Curve(p)) => {
-                (2..=MAX_POINTS).contains(&p.len())
-                    && p.iter().flatten().all(|v| v.is_finite())
-                    && p.windows(2).all(|q| q[1][0] > q[0][0])
-            }
-            (ParamKind::Expr, Value::Expr(s)) => return Program::parse(s).map(|_| ()),
-            _ => false,
-        };
-        if ok { Ok(()) } else { Err(format!("that value is not valid for {}", self.name)) }
-    }
-
-    /// The value as the console and project files show it.
-    pub fn show(&self, v: &Value) -> String {
-        match (v, &self.kind) {
-            (Value::Float(v), _) => format!("{v}"),
-            (Value::Choice(i), ParamKind::Choice(o)) => o[*i].to_lowercase(),
-            (Value::Choice(i), _) => format!("{i}"),
-            (Value::Path(p), _) => format!("\"{}\"", p.display()),
-            (Value::Curve(c), _) => c.iter().map(|[x, y]| format!("{x},{y}")).collect::<Vec<_>>().join(" "),
-            (Value::Expr(s), _) => format!("\"{s}\""),
-        }
-    }
-
-    /// Reads what [`Param::show`] writes. `number` reads a number.
-    pub fn read(&self, text: &str, number: &dyn Fn(&str) -> Result<f32, String>) -> Result<Value, String> {
-        let text = text.trim();
-        let bare = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
-        let value = match self.kind {
-            ParamKind::Float { .. } => Value::Float(number(text)?),
-            ParamKind::Choice(o) => Value::Choice(
-                o.iter()
-                    .position(|n| n.eq_ignore_ascii_case(bare))
-                    .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
-            ),
-            ParamKind::Open | ParamKind::Save => Value::Path(bare.into()),
-            ParamKind::Expr => Value::Expr(bare.into()),
-            ParamKind::Curve | ParamKind::Hue => {
-                let point = |p: &str| {
-                    let (x, y) = p.split_once(',')?;
-                    Some([x.parse().ok()?, y.parse().ok()?])
-                };
-                let points: Option<Vec<_>> = bare.split_whitespace().map(point).collect();
-                Value::Curve(points.ok_or("a curve is a list of points, such as 0,0 0.5,0.6 1,1")?)
-            }
-        };
-        self.check(&value)?;
-        Ok(value)
-    }
-}
-
-pub const MAX_POINTS: usize = 16;
 pub const MAX_ROWS: usize = 4;
-pub const MODES: &[&str] =
-    &["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Lighten", "Darken", "Difference"];
 pub const DEPTHS: &[&str] = &["32F", "16", "8"];
-
-const OFF_ON: ParamKind = ParamKind::Choice(&["Off", "On"]);
-const MASK_OPS: &[&str] = &["Add", "Intersect", "Subtract"];
-
-const fn float(name: &'static str, min: f32, max: f32, default: f32, decimals: usize) -> Param {
-    Param { name, kind: ParamKind::Float { min, max, default, decimals } }
-}
-
-impl Kind {
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Read => "READ FILE",
-            Kind::Input => "INPUT",
-            Kind::Exposure => "EXPOSURE",
-            Kind::Curves => "CURVES",
-            Kind::Blur => "GAUSS BLUR",
-            Kind::Blend => "LAYER BLEND",
-            Kind::Write => "WRITE",
-            Kind::Math => "PIXEL MATH",
-            Kind::Mtf => "MTF STRETCH",
-            Kind::Ghs => "GHS STRETCH",
-            Kind::Asinh => "ASINH STRETCH",
-            Kind::Stars => "STAR DETECT",
-            Kind::StarMask => "STAR MASK",
-            Kind::Luma => "LUM RANGE",
-            Kind::MaskMerge => "MASK MERGE",
-            Kind::MaskRefine => "MASK REFINE",
-            Kind::StarNet => "STARNET",
-            Kind::Group => "SUBGRAPH",
-            _ => self.own().name,
-        }
-    }
-
-    /// The name in commands and project files.
-    pub fn id(self) -> String {
-        plain(self.name())
-    }
-    pub fn from_id(id: &str) -> Option<Self> {
-        let id = if id.eq_ignore_ascii_case("read") { "read_file" } else { id }; // its name before M5
-        KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id.to_lowercase())
-    }
-
-    /// One of [`GROUPS`].
-    pub fn group(self) -> &'static str {
-        match self {
-            Kind::Read | Kind::Input | Kind::Write => "BUFFER / IO",
-            Kind::Exposure | Kind::Curves | Kind::Math => "ADJUST",
-            Kind::Blur | Kind::StarNet => "FILTER",
-            Kind::Mtf | Kind::Ghs | Kind::Asinh => "STRETCH",
-            Kind::Blend => "CHANNEL",
-            Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => "MASK",
-            Kind::Stars => "ANALYSIS",
-            Kind::Group => "SUBGRAPHS",
-            _ => self.own().group,
-        }
-    }
-
-    /// What the node does, and other words people may search for.
-    pub fn about(self) -> (&'static str, &'static str) {
-        match self {
-            Kind::Read => ("Loads a TIFF or FITS image.", "open load import file"),
-            Kind::Input => ("Inside a subgraph: brings in an image, mask or stars from outside.", "subgraph in"),
-            Kind::Write => ("Saves its input as TIFF or FITS when you press EXPORT.", "save export output file"),
-            Kind::Exposure => {
-                ("Brightens or darkens in stops, shifts the black level, and sets gamma.", "gain brightness levels")
-            }
-            Kind::Curves => ("Maps values through a smooth curve, for all channels or one.", "contrast tone levels"),
-            Kind::Blur => ("Smooths the image with a bell-shaped kernel.", "gaussian smooth soften"),
-            Kind::Blend => (
-                "Stacks layers on a base image. Each row has a blend mode, opacity and mask.",
-                "merge composite screen add multiply layers",
-            ),
-            Kind::Math => (
-                "Computes each pixel from a formula that can read up to three images.",
-                "expression formula combine channels mask",
-            ),
-            Kind::Mtf => (
-                "Brightens faint data with a midtones curve between a black and a white point.",
-                "histogram transfer levels midtones linear",
-            ),
-            Kind::Ghs => (
-                "Adds contrast around one brightness and protects the shadows and highlights.",
-                "generalized hyperbolic linear contrast",
-            ),
-            Kind::Asinh => ("Brightens faint data strongly and keeps star colors.", "arcsinh linear color"),
-            Kind::Stars => ("Finds stars and measures their size and brightness.", "points fwhm find"),
-            Kind::StarMask => ("Draws a soft disc on every star that Star Detect found.", "points"),
-            Kind::Luma => ("Selects a range of brightness.", "luminance luminosity threshold highlights shadows"),
-            Kind::MaskMerge => ("Adds, intersects or subtracts two masks.", "combine screen product union"),
-            Kind::MaskRefine => {
-                ("Grows or shrinks, feathers, tightens and inverts a mask.", "blur invert dilate erode levels")
-            }
-            Kind::StarNet => (
-                "Removes stars with your own StarNet program. Runs only when you press RUN.",
-                "starless stars remove ai",
-            ),
-            Kind::Group => ("Holds other nodes.", "merge"),
-            _ => self.own().about,
-        }
-    }
-
-    /// Can show its effect inside a region, over its own input.
-    pub fn previews(self) -> bool {
-        // A region over the input makes no sense where the pixels moved.
-        (self.class() == Class::Live || matches!(self, Kind::MaskMerge | Kind::MaskRefine)) && !self.moves_pixels()
-    }
-
-    pub fn class(self) -> Class {
-        match self {
-            Kind::Read | Kind::Input | Kind::Write => Class::Buffer,
-            Kind::Stars => Class::Analysis,
-            Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => Class::Mask,
-            _ => self.spec().map_or(Class::Live, |s| s.class()),
-        }
-    }
-
-    /// Pixel ops that get the host's mix and mask strip. Layer Blend has an opacity and a mask
-    /// in each row, which do the same job.
-    pub fn has_strip(self) -> bool {
-        use Kind::*;
-        matches!(self, Exposure | Curves | Blur | Math | Mtf | Ghs | Asinh | StarNet)
-            || self.spec().is_some_and(|s| s.strip())
-    }
-
-    fn own(self) -> &'static Spec {
-        self.spec().expect("every other kind is in `nodes.rs`")
-    }
-
-    /// The result has another size, or its pixels are in other places.
-    pub fn moves_pixels(self) -> bool {
-        self.work() == Some(Work::Geometry)
-    }
-
-    /// Parameters of the node. For Layer Blend, the parameters of one row.
-    fn params(self) -> &'static [Param] {
-        const READ: &[Param] = &[Param { name: "file", kind: ParamKind::Open }];
-        const EXPOSURE: &[Param] = &[
-            float("exposure", -10.0, 10.0, 0.0, 2),
-            float("offset", -0.5, 0.5, 0.0, 4),
-            float("gamma", 0.1, 5.0, 1.0, 2),
-        ];
-        const CURVES: &[Param] = &[
-            Param { name: "channel", kind: ParamKind::Choice(&["RGB", "R", "G", "B"]) },
-            Param { name: "curve", kind: ParamKind::Curve },
-        ];
-        const BLUR: &[Param] = &[float("radius", 0.0, 100.0, 3.0, 1)];
-        const BLEND: &[Param] =
-            &[Param { name: "mode", kind: ParamKind::Choice(MODES) }, float("opacity", 0.0, 1.0, 1.0, 2)];
-        const WRITE: &[Param] =
-            &[Param { name: "file", kind: ParamKind::Save }, Param { name: "depth", kind: ParamKind::Choice(DEPTHS) }];
-        const MTF: &[Param] = &[
-            float("shadows", 0.0, 1.0, 0.0, 4),
-            float("midtones", 0.0001, 0.9999, 0.5, 4),
-            float("highlights", 0.0, 1.0, 1.0, 4),
-        ];
-        const GHS: &[Param] = &[
-            float("stretch", 0.0, 10.0, 0.0, 2),
-            float("focus", -5.0, 15.0, 0.0, 2),
-            float("symmetry", 0.0, 1.0, 0.0, 4),
-            float("shadows", 0.0, 1.0, 0.0, 4),
-            float("highlights", 0.0, 1.0, 1.0, 4),
-            Param { name: "color", kind: ParamKind::Choice(&["Per channel", "Keep color"]) },
-        ];
-        const ASINH: &[Param] = &[
-            float("stretch", 0.0, 10.0, 0.0, 2),
-            float("black", 0.0, 0.2, 0.0, 4),
-            Param { name: "color", kind: ParamKind::Choice(&["Keep color", "Per channel"]) },
-        ];
-        const STARS: &[Param] = &[
-            float("threshold", 2.0, 50.0, 6.0, 1),
-            float("smallest", 0.5, 10.0, 1.5, 1),
-            float("largest", 2.0, 60.0, 20.0, 1),
-        ];
-        const STAR_MASK: &[Param] = &[float("size", 0.2, 5.0, 1.5, 2), float("softness", 0.0, 1.0, 0.5, 2)];
-        const LUMA: &[Param] = &[
-            float("low", 0.0, 1.0, 0.2, 4),
-            float("high", 0.0, 1.0, 1.0, 4),
-            float("softness", 0.0, 0.5, 0.1, 4),
-            Param { name: "invert", kind: OFF_ON },
-        ];
-        const MASK_MERGE: &[Param] = &[
-            Param { name: "operation", kind: ParamKind::Choice(MASK_OPS) },
-            // Screen for Add and product for Intersect belong together.
-            Param { name: "math", kind: ParamKind::Choice(&["Screen", "Min/max"]) },
-        ];
-        const MASK_REFINE: &[Param] = &[
-            float("grow", -50.0, 50.0, 0.0, 0),
-            float("feather", 0.0, 100.0, 0.0, 1),
-            float("black", 0.0, 1.0, 0.0, 2),
-            float("white", 0.0, 1.0, 1.0, 2),
-            Param { name: "invert", kind: OFF_ON },
-        ];
-        const STARNET: &[Param] = &[
-            Param { name: "input", kind: ParamKind::Choice(&["Stretched", "Linear"]) },
-            Param { name: "output", kind: ParamKind::Choice(&["Starless", "Stars"]) },
-            Param { name: "stride", kind: ParamKind::Choice(&["256", "128", "64"]) },
-        ];
-        match self {
-            Kind::Read => READ,
-            Kind::Input => &[Param { name: "type", kind: ParamKind::Choice(&["Image", "Mask", "Stars"]) }],
-            Kind::Exposure => EXPOSURE,
-            Kind::Curves => CURVES,
-            Kind::Blur => BLUR,
-            Kind::Blend => BLEND,
-            Kind::Write => WRITE,
-            Kind::Math => &[Param { name: "expression", kind: ParamKind::Expr }],
-            Kind::Mtf => MTF,
-            Kind::Ghs => GHS,
-            Kind::Asinh => ASINH,
-            Kind::Stars => STARS,
-            Kind::StarMask => STAR_MASK,
-            Kind::Luma => LUMA,
-            Kind::MaskMerge => MASK_MERGE,
-            Kind::MaskRefine => MASK_REFINE,
-            Kind::StarNet => STARNET,
-            Kind::Group => &[],
-            _ => self.own().params,
-        }
-    }
-}
 
 /// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
 pub fn plain(name: &str) -> String {
@@ -545,38 +93,26 @@ impl Node {
         !matches!(self.kind, Kind::Read | Kind::Write) && first.is_some() && first == self.output()
     }
 
-    /// Number of layer rows (Layer Blend only).
+    /// Number of rows, for a node whose parameters repeat.
     pub fn rows(&self) -> usize {
-        if self.kind == Kind::Blend { self.params.len() / 2 } else { 0 }
+        if self.kind.spec().rows { self.params.len() / 2 } else { 0 }
     }
 
     pub fn sockets(&self) -> Vec<Ty> {
-        match self.kind {
-            Kind::Read | Kind::Input => vec![],
-            Kind::Write => vec![Ty::Image],
-            Kind::Blend => {
-                let mut v = vec![Ty::Image];
-                (0..self.rows()).for_each(|_| v.extend([Ty::Image, Ty::Mask]));
-                v
-            }
-            Kind::Math => vec![Ty::Image, Ty::Mask, Ty::Image, Ty::Image],
-            Kind::Stars | Kind::Luma => vec![Ty::Image],
-            Kind::StarMask => vec![Ty::Points],
-            Kind::MaskMerge => vec![Ty::Mask, Ty::Mask],
-            Kind::MaskRefine => vec![Ty::Mask],
-            Kind::Group => self.group.as_ref().map_or(vec![], |g| g.inputs()),
-            k => k.spec().map_or(vec![Ty::Image, Ty::Mask], |s| s.inputs.to_vec()),
+        let spec = self.kind.spec();
+        if let Some(g) = &self.group {
+            return g.inputs();
         }
+        let mut all = spec.inputs.to_vec();
+        (0..self.rows()).for_each(|_| all.extend([Ty::Image, Ty::Mask]));
+        all
     }
 
     pub fn output(&self) -> Option<Ty> {
-        match self.kind {
-            Kind::Write => None,
-            Kind::Input => Some([Ty::Image, Ty::Mask, Ty::Points][self.choice(0)]),
-            Kind::Stars => Some(Ty::Points),
-            Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => Some(Ty::Mask),
-            Kind::Group => self.group.as_ref().and_then(|g| g.output()),
-            k => Some(k.spec().map_or(Ty::Image, |s| s.output)),
+        match self.kind.spec().work {
+            Work::Input => Some([Ty::Image, Ty::Mask, Ty::Points][self.choice(0)]),
+            Work::Group => self.group.as_ref().and_then(|g| g.output()),
+            _ => self.kind.spec().output,
         }
     }
 
@@ -627,7 +163,7 @@ impl Node {
             Kind::Math => self.expr().to_owned(),
             Kind::Blend => {
                 let n = self.rows();
-                format!("{n} row{} · {}", if n == 1 { "" } else { "s" }, MODES[self.choice(0)].to_lowercase())
+                format!("{n} row{} · {}", if n == 1 { "" } else { "s" }, self.param(0).show(&self.params[0]))
             }
             Kind::Mtf => format!("midtones {:.4}", self.float(1)),
             Kind::Ghs => format!("stretch {:.2} · at {:.3}", self.float(0), self.float(2)),
@@ -783,7 +319,7 @@ impl Edit {
             Edit::Set { id, param, value } => {
                 let Some(n) = doc.nodes.get(id) else { return "set ?".into() };
                 let p = n.param(*param);
-                let row = if n.kind == Kind::Blend { format!("{}", param / 2 + 1) } else { String::new() };
+                let row = if n.rows() > 0 { format!("{}", param / 2 + 1) } else { String::new() };
                 // Points dragged with the mouse have many digits that say nothing.
                 let v = match value {
                     Value::Curve(c) => c.iter().map(|[x, y]| format!("{x:.3},{y:.3}")).collect::<Vec<_>>().join(" "),
@@ -937,7 +473,7 @@ impl Doc {
                 return Err(wrong("its snapshot does not contain it"));
             }
             let per = n.kind.params().len();
-            let most = if n.kind == Kind::Blend { MAX_ROWS } else { 1 };
+            let most = if n.kind.spec().rows { MAX_ROWS } else { 1 };
             let rows = (1..=most).any(|r| n.params.len() == r * per);
             // In a snapshot, an Input node is wired to what it passes on.
             let inputs = if n.kind == Kind::Input { n.inputs.len().min(1) } else { n.sockets().len() };
@@ -1169,7 +705,13 @@ impl Doc {
                     self.apply(&Edit::Set { id: *id, param: *param, value: Value::Float(*v) })?;
                 }
             }
-            Edit::Mix { id, value } => self.node_mut(*id)?.mix = value.clamp(0.0, 1.0),
+            Edit::Mix { id, value } => {
+                let n = self.node_mut(*id)?;
+                if !n.kind.has_strip() {
+                    return Err(format!("{} has no mix", n.name));
+                }
+                n.mix = value.clamp(0.0, 1.0);
+            }
             Edit::Connect { from, to, input } => {
                 let (a, b) = (self.nodes.get(from), self.nodes.get(to));
                 let (a, b) = a.zip(b).ok_or("that node no longer exists")?;
@@ -1209,10 +751,10 @@ impl Doc {
             }
             Edit::AddRow(id) => {
                 let n = self.node_mut(*id)?;
-                if n.kind != Kind::Blend || n.rows() == MAX_ROWS {
+                if !n.kind.spec().rows || n.rows() == MAX_ROWS {
                     return Err(format!("{} cannot take another row", n.name));
                 }
-                n.params.extend(Kind::Blend.params().iter().map(Param::default));
+                n.params.extend(n.kind.params().iter().map(Param::default));
                 n.inputs.extend([None, None]);
             }
             Edit::RemoveRow { id, row } => {

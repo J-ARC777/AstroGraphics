@@ -218,7 +218,7 @@ pub fn load(path: &Path) -> Result<Doc, String> {
 mod tests {
     use super::*;
     use crate::application::graph::doc::{Edit, History, KINDS, Keys};
-    use crate::application::ui::graph_view::Ty;
+    use crate::application::spec::Ty;
 
     fn dir() -> PathBuf {
         std::env::temp_dir().join("project folder")

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use egui::vec2;
 
 use crate::application::graph::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, resolve};
-use crate::application::ui::graph_view::Ty;
+use crate::application::spec::Ty;
 
 /// An input socket of an inner node.
 pub type Socket = (NodeId, usize);

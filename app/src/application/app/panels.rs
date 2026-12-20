@@ -1,0 +1,645 @@
+//! The bars and panels around the viewer and the graph.
+use super::*;
+
+pub(super) fn rtl() -> egui::Layout {
+    egui::Layout::right_to_left(egui::Align::Center)
+}
+
+// Panels.
+impl App {
+    pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            badge(ui, "[APP NAME]", TEXT);
+            for (name, items) in MENUS {
+                ui.menu_button(hotkey(name), |ui| {
+                    ui.set_min_width(230.0);
+                    ui.spacing_mut().interact_size.y = 26.0;
+                    if name == NODES
+                        && let Some(kind) = kinds_menu(ui)
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.run(&ctx, Cmd::Add(kind));
+                        ui.close();
+                    }
+                    for &(label, key, cmd) in items {
+                        if label.is_empty() {
+                            ui.separator();
+                            continue;
+                        }
+                        let on = match cmd {
+                            Some(Cmd::Linked) => Some(self.stretch.linked),
+                            Some(Cmd::Filmstrip) => Some(self.show[0]),
+                            Some(Cmd::Properties) => Some(self.show[1]),
+                            Some(Cmd::Console) => Some(self.show[2]),
+                            Some(Cmd::Compare(c)) if label != "A/B compare" => Some(self.layout.compare == c),
+                            _ => None,
+                        };
+                        let label = match on {
+                            Some(true) => format!("[x] {label}"),
+                            Some(false) => format!("[ ] {label}"),
+                            None => label.into(),
+                        };
+                        let item = egui::Button::new(label).shortcut_text(quiet(key));
+                        let [undo, redo] = self.history.can();
+                        let chosen = self.graph.selected.and_then(|i| self.level.nodes.get(&i));
+                        let ready = match cmd {
+                            Some(Cmd::Undo) => undo,
+                            Some(Cmd::Redo) => redo,
+                            Some(Cmd::Unpack) => chosen.is_some_and(|n| n.group.is_some() || n.result.is_some()),
+                            Some(Cmd::Thaw) => chosen.is_some_and(|n| n.group.is_some() && n.is_merged()),
+                            Some(Cmd::RerunStale) => !self.live.stale.is_empty(),
+                            Some(Cmd::ApplyView) => self.shown.is_some(),
+                            Some(
+                                Cmd::Delete
+                                | Cmd::Duplicate
+                                | Cmd::Merge
+                                | Cmd::Subgraph
+                                | Cmd::SelectUp
+                                | Cmd::SelectDown
+                                | Cmd::View
+                                | Cmd::Bypass
+                                | Cmd::Freeze
+                                | Cmd::Template,
+                            ) => chosen.is_some(),
+                            Some(Cmd::Into) => chosen.is_some_and(|n| n.group.is_some()),
+                            Some(Cmd::Up) => !self.path.is_empty(),
+                            c => c.is_some(),
+                        };
+                        if ui.add_enabled(ready, item).clicked()
+                            && let Some(cmd) = cmd
+                        {
+                            let ctx = ui.ctx().clone();
+                            self.run(&ctx, cmd);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.with_layout(rtl(), |ui| {
+                let mark = if self.dirty() { " *" } else { "" };
+                ui.add(egui::Label::new(quiet(self.project_name() + mark)).truncate())
+                    .on_hover_text("The project. * means unsaved changes.");
+            });
+        });
+    }
+
+    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.label(quiet(&self.gpu_name));
+            if let Some((used, total)) = self.memory {
+                ui.label(quiet(format!("MEM {used:.1}/{total:.0} GB")));
+            }
+            let (used, budget) = self.engine.memory();
+            ui.label(quiet(format!("CACHE {:.1}/{:.0} GB", used as f32 / 1e9, budget as f32 / 1e9)));
+            let fps = self.clock.fps().map_or("IDLE".into(), |f| format!("{f:.0} FPS"));
+            let ms = self.latency.recent().map_or("– ms".into(), |m| format!("{m:.1} ms"));
+            ui.label(small(format!("{fps} · SLIDER {ms}"))).on_hover_text(
+                "Frame rate while drawing, and the median time from a slider move to the finished GPU frame that shows it.\n\
+                 Display scan-out is not included.",
+            );
+            let jobs = self.status.jobs[0].is_some() as usize + self.status.queue.len();
+            ui.label(quiet(format!("JOBS {jobs}")).color(if jobs > 0 { FOCUS } else { QUIET }));
+            ui.with_layout(rtl(), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let hints =
+                    [("F4", "CONSOLE"), ("F3", "PROPERTIES"), ("H", "FIT"), ("CTRL+Z", "UNDO"), ("CTRL+O", "OPEN")];
+                for (key, what) in hints {
+                    if ui.available_width() < 130.0 {
+                        break;
+                    }
+                    ui.label(quiet(what));
+                    ui.label(RichText::new(key).font(semibold(13.0)).color(TEXT));
+                    ui.add_space(6.0);
+                }
+            });
+        });
+    }
+
+    pub(super) fn process_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.label(small("PROCESS").extra_letter_spacing(1.0));
+            // Short cooks come and go with every slider move; showing them would only flicker.
+            let long = |j: &&crate::application::engine::Job| j.verb != "cook" || j.started.elapsed().as_millis() > 250;
+            let Some(job) = self.status.jobs.iter().rev().flatten().find(long) else {
+                ui.label(quiet("IDLE"));
+                return;
+            };
+            let f = job.progress;
+            let place = self.live.places.place.get(&job.node).and_then(|p| p.split_last());
+            let node = place.and_then(|(id, above)| self.doc.level(above)?.nodes.get(id));
+            let name = node.map_or("", |n| &n.name);
+            ui.label(small(format!("{} {name} · RUNNING", job.verb)).color(FOCUS));
+            ui.with_layout(rtl(), |ui| {
+                if ui.button("CANCEL").clicked() {
+                    self.engine.cancel();
+                }
+                ui.label(quiet(format!("{:.1} s ELAPSED", job.started.elapsed().as_secs_f32())));
+                ui.label(small(format!("{:3.0}%", f * 100.0)));
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+                ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, BORDER_STRONG), StrokeKind::Inside);
+                ui.painter().rect_filled(r.with_max_x(r.left() + r.width() * f), 0.0, FOCUS);
+            });
+        });
+    }
+
+    pub(super) fn console(&mut self, ui: &mut Ui) {
+        header(ui, "CONSOLE", |_| ());
+        Panel::bottom("prompt")
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 2)))
+            .show(ui, |ui| self.prompt(ui));
+        Frame::NONE.inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).min_scrolled_height(0.0).show(
+                ui,
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    for (time, text, color) in &self.log {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(time).color(QUIET));
+                            ui.label(RichText::new(text).color(*color));
+                        });
+                    }
+                },
+            );
+        });
+    }
+
+    pub(super) fn prompt(&mut self, ui: &mut Ui) {
+        let id = egui::Id::unique("prompt");
+        let ctx = ui.ctx().clone();
+        let cli = &mut self.cli;
+        if std::mem::take(&mut cli.focus) {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        if ctx.memory(|m| m.has_focus(id)) {
+            let [up, down] =
+                [Key::ArrowUp, Key::ArrowDown].map(|k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k)));
+            let back = if up { (cli.back + 1).min(cli.past.len()) } else { cli.back - (down && cli.back > 0) as usize };
+            if back != cli.back {
+                cli.back = back;
+                let n = cli.past.len();
+                cli.text = if back == 0 { String::new() } else { cli.past[n - back].clone() };
+                let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                let end = egui::text::CCursor::new(cli.text.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(&ctx, id);
+            }
+        }
+        let line = ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.label(small(">"));
+            let hint = "Type a command, or help. The ` key comes here.";
+            let field = egui::TextEdit::singleline(&mut cli.text)
+                .id(id)
+                .hint_text(hint)
+                .frame(Frame::NONE)
+                .margin(Margin::ZERO)
+                .align(egui::Align2::LEFT_CENTER)
+                .min_size(vec2(0.0, 22.0));
+            ui.add(field.desired_width(f32::INFINITY))
+        });
+        if line.inner.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            let text = std::mem::take(&mut cli.text).trim().to_owned();
+            (cli.back, cli.focus) = (0, true);
+            if !text.is_empty() {
+                if cli.past.last() != Some(&text) {
+                    cli.past.push(text.clone());
+                }
+                self.run_line(&ctx, &text);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn filmstrip(&mut self, ui: &mut Ui) {
+        header(ui, "FILMSTRIP", |_| ());
+        let (mut open, mut pick) = (None, None);
+        section(ui, "FILES", |ui| {
+            let (current, files) = &self.folder;
+            let Some(dir) = current.parent() else {
+                ui.label(quiet("No folder open"));
+                return;
+            };
+            ui.add(egui::Label::new(quiet(dir.display().to_string())).truncate());
+            egui::ScrollArea::vertical().max_height(ui.available_height() * 0.6).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
+                    for path in files {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        if thumb(ui, &name, path == current) {
+                            open = Some(path.clone());
+                        }
+                    }
+                });
+            });
+        });
+        section(ui, "SUBGRAPHS", |ui| {
+            // StarNet results hold finished pixels, as merged subgraphs do.
+            let all = self.doc.find_all(&|n| n.group.is_some() || n.result.is_some());
+            if all.is_empty() {
+                ui.label(quiet("None yet"))
+                    .on_hover_text("Drop an image here, or select nodes and press Ctrl+G or F9.");
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for path in all {
+                    let (id, above) = path.split_last().unwrap();
+                    let n = &self.doc.level(above).unwrap().nodes[id];
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0 * above.len() as f32);
+                        let on = self.path.starts_with(&path) || self.path == above && self.level.viewed == Some(*id);
+                        let tip = "Click to view it. Double-click to open it.";
+                        let button = toggle(ui, on, &n.name).on_hover_text(format!("{}\n{tip}", n.summary()));
+                        // Quick clicks elsewhere just before count as well.
+                        if (button.double_clicked() || button.triple_clicked()) && n.group.is_some() {
+                            pick = Some((path.clone(), true));
+                        } else if button.clicked() {
+                            pick = Some((path.clone(), false));
+                        }
+                        if self.live.stale.contains(&path) {
+                            badge(ui, "STALE", WARN);
+                        } else if n.is_merged() {
+                            badge(ui, "MERGED", BUFFER);
+                        }
+                    });
+                }
+            });
+        });
+        match pick {
+            Some((path, true)) => self.go(path, None),
+            Some((path, false)) => {
+                let (id, above) = path.split_last().unwrap();
+                if self.path != above {
+                    self.go(above.to_vec(), None);
+                }
+                self.graph.select(Some(*id));
+                let ctx = ui.ctx().clone();
+                self.run_edits(&ctx, vec![Edit::View(*id)]);
+            }
+            None => {}
+        }
+        if let Some(p) = open {
+            self.open(ui.ctx(), None, p);
+        }
+    }
+
+    pub(super) fn properties(&mut self, ui: &mut Ui) {
+        header(ui, "PROPERTIES", |_| ());
+        let (mut edits, mut ask, mut enter) = (vec![], None, None);
+        let body = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let Some((id, node)) = self.graph.selected.and_then(|i| Some((i, self.level.nodes.get(&i)?))) else {
+                ui.label(quiet("Select a node"));
+                return;
+            };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                let class = match node.kind.class() {
+                    _ if node.is_merged() => "MERGED",
+                    _ if node.group.is_some() => "SUBGRAPH",
+                    Class::Buffer => "BUFFER / I/O",
+                    Class::Live => "PIXEL OP",
+                    Class::Analysis => "ANALYSIS",
+                    Class::Mask => "MASK",
+                };
+                let more = self.graph.selection().len() - 1;
+                ui.label(quiet(if more > 0 { format!("{class} · {more} MORE SELECTED") } else { class.into() }));
+            });
+            let path = join(&self.path, id);
+            for (_, (e, _)) in self.errors.iter().filter(|(p, _)| p.starts_with(&path)) {
+                ui.label(small(e).color(ERROR));
+            }
+            if self.live.stale.contains(&path) {
+                ui.label(small("STALE: what is above it changed after it was made.").color(WARN));
+            }
+            ui.horizontal(|ui| {
+                let flags = [
+                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), true),
+                    (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
+                    (node.frozen.is_some(), "FREEZE", Edit::Freeze(id), node.kind != Kind::Write),
+                ];
+                for (on, label, edit, possible) in flags {
+                    if ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner.clicked() {
+                        edits.push(edit);
+                    }
+                }
+            });
+            if let Some(g) = self.doc.group_at(&self.path).filter(|_| node.output().is_some()) {
+                let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
+                let text = if g.out == id && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
+                if toggle(ui, g.out == id, text).on_hover_text(tip).clicked() {
+                    edits.push(Edit::Output(id));
+                }
+            }
+            if node.frozen.is_some() && node.group.is_none() {
+                ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
+            }
+            ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
+            key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
+            if let Some(g) = &node.group {
+                ui.label(quiet(format!("CONTENTS · {}", node.summary())));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let mut inner: Vec<_> = g.doc.nodes.values().collect();
+                    inner.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
+                    inner.iter().for_each(|n| _ = ui.label(small(&n.name)));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("OPEN").on_hover_text("Shows the graph inside (I). U goes back out.").clicked() {
+                        enter = Some(id);
+                    }
+                    let buttons = if node.is_merged() {
+                        vec![("RE-RUN", Edit::Rerun(id)), ("UNPACK AS SUBGRAPH", Edit::Thaw(id))]
+                    } else {
+                        vec![("MERGE", Edit::Freeze(id))]
+                    };
+                    for (label, edit) in buttons.into_iter().chain([("UNPACK INTO GRAPH", Edit::Unpack(id))]) {
+                        if ui.button(label).clicked() {
+                            edits.push(edit);
+                        }
+                    }
+                });
+            }
+            if node.kind == Kind::StarNet {
+                let waiting = self.status.queue.contains(&self.flat_id(id));
+                ui.horizontal(|ui| {
+                    let label = if node.result.is_some() { "RE-RUN" } else { "RUN" };
+                    if ui.add_enabled(!waiting, egui::Button::new(label)).clicked() {
+                        ask = Some(Ask::Run(id));
+                    }
+                    if waiting && ui.button("CANCEL").clicked() {
+                        self.engine.cancel();
+                    }
+                    if ui.button("CHOOSE PROGRAM…").clicked() {
+                        ask = Some(Ask::Program);
+                    }
+                });
+                let path = self.settings.starnet.as_ref();
+                let text = path.map_or("no StarNet program chosen".into(), |p| p.display().to_string());
+                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                ui.label(small("16-BIT ROUND TRIP: 32F → 16 → 32F").color(WARN));
+                ui.label(quiet(
+                    "Runs your own StarNet command-line program. Mix, mask and output change without a new run. \
+                     StarNet has its own license: astrophotography only.",
+                ));
+            }
+            ui.separator();
+            ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
+            props::histogram(ui, self.summary.as_ref().map(|s| s.histogram.as_slice()));
+        };
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
+        let ctx = ui.ctx().clone();
+        self.run_edits(&ctx, edits);
+        if let Some(id) = enter {
+            self.enter(id);
+        }
+        match ask {
+            Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
+            Some(Ask::Save(node)) => self.pick_file(&ctx, Pick::Save { node, export: false }),
+            Some(Ask::Export(id)) => self.export(&ctx, id),
+            Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
+            Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
+            None => {}
+        }
+    }
+
+    pub(super) fn viewer_bar(&mut self, ui: &mut Ui) {
+        header(ui, "VIEWER", |ui| {
+            let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
+            // The buttons on the right come first when there is little room.
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 640.0 } else { 330.0 };
+            let room = ui.available_width() - buttons;
+            if room > 70.0 {
+                let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
+                ui.scope(|ui| (ui.set_max_width(room), ui.add(text)));
+            }
+            ui.with_layout(rtl(), |ui| {
+                if let Some(img) = self.part.as_ref().map(|p| &p.img).or(self.shown.as_ref()) {
+                    let label = match (img.reduced > 0, self.view.zoom >= 1.0) {
+                        (true, _) => quiet("PREVIEW").color(WARN),
+                        (_, true) => small("EXACT"),
+                        _ => quiet("REDUCED"),
+                    };
+                    ui.label(label).on_hover_text(
+                        "EXACT shows data pixels one to one or larger. REDUCED averages them to fit.\n\
+                         PREVIEW is a quick cook at lower resolution; the full one follows at once.",
+                    );
+                    ui.label(quiet(format!("{:.0}%", self.view.zoom * 100.0)));
+                }
+                let ctx = ui.ctx().clone();
+                if ui.button("1:1").clicked() {
+                    self.run(&ctx, Cmd::Actual);
+                }
+                if ui.button("FIT").clicked() {
+                    self.run(&ctx, Cmd::Fit);
+                }
+                let compare = self.layout.compare;
+                let ab = matches!(compare, Compare::Wipe | Compare::Halves);
+                let references = self.references();
+                if ab && !references.is_empty() {
+                    // Right to left, so listed in reverse.
+                    for (label, cmd, tip) in [
+                        (">", Cmd::StepForward, "Reference one node closer (Right)"),
+                        ("<", Cmd::StepBack, "Reference one node back (Left)"),
+                    ] {
+                        if ui.button(label).on_hover_text(tip).clicked() {
+                            self.run(&ctx, cmd);
+                        }
+                    }
+                    let against = self.against.filter(|a| self.level.nodes.contains_key(a));
+                    let name = against.map_or("SOURCE", |a| &self.level.nodes[&a].name);
+                    ui.label(quiet(format!("REF: {name}")));
+                    if self.reference.is_none() && self.shown.is_some() && self.waiting.is_none() {
+                        let tip = "Only images of one size can lie on top of each other.";
+                        ui.label(small("OTHER SIZE").color(WARN)).on_hover_text(tip);
+                    }
+                }
+                let region = compare == Compare::Region;
+                for (on, possible, label, cmd, tip) in [
+                    (
+                        region,
+                        region || self.region_nodes().is_some(),
+                        "AOI",
+                        Compare::Region,
+                        "Shows the selected node inside a region, over its input (Alt+Shift+A)",
+                    ),
+                    (
+                        ab,
+                        ab || !references.is_empty(),
+                        "A/B",
+                        Compare::Wipe,
+                        "Compares with an earlier node (\\), or with the one T marks",
+                    ),
+                ] {
+                    let button = ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner;
+                    if button.on_hover_text(tip).clicked() {
+                        self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
+                    }
+                }
+            });
+        });
+    }
+
+    pub(super) fn stretch_strip(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            badge(ui, "VIEW STRETCH", WARN);
+            let before = self.stretch.mode;
+            egui::ComboBox::from_id_salt("mode")
+                .width(150.0)
+                .selected_text(if before == Mode::Linear { "LINEAR" } else { "AUTOSTRETCH" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.stretch.mode, Mode::Linear, "LINEAR");
+                    ui.selectable_value(&mut self.stretch.mode, Mode::Autostretch, "AUTOSTRETCH");
+                });
+            let mut changed = self.stretch.mode != before;
+            if let (true, Some(s)) = (changed, &self.summary) {
+                self.stretch.reset(&s.stats);
+            }
+            if toggle(ui, self.stretch.linked, "LINKED").clicked() {
+                self.stretch.linked ^= true;
+                changed = true;
+            }
+            let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
+            let wide = (ui.available_width() - 160.0).max(140.0);
+            ui.allocate_ui(vec2(wide, 40.0), |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    ui.spacing_mut().slider_width = wide - 92.0;
+                    ui.spacing_mut().button_padding = vec2(4.0, 1.0);
+                    for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
+                        ui.horizontal(|ui| {
+                            ui.label(quiet(name));
+                            let a = ui.add(egui::Slider::new(value, 0.0..=top).show_value(false));
+                            let number = egui::DragValue::new(value).range(0.0..=top).speed(0.0002).fixed_decimals(4);
+                            let b = ui.add(number);
+                            changed |= a.changed() || b.changed();
+                        });
+                    }
+                });
+            });
+            if changed {
+                self.changed_at = Some(self.frame_start);
+            }
+            let button = ui.add_enabled(self.shown.is_some(), egui::Button::new("APPLY AS NODE"));
+            if button.on_hover_text("Adds an MTF Stretch node that does what the view does (Ctrl+Shift+A)").clicked() {
+                let ctx = ui.ctx().clone();
+                self.run(&ctx, Cmd::ApplyView);
+            }
+        });
+    }
+
+    pub(super) fn graph_bar(&mut self, ui: &mut Ui) {
+        let mut to = None;
+        // The way to the open subgraph.
+        let names: Vec<String> = (1..=self.path.len())
+            .filter_map(|n| {
+                let (id, above) = self.path[..n].split_last()?;
+                Some(self.doc.level(above)?.nodes.get(id)?.name.clone())
+            })
+            .collect();
+        header(ui, "IMAGE GRAPH", |ui| {
+            if !names.is_empty() {
+                let narrow = ui.available_width() < 250.0 + 130.0 * names.len() as f32;
+                for (n, name) in std::iter::once("MAIN").chain(names.iter().map(|s| s.as_str())).enumerate() {
+                    if narrow && n > 0 && n < names.len() {
+                        continue; // the way up and where one is matter most
+                    }
+                    if n > 0 {
+                        ui.label(quiet(">"));
+                    }
+                    if toggle(ui, n == names.len(), name).on_hover_text("U goes up one level").clicked() {
+                        to = Some(n);
+                    }
+                }
+            }
+            ui.with_layout(rtl(), |ui| {
+                let g = &mut self.graph;
+                let mid = vec2(ui.max_rect().width() * 0.5, 150.0);
+                if ui.button("1:1").clicked() {
+                    g.zoom_about(1.0, mid);
+                }
+                if toggle(ui, g.fit, "FIT").clicked() {
+                    g.fit = true;
+                }
+                if ui.button("+").clicked() {
+                    g.zoom_about((g.zoom * 10.0).round() / 10.0 + 0.1, mid);
+                }
+                ui.label(small(format!("{:3.0}%", g.zoom * 100.0)));
+                if ui.button("−").clicked() {
+                    g.zoom_about((g.zoom * 10.0).round() / 10.0 - 0.1, mid);
+                }
+                if ui.available_width() > 640.0 {
+                    // Right to left, so listed in reverse.
+                    legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
+                    legend(ui, Glyph::Circle, theme::MASK, "MASK");
+                    legend(ui, Glyph::Square, TEXT, "IMAGE");
+                    ui.label(RichText::new("|").color(BORDER_STRONG));
+                    ui.add_space(9.0);
+                    legend(ui, Glyph::Open, QUIET, "LIVE OP");
+                    legend(ui, Glyph::HalfCircle, theme::MASK, "MASK");
+                    legend(ui, Glyph::Diamond, ANALYSIS, "ANALYSIS");
+                    legend(ui, Glyph::Square, BUFFER, "BUFFER");
+                }
+            });
+        });
+        if let Some(n) = to.filter(|n| *n < self.path.len()) {
+            let inside = self.path[n];
+            self.go(self.path[..n].to_vec(), Some(inside));
+        }
+    }
+}
+
+/// Label with its first letter underlined, DOS style.
+pub(super) fn hotkey(name: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = egui::TextFormat { font_id: regular(14.0), color: TEXT, ..Default::default() };
+    let first = egui::TextFormat { underline: Stroke::new(1.0, TEXT), ..format.clone() };
+    job.append(&name[..1], 0.0, first);
+    job.append(&name[1..], 0.0, format);
+    job
+}
+
+pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    let id = ui.make_persistent_id(title);
+    let mut open = ui.data(|d| d.get_temp(id).unwrap_or(true));
+    let frame = Frame::NONE.fill(RAISED).inner_margin(Margin::symmetric(10, 4));
+    let bar = frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 20.0;
+            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            let tri =
+                if open { [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)] } else { [(-2.0, -4.0), (3.0, 0.0), (-2.0, 4.0)] };
+            let points = tri.map(|(x, y)| r.center() + vec2(x, y)).into();
+            ui.painter().add(egui::Shape::convex_polygon(points, QUIET, Stroke::NONE));
+            ui.add(egui::Label::new(quiet(title).extra_letter_spacing(1.0)).selectable(false));
+        });
+    });
+    if ui.interact(bar.response.rect, id, Sense::click()).clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    if open {
+        Frame::NONE.inner_margin(Margin::symmetric(10, 8)).show(ui, add);
+    }
+}
+
+/// File tile; returns true when clicked. Thumbnail images come later.
+pub(super) fn thumb(ui: &mut Ui, name: &str, current: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(72.0, 70.0), Sense::click());
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    let edge = if current || resp.hovered() { TEXT } else { BORDER };
+    p.rect(r.with_max_y(r.top() + 48.0), 0.0, CHIP, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let text = r.with_min_y(r.top() + 52.0);
+    if current {
+        p.rect_filled(text, 0.0, TEXT);
+    }
+    let ink = if current { BG } else { TEXT };
+    p.text(text.left_top() + vec2(2.0, 0.0), egui::Align2::LEFT_TOP, name, regular(13.0), ink);
+    resp.on_hover_text(name).clicked()
+}

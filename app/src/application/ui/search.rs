@@ -3,7 +3,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense, Stroke, Ui, vec2};
 
 use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
-use crate::application::ui::graph_view::{Class, Ty};
+use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::{self, *};
 
 pub struct Search {
@@ -29,7 +29,7 @@ fn find(text: &str) -> Vec<Kind> {
     let text = text.to_uppercase();
     let fits = |k: Kind| {
         let name = k.name();
-        let related = format!("{} {}", k.group(), k.about().1.to_uppercase());
+        let related = format!("{} {}", k.group(), k.spec().words.to_uppercase());
         let whole = text.trim();
         let word = |w: &str| name.contains(w) || related.split(' ').any(|r| r.starts_with(w));
         let rank = [name.starts_with(whole), name.contains(whole)].iter().position(|b| *b).unwrap_or(2);
@@ -248,7 +248,7 @@ fn detail(ui: &mut Ui, k: Kind) {
         Class::Mask => "MASK",
     };
     ui.label(quiet(format!("{} · {class}", k.group())));
-    ui.add(egui::Label::new(k.about().0).wrap());
+    ui.add(egui::Label::new(k.spec().about).wrap());
     let node = Node::new(k, String::new(), Pos2::ZERO);
     let line = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 18.0), Layout::left_to_right(Align::Center), |ui| {
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(find("").len(), KINDS.len());
         assert_eq!(find("blur"), [Kind::Blur, Kind::BoxBlur, Kind::MotionBlur, Kind::SurfaceBlur, Kind::MaskRefine]);
         assert_eq!(find("gaussian"), [Kind::Blur]);
-        assert_eq!(find("bl")[..3], [Kind::BlackWhite, Kind::Blur, Kind::Blend]);
+        assert_eq!(find("bl")[..3], [Kind::BlackWhite, Kind::Blur, Kind::BoxBlur]);
         assert_eq!(find("adjust")[..3], [Kind::Exposure, Kind::Curves, Kind::Math]);
         assert_eq!(find("stretch"), [Kind::Mtf, Kind::Ghs, Kind::Asinh]);
         assert_eq!(find("star")[..3], [Kind::StarNet, Kind::StarMask, Kind::Stars]);

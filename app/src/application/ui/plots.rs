@@ -1,48 +1,11 @@
 //! Controls to grab in the properties: curves over a histogram, color wheels, and frames on a small picture.
-//! Like the sliders they return graph commands and change nothing.
+//! The panels of nodes are made of these. Like sliders they return new values and change nothing.
 use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use crate::application::engine::filters::hue_at;
-use crate::application::engine::stretch::{Ghs, Mtf, asinh};
-use crate::application::engine::{curve_at, slopes};
-use crate::application::graph::doc::{Edit, Kind, MAX_POINTS, Node, NodeId, ParamKind};
+use crate::application::math::{curve_at, hue_at, slopes};
+use crate::application::params::MAX_POINTS;
+use crate::application::spec::Behind;
 use crate::application::ui::theme::*;
-
-/// What the node gets as its input.
-pub struct Behind {
-    /// For each channel, even steps from 0 to 1.
-    pub bins: Vec<Vec<u32>>,
-    pub picture: egui::TextureHandle,
-    /// The whole image, in pixels.
-    pub size: [u32; 2],
-}
-
-/// Whether a node has a control here that shows its input.
-pub fn shows_input(k: Kind) -> bool {
-    use Kind::*;
-    matches!(k, Curves | Mtf | Ghs | Asinh | Luma | Levels) || framed(k)
-}
-fn framed(k: Kind) -> bool {
-    matches!(k, Kind::Crop | Kind::LinearGradient | Kind::RadialGradient | Kind::Vignette)
-}
-
-/// The control above a node's sliders.
-pub fn panel(ui: &mut Ui, id: NodeId, n: &Node, behind: Option<&Behind>, edits: &mut Vec<Edit>) {
-    let values = match n.kind {
-        Kind::Mtf | Kind::Ghs | Kind::Asinh | Kind::Luma | Kind::Levels => tone(ui, n, behind),
-        Kind::ColorBalance => wheels(ui, n),
-        Kind::Wavelets => layers(ui, n),
-        k if framed(k) => frame(ui, n, behind),
-        _ => vec![],
-    };
-    if !values.is_empty() {
-        let limit = |(i, v): (usize, f32)| match n.param(i).kind {
-            ParamKind::Float { min, max, .. } => (i, v.clamp(min, max)),
-            _ => (i, v),
-        };
-        edits.push(Edit::SetAll { id, values: values.into_iter().map(limit).collect() });
-    }
-}
 
 /// Room for a plot. Half of a handle at its edge lies outside, and can be grabbed there too.
 fn surface(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
@@ -52,22 +15,46 @@ fn surface(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
 }
 
 /// A plot area: 0 to 1 upwards, and 0 to `wide` across.
-struct Area {
+pub struct Area {
     r: Rect,
     resp: Response,
     p: Painter,
     clip: Rect,
-    wide: f32,
+    /// How much of 0 to 1 is in sight.
+    pub wide: f32,
 }
 
 impl Area {
-    fn new(ui: &mut Ui, tall: f32, wide: f32) -> Self {
+    pub fn new(ui: &mut Ui, tall: f32, wide: f32) -> Self {
         let w = ui.available_width();
         let (r, resp) = surface(ui, vec2(w, w * tall));
         let clip = ui.clip_rect(); // the panel scrolls
         let p = ui.painter().with_clip_rect(r.intersect(clip));
         p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         Self { r, resp, p, clip, wide }
+    }
+    /// For a curve over brightness: with the histogram of the input, and buttons that spread out the dark end.
+    pub fn tone(ui: &mut Ui, behind: Option<&Behind>) -> Self {
+        let wide = zoom(ui);
+        let a = Self::new(ui, 0.6, wide);
+        if let Some(b) = behind {
+            a.histogram(&b.bins);
+        }
+        a.grid();
+        a
+    }
+    /// An upright line.
+    pub fn line(&self, x: f32) {
+        self.p.vline(self.at([x, 0.0]).x, self.r.y_range(), Stroke::new(1.0, BORDER_STRONG));
+    }
+    /// A level line.
+    pub fn level(&self, y: f32) {
+        self.p.hline(self.r.x_range(), self.at([0.0, y]).y, Stroke::new(1.0, QUIET));
+    }
+    /// A bar around `x`, from one height to another.
+    pub fn bar(&self, x: f32, half: f32, from: f32, to: f32) {
+        let bar = Rect::from_two_pos(self.at([x - half, from]), self.at([x + half, to]));
+        self.p.rect_filled(bar, 0.0, BORDER_STRONG);
     }
     fn at(&self, [x, y]: [f32; 2]) -> Pos2 {
         pos2(self.r.left() + self.r.width() * x / self.wide, self.r.bottom() - self.r.height() * y)
@@ -81,7 +68,7 @@ impl Area {
         let inside = self.r.expand(0.5).contains(q);
         self.p.with_clip_rect(if inside { self.r.expand(7.0).intersect(self.clip) } else { Rect::NOTHING })
     }
-    fn grid(&self) {
+    pub fn grid(&self) {
         for f in [0.25, 0.5, 0.75] {
             self.p.vline(self.r.left() + self.r.width() * f, self.r.y_range(), Stroke::new(1.0, CHIP));
             self.p.hline(self.r.x_range(), self.r.top() + self.r.height() * f, Stroke::new(1.0, CHIP));
@@ -107,12 +94,12 @@ impl Area {
             }
         }
     }
-    fn curve(&self, f: &dyn Fn(f32) -> f32) {
+    pub fn curve(&self, f: &dyn Fn(f32) -> f32) {
         let points = (0..=200).map(|i| i as f32 / 200.0 * self.wide).map(|x| self.at([x, f(x).clamp(-9.0, 9.0)]));
         self.p.line(points.collect(), Stroke::new(1.5, TEXT));
     }
     /// What the curve does to the value below the mouse.
-    fn readout(&self, f: &dyn Fn(f32) -> f32) {
+    pub fn readout(&self, f: &dyn Fn(f32) -> f32) {
         if let Some(q) = self.resp.hover_pos() {
             let x = self.value(q)[0];
             let text = format!("{x:.4} → {:.4}", f(x));
@@ -120,7 +107,7 @@ impl Area {
         }
     }
     /// Draws handles with their names. Returns the one being dragged and where it goes.
-    fn handles(&self, ui: &Ui, spots: &[([f32; 2], &str)]) -> Option<(usize, [f32; 2])> {
+    pub fn handles(&self, ui: &Ui, spots: &[([f32; 2], &str)]) -> Option<(usize, [f32; 2])> {
         let at: Vec<Pos2> = spots.iter().map(|s| self.at(s.0)).collect();
         let (held, hot) = grab(ui, &self.resp, &at);
         for (i, q) in at.iter().enumerate() {
@@ -185,119 +172,11 @@ fn zoom(ui: &mut Ui) -> f32 {
     1.0 / z as f32
 }
 
-/// The curve of a stretch, Levels or Lum Range node, with handles for what its sliders do.
-fn tone(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let wide = zoom(ui);
-    let a = Area::new(ui, 0.6, wide);
-    if let Some(b) = behind {
-        a.histogram(&b.bins);
-    }
-    a.grid();
-    let p = |i: usize| n.float(i);
-    const GAP: f32 = 0.0005;
-    match n.kind {
-        Kind::Mtf => {
-            let t = Mtf { shadows: p(0) as f64, midtones: p(1) as f64, highlights: p(2) as f64 };
-            let f = |x: f32| t.at(x as f64) as f32;
-            a.curve(&f);
-            a.readout(&f);
-            let mid = p(0) + p(1) * (p(2) - p(0));
-            let spots = [([mid, 0.5], "midtones"), ([p(0), 0.0], "shadows"), ([p(2), 1.0], "highlights")];
-            match a.handles(ui, &spots) {
-                Some((0, [x, _])) => vec![(1, (x - p(0)) / (p(2) - p(0)).max(GAP))],
-                // The middle of the curve stays at its brightness while an end moves.
-                Some((1, [x, _])) => vec![(0, x.min(p(2) - GAP))],
-                Some((_, [x, _])) => vec![(2, x.max(p(0) + GAP))],
-                None => vec![],
-            }
-        }
-        Kind::Levels => {
-            let (black, gamma, white, low, high) = (p(0), p(1), p(2), p(3), p(4));
-            let f = move |x: f32| {
-                let x = (x - black) / (white - black).max(1e-6);
-                x.signum() * x.abs().powf(1.0 / gamma) * (high - low) + low
-            };
-            a.curve(&f);
-            a.readout(&f);
-            let mid = black + 0.5f32.powf(gamma) * (white - black);
-            let spots = [([mid, (low + high) / 2.0], "gamma"), ([black, low], "black"), ([white, high], "white")];
-            match a.handles(ui, &spots) {
-                Some((0, [x, _])) => {
-                    let x = ((x - black) / (white - black).max(1e-6)).clamp(1e-4, 0.9999);
-                    vec![(1, x.ln() / 0.5f32.ln())]
-                }
-                Some((1, [x, y])) => vec![(0, x.min(white - GAP)), (3, snap(y))],
-                Some((_, [x, y])) => vec![(2, x.max(black + GAP)), (4, snap(y))],
-                None => vec![],
-            }
-        }
-        Kind::Ghs => {
-            let g = Ghs::new(p(0) as f64, p(1) as f64, p(2) as f64, p(3) as f64, p(4) as f64);
-            let f = |x: f32| g.at(x as f64) as f32;
-            a.curve(&f);
-            a.readout(&f);
-            // The limits sit in the corners that the curve leaves free.
-            let (sp, lp, hp) = (p(2), p(3), p(4));
-            for x in [lp, hp] {
-                a.p.vline(a.at([x, 0.0]).x, a.r.y_range(), Stroke::new(1.0, BORDER_STRONG));
-            }
-            let spots = [([sp, f(sp)], "symmetry"), ([lp, 1.0], "shadows"), ([hp, 0.0], "highlights")];
-            match a.handles(ui, &spots) {
-                Some((0, [x, _])) => vec![(2, x)],
-                Some((1, [x, _])) => vec![(3, x.min(sp))],
-                Some((_, [x, _])) => vec![(4, x.max(sp))],
-                None => vec![],
-            }
-        }
-        Kind::Asinh => {
-            let (stretch, black) = (p(0), p(1));
-            let of = |stretch: f32, x: f32| asinh(stretch as f64, ((x - black) / (1.0 - black)) as f64) as f32;
-            let f = |x: f32| of(stretch, x);
-            a.curve(&f);
-            a.readout(&f);
-            // One place on the curve to pull up and down, always in sight.
-            let grip = black + (1.0 - black) * 0.2 * wide;
-            match a.handles(ui, &[([grip, f(grip)], "stretch"), ([black, 0.0], "black")]) {
-                Some((0, [_, y])) => {
-                    let (mut lo, mut hi) = (0.0f32, 10.0f32);
-                    for _ in 0..24 {
-                        let mid = (lo + hi) / 2.0;
-                        if of(mid, grip) < y { lo = mid } else { hi = mid }
-                    }
-                    vec![(0, lo)]
-                }
-                Some((_, [x, _])) => vec![(1, x)],
-                None => vec![],
-            }
-        }
-        _ => {
-            let (low, high, soft, invert) = (p(0), p(1), p(2), n.choice(3) == 1);
-            let step = |e: f32, x: f32| {
-                let t = ((x - e) / (2.0 * soft.max(1e-6)) + 0.5).clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            };
-            let f = |x: f32| {
-                let m = if low > 0.0 { step(low, x) } else { 1.0 } * if high < 1.0 { 1.0 - step(high, x) } else { 1.0 };
-                if invert { 1.0 - m } else { m }
-            };
-            a.curve(&f);
-            a.readout(&f);
-            // The softness is pulled on the side that has room for it.
-            let (edge, side) = if high < 1.0 - low { (high, 1.0) } else { (low, -1.0) };
-            let end = if invert { 1.0 } else { 0.0 };
-            let spots = [([low, 0.5], "low"), ([high, 0.5], "high"), ([edge + side * soft, end], "softness")];
-            match a.handles(ui, &spots) {
-                Some((0, [x, _])) => vec![(0, x.min(high))],
-                Some((1, [x, _])) => vec![(1, x.max(low))],
-                Some((_, [x, _])) => vec![(2, (x - edge) * side)],
-                None => vec![],
-            }
-        }
-    }
-}
+/// The least distance of two handles that must not pass each other.
+pub const GAP: f32 = 0.0005;
 
 /// The very ends are hard to hit with the mouse.
-fn snap(v: f32) -> f32 {
+pub fn snap(v: f32) -> f32 {
     if v < 0.02 {
         0.0
     } else if v > 0.98 {
@@ -404,96 +283,8 @@ fn edit_points(ui: &mut Ui, a: &Area, points: &[[f32; 2]], circle: bool, reset: 
     (new != points).then_some(new)
 }
 
-/// Gain of each wavelet layer as bars.
-fn layers(ui: &mut Ui, n: &Node) -> Vec<(usize, f32)> {
-    let a = Area::new(ui, 0.4, 1.0);
-    a.grid();
-    let up = |v: f32| (v + 1.0) / 6.0;
-    let spots: Vec<_> = (0..5).map(|i| ([(i as f32 + 0.5) / 5.0, up(n.float(i))], n.param(i).name)).collect();
-    for ([x, y], _) in &spots {
-        let bar = Rect::from_two_pos(a.at([x - 0.07, up(0.0)]), a.at([x + 0.07, *y]));
-        a.p.rect_filled(bar, 0.0, BORDER_STRONG);
-    }
-    a.p.hline(a.r.x_range(), a.at([0.0, up(0.0)]).y, Stroke::new(1.0, QUIET));
-    a.handles(ui, &spots).map_or(vec![], |(i, [_, y])| {
-        let v = y * 6.0 - 1.0;
-        vec![(i, if v.abs() < 0.08 { 0.0 } else { v })]
-    })
-}
-
-/// What a wheel does to its three numbers: an amount for all of them, and a push towards a color.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Wheel {
-    all: f32,
-    push: Vec2,
-}
-
-/// Red points to the right, then counterclockwise over green to blue.
-fn axis(c: usize) -> Vec2 {
-    Vec2::angled(-(c as f32) * std::f32::consts::TAU / 3.0)
-}
-
-impl Wheel {
-    fn from(v: [f32; 3]) -> Self {
-        let all = v.iter().sum::<f32>() / 3.0;
-        let push = (0..3).map(|c| axis(c) * (v[c] - all)).fold(Vec2::ZERO, |a, b| a + b) * (2.0 / 3.0);
-        Self { all, push }
-    }
-    fn values(self) -> [f32; 3] {
-        [0, 1, 2].map(|c| self.all + self.push.dot(axis(c)))
-    }
-}
-
-/// Lift, gamma and gain. Drag a dot to add color, double-click to take it off.
-fn wheels(ui: &mut Ui, n: &Node) -> Vec<(usize, f32)> {
-    let mut out = vec![];
-    let width = (ui.available_width() - 16.0) / 3.0;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for (k, name) in ["SHADOWS", "MIDTONES", "HIGHLIGHTS"].into_iter().enumerate() {
-            // Gamma and gain count in stops.
-            let stops = k > 0;
-            let v = [0, 1, 2].map(|c| n.float(k * 3 + c)).map(|v| if stops { v.max(1e-3).log2() } else { v });
-            let before = Wheel::from(v);
-            let mut now = before;
-            let reach = if stops { 1.0 } else { 0.25 };
-            ui.allocate_ui(vec2(width, width + 50.0), |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(quiet(name));
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(width), Sense::click_and_drag());
-                    let (mid, radius) = (r.center(), width / 2.0 - 4.0);
-                    disk(ui.painter(), mid, radius);
-                    let dot = mid + now.push / reach * radius;
-                    if resp.double_clicked() {
-                        now.push = Vec2::ZERO;
-                    } else if resp.dragged_by(egui::PointerButton::Primary)
-                        && let Some(q) = resp.interact_pointer_pos()
-                    {
-                        let d = (q - mid) / radius;
-                        let d = if d.length() > 1.0 { d.normalized() } else { d };
-                        now.push = if d.length() < 0.03 { Vec2::ZERO } else { d * reach };
-                    }
-                    ui.painter().line_segment([mid, dot], Stroke::new(1.0, TEXT));
-                    ui.painter().circle(dot, 5.0, TEXT, Stroke::new(1.0, BG));
-                    resp.on_hover_text("Drag to add a color. Double-click to take it off.");
-                    let number = egui::DragValue::new(&mut now.all).speed(reach * 0.004).range(-reach..=reach);
-                    let tip = if stops { "For all three channels, in stops" } else { "For all three channels" };
-                    ui.add_sized(vec2(width, 20.0), number.fixed_decimals(3)).on_hover_text(tip);
-                });
-            });
-            if now != before {
-                let v = now.values().map(|v| if stops { v.exp2() } else { v });
-                out.extend((0..3).map(|c| (k * 3 + c, v[c])));
-            }
-        }
-    });
-    out
-}
-
 /// A color disk: full colors at the rim, grey in the middle.
-fn disk(p: &Painter, mid: Pos2, radius: f32) {
+pub fn disk(p: &Painter, mid: Pos2, radius: f32) {
     const STEPS: u32 = 48;
     let mut mesh = Mesh::default();
     mesh.colored_vertex(mid, CHIP);
@@ -506,150 +297,84 @@ fn disk(p: &Painter, mid: Pos2, radius: f32) {
     p.circle_stroke(mid, radius, Stroke::new(1.0, BORDER_STRONG));
 }
 
-/// The frame of a crop, a gradient or a vignette on a small picture of the input.
-fn frame(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let aspect = behind.map_or(1.5, |b| b.size[0] as f32 / b.size[1] as f32);
-    let w = ui.available_width();
-    let (outer, resp) = surface(ui, vec2(w, (w / aspect).clamp(40.0, 260.0)));
-    let size = vec2(outer.width().min(outer.height() * aspect), outer.height().min(outer.width() / aspect));
-    let r = Rect::from_center_size(outer.center(), size);
-    let p = ui.painter().with_clip_rect(outer.expand(7.0).intersect(ui.clip_rect()));
-    p.rect_filled(outer, 0.0, SURROUND);
-    if let Some(b) = behind {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        p.image(b.picture.id(), r, uv, Color32::WHITE);
+/// A small picture of the input, to put frames on. 0 to 1 is the whole image, from the top left.
+pub struct Picture {
+    outer: Rect,
+    r: Rect,
+    resp: Response,
+    p: Painter,
+    /// Width by height.
+    pub aspect: f32,
+}
+
+impl Picture {
+    const LINE: Stroke = Stroke { width: 1.5, color: TEXT };
+
+    pub fn new(ui: &mut Ui, behind: Option<&Behind>) -> Self {
+        let aspect = behind.map_or(1.5, |b| b.size[0] as f32 / b.size[1] as f32);
+        let w = ui.available_width();
+        let (outer, resp) = surface(ui, vec2(w, (w / aspect).clamp(40.0, 260.0)));
+        let size = vec2(outer.width().min(outer.height() * aspect), outer.height().min(outer.width() / aspect));
+        let r = Rect::from_center_size(outer.center(), size);
+        let p = ui.painter().with_clip_rect(outer.expand(7.0).intersect(ui.clip_rect()));
+        p.rect_filled(outer, 0.0, SURROUND);
+        if let Some(b) = behind {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.image(b.picture.id(), r, uv, Color32::WHITE);
+        }
+        p.rect_stroke(r, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Outside);
+        Self { outer, r, resp, p, aspect }
     }
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Outside);
-    let at = |x: f32, y: f32| r.min + vec2(x, y) * r.size();
-    let line = Stroke::new(1.5, TEXT);
-    let dark = Stroke::new(3.5, BG.gamma_multiply(0.6)); // below the line, so that it shows on a bright image
-    let v = |i: usize| n.float(i);
-    let oval = |c: [f32; 2], half: [f32; 2]| {
+    fn at(&self, [x, y]: [f32; 2]) -> Pos2 {
+        self.r.min + vec2(x, y) * self.r.size()
+    }
+
+    pub fn oval(&self, c: [f32; 2], half: [f32; 2]) {
         let on = |i: i32| Vec2::angled(i as f32 / 64.0 * std::f32::consts::TAU);
-        let points: Vec<Pos2> = (0..=64).map(|i| at(c[0] + on(i).x * half[0], c[1] + on(i).y * half[1])).collect();
-        p.line(points.clone(), dark);
-        p.line(points, line);
-    };
-    let spots: Vec<Pos2> = match n.kind {
-        Kind::Crop => {
-            let (x0, y0, x1, y1) = (v(0), v(1), v(2).max(v(0)), v(3).max(v(1)));
-            let cut = Rect::from_min_max(at(x0, y0), at(x1, y1));
-            let shade = BG.gamma_multiply(0.7);
-            for side in [
-                Rect::from_min_max(r.min, pos2(r.right(), cut.top())),
-                Rect::from_min_max(pos2(r.left(), cut.bottom()), r.max),
-                Rect::from_min_max(pos2(r.left(), cut.top()), cut.left_bottom()),
-                Rect::from_min_max(cut.right_top(), pos2(r.right(), cut.bottom())),
-            ] {
-                p.rect_filled(side, 0.0, shade);
-            }
-            p.rect_stroke(cut, 0.0, line, StrokeKind::Middle);
-            for f in [1.0 / 3.0, 2.0 / 3.0] {
-                let thin = Stroke::new(1.0, TEXT.gamma_multiply(0.35));
-                p.vline(cut.left() + cut.width() * f, cut.y_range(), thin);
-                p.hline(cut.x_range(), cut.top() + cut.height() * f, thin);
-            }
-            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (x0, cy), (x1, cy), (cx, y0), (cx, y1), (cx, cy)]
-                .map(|(x, y)| at(x, y))
-                .into()
-        }
-        Kind::LinearGradient => {
-            let (a, b) = (at(v(0), v(1)), at(v(2), v(3)));
-            let across = (b - a).normalized().rot90() * r.size().length();
-            for q in [a, b] {
-                p.line_segment([q - across, q + across], Stroke::new(1.0, TEXT.gamma_multiply(0.6)));
-            }
-            p.arrow(a, b - a, line);
-            vec![a, b]
-        }
-        Kind::RadialGradient => {
-            let half = [v(2) / 2.0 / aspect, v(3) / 2.0];
-            oval([v(0), v(1)], half);
-            vec![at(v(0), v(1)), at(v(0) + half[0], v(1)), at(v(0), v(1) + half[1])]
-        }
-        _ => {
-            let half = v(1) * aspect.hypot(1.0) / 2.0;
-            oval([v(3), v(4)], [half / aspect, half]);
-            vec![at(v(3), v(4)), at(v(3), v(4) + half)]
-        }
-    };
-    // A handle that is outside the picture, such as the size of a large vignette, waits at its edge.
-    let spots: Vec<Pos2> = spots.into_iter().map(|q| outer.clamp(q)).collect();
-    let (held, hot) = grab(ui, &resp, &spots);
-    spots.iter().enumerate().for_each(|(i, q)| knob(&p, *q, hot == Some(i)));
-    let Some((i, q)) = held else { return vec![] };
-    let [x, y] = [(q.x - r.left()) / r.width(), (q.y - r.top()) / r.height()];
-    move_frame(n, i, [x, y], aspect)
-}
-
-/// The numbers of a frame after handle `i` went to a place. 0 to 1 is the whole image.
-fn move_frame(n: &Node, i: usize, [x, y]: [f32; 2], aspect: f32) -> Vec<(usize, f32)> {
-    let v = |i: usize| n.float(i);
-    let (cx, cy) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
-    match (n.kind, i) {
-        (Kind::Crop, 8) => {
-            let (w, h) = (v(2) - v(0), v(3) - v(1));
-            let (x, y) = ((x - w / 2.0).clamp(0.0, 1.0 - w), (y - h / 2.0).clamp(0.0, 1.0 - h));
-            vec![(0, x), (1, y), (2, x + w), (3, y + h)]
-        }
-        (Kind::Crop, _) => {
-            const LEAST: f32 = 0.01;
-            let mut out = vec![];
-            if [0, 2, 4].contains(&i) {
-                out.push((0, cx.min(v(2) - LEAST)));
-            }
-            if [1, 3, 5].contains(&i) {
-                out.push((2, cx.max(v(0) + LEAST)));
-            }
-            if [0, 1, 6].contains(&i) {
-                out.push((1, cy.min(v(3) - LEAST)));
-            }
-            if [2, 3, 7].contains(&i) {
-                out.push((3, cy.max(v(1) + LEAST)));
-            }
-            out
-        }
-        (Kind::LinearGradient, _) => vec![(i * 2, cx), (i * 2 + 1, cy)],
-        (Kind::RadialGradient, 0) => vec![(0, cx), (1, cy)],
-        (Kind::RadialGradient, 1) => vec![(2, (x - v(0)).abs() * 2.0 * aspect)],
-        (Kind::RadialGradient, _) => vec![(3, (y - v(1)).abs() * 2.0)],
-        (_, 0) => vec![(3, cx), (4, cy)],
-        _ => vec![(1, (y - v(4)).abs() * 2.0 / aspect.hypot(1.0))],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::application::graph::doc::Value;
-
-    #[test]
-    fn wheels_keep_all_three_numbers() {
-        for v in [[0.0, 0.0, 0.0], [0.3, -0.1, 0.2], [-0.5, 0.4, 0.4]] {
-            let back = Wheel::from(v).values();
-            assert!(v.iter().zip(back).all(|(a, b)| (a - b).abs() < 1e-6), "{v:?} became {back:?}");
-        }
-        // Towards red: more red, less of the others.
-        let [r, g, b] = Wheel { all: 0.0, push: vec2(0.2, 0.0) }.values();
-        assert!(r > 0.19 && g < 0.0 && (g - b).abs() < 1e-6);
+        let points = (0..=64).map(|i| self.at([c[0] + on(i).x * half[0], c[1] + on(i).y * half[1]]));
+        let points: Vec<Pos2> = points.collect();
+        // Dark below the line, so that it shows on a bright image.
+        self.p.line(points.clone(), Stroke::new(3.5, BG.gamma_multiply(0.6)));
+        self.p.line(points, Self::LINE);
     }
 
-    #[test]
-    fn frames_stay_in_the_image() {
-        let mut n = Node::new(Kind::Crop, "C".into(), Default::default());
-        for (i, v) in [0.2, 0.3, 0.6, 0.9].into_iter().enumerate() {
-            n.params[i] = Value::Float(v);
+    /// Shades what lies outside a rectangle.
+    pub fn cut(&self, from: [f32; 2], to: [f32; 2]) {
+        let (r, p) = (self.r, &self.p);
+        let cut = Rect::from_min_max(self.at(from), self.at(to));
+        for side in [
+            Rect::from_min_max(r.min, pos2(r.right(), cut.top())),
+            Rect::from_min_max(pos2(r.left(), cut.bottom()), r.max),
+            Rect::from_min_max(pos2(r.left(), cut.top()), cut.left_bottom()),
+            Rect::from_min_max(cut.right_top(), pos2(r.right(), cut.bottom())),
+        ] {
+            p.rect_filled(side, 0.0, BG.gamma_multiply(0.7));
         }
-        let near = |a: Vec<(usize, f32)>, b: &[(usize, f32)]| {
-            assert!(
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-5),
-                "{a:?}"
-            );
-        };
-        near(move_frame(&n, 0, [0.1, 0.1], 1.0), &[(0, 0.1), (1, 0.1)]);
-        near(move_frame(&n, 0, [0.8, -0.5], 1.0), &[(0, 0.59), (1, 0.0)]);
-        near(move_frame(&n, 5, [3.0, 0.5], 1.0), &[(2, 1.0)]);
-        near(move_frame(&n, 8, [1.0, 1.0], 1.0), &[(0, 0.6), (1, 0.4), (2, 1.0), (3, 1.0)]);
+        p.rect_stroke(cut, 0.0, Self::LINE, StrokeKind::Middle);
+        for f in [1.0 / 3.0, 2.0 / 3.0] {
+            let thin = Stroke::new(1.0, TEXT.gamma_multiply(0.35));
+            p.vline(cut.left() + cut.width() * f, cut.y_range(), thin);
+            p.hline(cut.x_range(), cut.top() + cut.height() * f, thin);
+        }
+    }
+
+    /// An arrow, with a line across each end.
+    pub fn ramp(&self, from: [f32; 2], to: [f32; 2]) {
+        let (a, b) = (self.at(from), self.at(to));
+        let across = (b - a).normalized().rot90() * self.r.size().length();
+        for q in [a, b] {
+            self.p.line_segment([q - across, q + across], Stroke::new(1.0, TEXT.gamma_multiply(0.6)));
+        }
+        self.p.arrow(a, b - a, Self::LINE);
+    }
+
+    /// Draws handles. Returns the one being dragged and where it goes, which may be outside the image.
+    pub fn handles(&self, ui: &Ui, spots: &[[f32; 2]]) -> Option<(usize, [f32; 2])> {
+        // A handle that is outside the picture, such as the size of a large vignette, waits at its edge.
+        let spots: Vec<Pos2> = spots.iter().map(|q| self.outer.clamp(self.at(*q))).collect();
+        let (held, hot) = grab(ui, &self.resp, &spots);
+        spots.iter().enumerate().for_each(|(i, q)| knob(&self.p, *q, hot == Some(i)));
+        let to = |q: Pos2| [(q.x - self.r.left()) / self.r.width(), (q.y - self.r.top()) / self.r.height()];
+        held.map(|(i, q)| (i, to(q)))
     }
 }

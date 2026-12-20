@@ -1,0 +1,300 @@
+//! Opening, saving, exporting, and StarNet runs.
+use super::*;
+
+impl App {
+    /// Runs `work` on another thread; the result comes back through `poll`.
+    pub(super) fn background(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Done + Send + 'static) {
+        let (tx, ctx) = (self.done.0.clone(), ctx.clone());
+        self.busy += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+    }
+
+    /// A project or an image.
+    pub(super) fn open_any(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if is_project(&path) {
+            self.leave(ctx, Leave::Open(Some(path)));
+        } else if is_image(&path) {
+            self.open(ctx, None, path);
+        } else {
+            self.log(format!("error {}: only projects, TIFF and FITS open for now", path.display()), ERROR);
+        }
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        !self.doc.same_nodes(&self.saved)
+    }
+
+    /// Leaves the current graph, after asking about unsaved changes.
+    pub(super) fn leave(&mut self, ctx: &egui::Context, to: Leave) {
+        if self.dirty() {
+            self.asking = Some(to);
+        } else {
+            self.leave_now(ctx, to);
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn leave_now(&mut self, ctx: &egui::Context, to: Leave) {
+        match to {
+            Leave::New => self.set_doc(ctx, Doc::blank(), None),
+            Leave::Open(None) => self.pick_file(ctx, Pick::Project),
+            Leave::Open(Some(path)) => self.background(ctx, move || match project::load(&path) {
+                Ok(doc) => Done::Loaded(path, doc),
+                Err(e) => Done::Failed(e),
+            }),
+            Leave::Exit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Replaces the whole graph. This cannot be undone.
+    pub(super) fn set_doc(&mut self, ctx: &egui::Context, doc: Doc, path: Option<PathBuf>) {
+        let name = path.as_ref().map_or("new project".into(), |p| format!("project {}", p.display()));
+        self.log(name, TEXT);
+        self.engine.forget();
+        (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
+        self.history = History::default();
+        self.path.clear();
+        self.refresh();
+        (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
+        (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
+        self.errors.clear();
+        self.written.clear();
+        self.graph.select(self.doc.viewed);
+        self.graph.fit = true;
+        (self.against, self.search) = (None, None);
+        let mut reads = self.live.flat.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
+        match reads.find(|p| !p.as_os_str().is_empty()) {
+            Some(p) => self.list_folder(ctx, p),
+            None => self.folder = Default::default(),
+        }
+    }
+
+    pub(super) fn save(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+        let Some(path) = path else { return self.pick_file(ctx, Pick::SaveProject) };
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let path = if is_project(&path) { path } else { path.with_added_extension(project::EXTENSION) };
+        let doc = self.doc.clone();
+        self.background(ctx, move || match project::save(&doc, &path) {
+            Ok(()) => Done::Saved(path, doc),
+            Err(e) => Done::Failed(e),
+        });
+    }
+
+    /// Puts a file into the given Read File node. Without one, the image gets a subgraph of its own in the
+    /// main graph, and that opens. An image that is there already just opens.
+    pub(super) fn open(&mut self, ctx: &egui::Context, node: Option<Vec<NodeId>>, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        self.history.end_gesture();
+        if let Some(node) = node {
+            let Some((id, above)) = node.split_last() else { return };
+            self.edit_at(above.to_vec(), Edit::Set { id: *id, param: 0, value: Value::Path(path.clone()) });
+            if self.path == above && self.level.viewed.is_none() {
+                self.edit(Edit::View(*id));
+            }
+        } else {
+            let there = self.doc.find_all(&|n| n.kind == Kind::Read && n.path() == path);
+            let inside = there.into_iter().find(|p| p.len() > 1).map(|p| p[..p.len() - 1].to_vec());
+            let place = inside.or_else(|| {
+                self.edit(Edit::Import(path.clone())).then(|| self.doc.last_added()).flatten().map(|id| vec![id])
+            });
+            let Some(place) = place else { return };
+            self.go(place, None);
+        }
+        self.list_folder(ctx, path);
+    }
+
+    /// On another thread: a network drive can take its time.
+    pub(super) fn list_folder(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.folder.0 = path.clone();
+        self.background(ctx, move || Done::Listed(image_io::list_folder(&path)));
+    }
+
+    /// Where a node goes when nothing says where.
+    pub(super) fn middle(&self) -> egui::Pos2 {
+        self.graph.center(self.graph_rect.size())
+    }
+
+    pub(super) fn pick_file(&mut self, ctx: &egui::Context, pick: Pick) {
+        let name = self.project.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        self.background(ctx, move || {
+            let both: Vec<&str> = image_io::TIFF.iter().chain(image_io::FITS).copied().collect();
+            let dialog = rfd::FileDialog::new();
+            let path = match pick {
+                Pick::Open(_) => dialog.add_filter("TIFF and FITS images", &both).pick_file(),
+                Pick::Save { .. } => dialog
+                    .add_filter("TIFF image", image_io::TIFF)
+                    .add_filter("FITS image", image_io::FITS)
+                    .set_file_name("output.tif")
+                    .save_file(),
+                Pick::Project => dialog.add_filter("Projects", &[project::EXTENSION]).pick_file(),
+                Pick::SaveProject => dialog
+                    .add_filter("Projects", &[project::EXTENSION])
+                    .set_file_name(name.unwrap_or(format!("untitled.{}", project::EXTENSION)))
+                    .save_file(),
+                Pick::StarNet(_) => dialog.add_filter("StarNet program", &["exe", "cmd", "bat"]).pick_file(),
+            };
+            path.map_or(Done::Dismissed, |p| Done::Picked(pick, p))
+        });
+    }
+
+    pub(super) fn export(&mut self, ctx: &egui::Context, node: NodeId) {
+        if self.doc.nodes[&node].path().as_os_str().is_empty() {
+            return self.pick_file(ctx, Pick::Save { node, export: true });
+        }
+        self.errors.remove(&vec![node]);
+        self.log(format!("> export {}", self.doc.nodes[&node].name.to_lowercase()), TEXT);
+        self.engine.export(self.live.flat.clone(), node);
+    }
+
+    /// Runs the user's StarNet on a node's input.
+    pub(super) fn run_starnet(&mut self, ctx: &egui::Context, id: NodeId) {
+        self.run_starnet_at(ctx, &join(&self.path, id));
+    }
+
+    pub(super) fn run_starnet_at(&mut self, ctx: &egui::Context, path: &[NodeId]) {
+        let Some((id, above)) = path.split_last() else { return };
+        let Some(n) = self.doc.level(above).and_then(|d| d.nodes.get(id)).filter(|n| n.kind == Kind::StarNet) else {
+            return self.log("error only StarNet nodes run; use rerun for merged ones".into(), ERROR);
+        };
+        let name = n.name.clone();
+        let Some(program) = self.settings.starnet.clone() else {
+            self.log("choose your StarNet command-line program first".into(), WARN);
+            return self.pick_file(ctx, Pick::StarNet(Some(path.to_vec())));
+        };
+        let Some(flat) = self.live.places.at.get(path).copied() else { return };
+        if self.status.queue.contains(&flat) {
+            return;
+        }
+        self.errors.remove(path);
+        self.log(format!("> starnet {}", crate::application::graph::doc::plain(&name)), TEXT);
+        self.log(format!("warn  {name} works at 16 bits: 32F → 16 → 32F"), WARN);
+        let tool = Tool { program, results: self.settings.results.clone() };
+        self.engine.starnet(self.live.seen.clone(), flat, tool);
+        self.status = self.engine.status();
+    }
+
+    pub(super) fn set_starnet(&mut self, program: PathBuf) -> bool {
+        let program = std::path::absolute(&program).unwrap_or(program);
+        match self.settings.set_starnet(program) {
+            Ok(()) => self.log("StarNet program set".into(), TEXT),
+            Err(e) => {
+                self.log(format!("error {e}"), ERROR);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Runs stale merged nodes at every level again, those above others first.
+    pub(super) fn rerun_stale(&mut self, ctx: &egui::Context) {
+        let waits = |app: &Self, path: &Vec<NodeId>| {
+            let flat = |p: &Vec<NodeId>| app.live.places.at.get(p).copied().unwrap_or(p[0]);
+            app.live.stale.iter().any(|s| s != path && app.live.seen.is_upstream(flat(s), flat(path)))
+        };
+        let node = |app: &Self, path: &Vec<NodeId>| {
+            let (id, above) = path.split_last().unwrap();
+            app.doc.level(above).unwrap().nodes[id].clone()
+        };
+        for _ in 0..self.live.flat.nodes.len() {
+            let ready = |p: &&Vec<NodeId>| node(self, p).group.is_some() && !waits(self, p);
+            let Some(path) = self.live.stale.iter().filter(ready).min().cloned() else { break };
+            let (id, above) = path.split_last().unwrap();
+            if !self.edit_at(above.to_vec(), Edit::Rerun(*id)) {
+                break;
+            }
+        }
+        let mut left: Vec<_> = self.live.stale.iter().cloned().collect();
+        left.sort();
+        for path in left {
+            let n = node(self, &path);
+            if n.kind == Kind::StarNet && !waits(self, &path) {
+                self.run_starnet_at(ctx, &path);
+            } else {
+                self.log(format!("warn  {} stays stale: a StarNet run above it comes first", n.name), WARN);
+            }
+        }
+    }
+
+    pub(super) fn export_node(&mut self, ctx: &egui::Context, id: NodeId) {
+        if self.doc.nodes[&id].kind == Kind::Write {
+            self.export(ctx, id);
+        } else {
+            self.log("error only Write nodes export".into(), ERROR);
+        }
+    }
+
+    pub(super) fn finish(&mut self, ctx: &egui::Context, done: Done) {
+        self.busy -= 1;
+        match done {
+            Done::Picked(Pick::Open(node), path) => self.open(ctx, node, path),
+            Done::Picked(Pick::Save { node, export }, path) => {
+                self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
+                if export && self.doc.nodes.contains_key(&node) {
+                    self.export(ctx, node);
+                }
+            }
+            Done::Picked(Pick::Project, path) => self.leave_now(ctx, Leave::Open(Some(path))),
+            Done::Picked(Pick::SaveProject, path) => self.save(ctx, Some(path)),
+            Done::Picked(Pick::StarNet(node), path) => {
+                if self.set_starnet(path)
+                    && let Some((id, above)) = node.as_deref().and_then(|n| n.split_last())
+                    && self.path == above
+                {
+                    self.run_starnet(ctx, *id);
+                }
+            }
+            Done::Dismissed => self.after_save = None,
+            Done::Listed(files) => self.folder.1 = files,
+            Done::Saved(path, doc) => {
+                self.log(format!("saved {}", path.display()), TEXT);
+                (self.project, self.saved) = (Some(path), doc);
+                if let Some(to) = self.after_save.take() {
+                    self.leave(ctx, to);
+                }
+            }
+            Done::Loaded(path, doc) => self.set_doc(ctx, doc, Some(path)),
+            Done::Failed(e) => {
+                self.after_save = None;
+                self.log(format!("error {e}"), ERROR);
+            }
+        }
+    }
+
+    /// Asks what to do with unsaved changes.
+    pub(super) fn ask_about_changes(&mut self, ctx: &egui::Context) {
+        let Some(to) = self.asking.clone() else { return };
+        let name = self.project_name();
+        let frame = Frame::NONE.fill(PANEL).stroke(Stroke::new(1.0, TEXT)).inner_margin(16);
+        let modal = egui::Modal::new(egui::Id::unique("unsaved")).frame(frame).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("UNSAVED CHANGES").font(semibold(14.0)));
+            ui.add_space(4.0);
+            ui.label(format!("Save the changes to {name}?"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("SAVE").clicked() {
+                    self.asking = None;
+                    self.after_save = Some(to.clone());
+                    self.save(ctx, self.project.clone());
+                }
+                if ui.button("DON'T SAVE").clicked() {
+                    self.asking = None;
+                    self.leave_now(ctx, to.clone());
+                }
+                if ui.button("CANCEL").clicked() {
+                    self.asking = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.asking = None;
+        }
+    }
+}

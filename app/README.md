@@ -111,30 +111,53 @@ The ` key moves to it. The console shows every edit as a command, and each can b
 
 ## How it works
 
-| File | Job |
+The code has two parts. `src/nodes` holds the nodes, one file each: texts, sockets, parameters, the math as WGSL, and
+its own controls if it has any. `src/application` is the app around them, and knows nodes only by what they declare.
+
+| In `src/application` | Job |
 | --- | --- |
-| `doc.rs` | Graph, node manifests, graph commands with undo, cache keys |
-| `expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
-| `cli.rs`, `search.rs` | Command line and node search |
-| `project.rs`, `settings.rs` | Project files, and what the app remembers on this computer |
-| `merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
-| `nodes.rs`, `filters.rs` | Table of the M5 nodes; their numbers for the shaders, fits and filter chains |
-| `stretch.rs`, `stars.rs` | Stretch curves; star detection and star masks (on the CPU) |
-| `starnet.rs` | Runs the user's StarNet |
-| `viewer.rs` | Image view, A/B and AOI |
-| `engine.rs`, `*.wgsl` | Cooks on two threads (viewer and export), with a cache |
-| `image_io.rs` | TIFF and FITS |
-| `graph.rs`, `canvas.rs` | Node canvas |
-| `props.rs`, `plots.rs` | Parameter controls drawn from the manifests; curves, wheels and frames to drag |
+| `spec.rs`, `params.rs` | What a node declares; the library of parameter types |
+| `math.rs` | Formulas that nodes, engine and window share |
+| `graph/doc.rs` | Graph, graph commands with undo, cache keys |
+| `graph/expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
+| `graph/merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
+| `graph/project.rs`, `settings.rs` | Project files, and what the app remembers on this computer |
+| `app.rs`, `app/*.rs` | The window: files, panels, sizes, scripted runs |
+| `engine/*.rs` | Cooks on two threads (viewer and export): `cook.rs` makes a node's result, `cache.rs` keeps it, `gpu.rs` runs it |
+| `engine/kernels.rs`, `*.wgsl` | Puts the nodes' code into shaders, and the passes that several nodes use |
+| `engine/stars.rs`, `starnet.rs` | Star detection and star masks on the CPU; runs the user's StarNet |
+| `io/image_io.rs` | TIFF and FITS |
+| `ui/graph_view.rs`, `canvas.rs` | Node canvas |
+| `ui/viewer.rs` | Image view, A/B and AOI |
+| `ui/props.rs`, `plots.rs` | Draws the parameters; curves, wheels and frames for the nodes' own controls |
+| `ui/search.rs`, `cli.rs`, `menus.rs` | Node search, command line, menus and keys |
+
+A new node needs a file in `src/nodes` and one line in `src/nodes/mod.rs`. For many the math is one line too:
+
+```rust
+use crate::nodes::prelude::*;
+
+pub const NODE: Spec = Spec {
+    name: "GAIN",
+    group: "ADJUST",
+    about: "Multiplies every pixel.",
+    words: "brighter",
+    params: &[float("gain", 0.0, 4.0, 1.0, 2)],
+    work: Work::Pixel(Pixel::of("fn pixel(v: vec3f, p: vec2u) -> vec3f { return v * $gain; }")),
+    ..OP
+};
+```
+
+It then has sliders, mix, mask, undo, saving, search and previews. `src/nodes/prelude.rs` lists what else it can use.
 
 A slider move cooks what is in sight first, as sharp as the screen can show it, and then the full image. Zoomed in
 to 1:1, that first picture has the real pixels. A newer move stops the full cook but never the first one, so a fast
 drag keeps showing results. Until the full image is in, the older one shows around the new part. Exports always use
 the full image.
 
-Exposure, Curves, the stretches, Layer Blend, StarNet's result and all M5 nodes that treat each pixel by itself run together: one pass over the image does up to
+All nodes that treat each pixel by itself run together: one pass over the image does up to
 32 nodes in a row. Their times are then shares of one pass, marked `~`. A run ends at a node that several others read,
-at the input of the node you edit, and at every other kind of node (blur, masks, Pixel Math). One shader does every
+at the input of the node you edit, and at every other kind of node (blur, sizes, Pixel Math). One shader does every
 run from a list of steps, so nothing compiles while you work, and runs give the same bits as single nodes.
 
 The cache keeps what takes longest to make for its size and was used last, and above all what the edited node reads.
@@ -145,7 +168,7 @@ Nothing is clamped between nodes. Integer exports clamp and round; float exports
 
 The view stretch is set when you view another node or open a file, and then stays, so that edits show.
 
-wgpu fails if work is submitted while it resizes the window's surface. `Gate` in `engine.rs` therefore holds the
+wgpu fails if work is submitted while it resizes the window's surface. `Gate` in `engine/mod.rs` therefore holds the
 engine's GPU work back until the window has painted at its new size. When such a resize fails anyway, wgpu 30.0.2
 also loses the callbacks for finished work, so the engine takes an empty queue as an answer too. It never asks for a
 single submission: that panics when another thread polls at the same moment.
@@ -154,7 +177,7 @@ single submission: that panics when another thread polls at the same moment.
 
 | Option | Effect |
 | --- | --- |
-| `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. Repeat it to play more scripts in the same window, which stays behind the others. See `src/play.rs` |
+| `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. Repeat it to play more scripts in the same window, which stays behind the others. See `src/application/play.rs` |
 | `--make-sample out.tif` | Writes a synthetic 6000 x 4000 RGB 32-bit float TIFF (288 MB) |
 | `--bench --size 2560x1440 --scale 1 --report out.txt` | Runs the scripted benchmark at 2560 x 1440 (about 40 s) and writes the results |
 | `--nodes 200` | A chain of that many nodes for `--bench`, instead of 50 nodes in branches |

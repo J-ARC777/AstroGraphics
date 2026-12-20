@@ -5,6 +5,7 @@ use crate::application::ui::canvas::{Canvas, outline, round_corners};
 use std::collections::BTreeSet;
 
 use crate::application::graph::doc::{Edit, GROUPS, KINDS, NodeId};
+use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::{
     self,
     Glyph::{self, *},
@@ -17,14 +18,6 @@ const FLAG_H: f32 = 22.0;
 const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Class {
-    Buffer,
-    Live,
-    Analysis,
-    Mask,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
 #[cfg_attr(not(test), expect(dead_code, reason = "Computing is for work without progress, from M4 on"))]
 pub enum State {
     Idle,
@@ -35,15 +28,6 @@ pub enum State {
     Stale,
     DepthWarn,
     Error,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "data wires arrive in M4"))]
-pub enum Ty {
-    Image,
-    Mask,
-    Data,
-    Points,
 }
 
 impl Ty {
