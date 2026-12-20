@@ -219,6 +219,8 @@ enum Pick {
     },
     Project,
     SaveProject,
+    /// A color lookup table for the node at this path.
+    Lut(Vec<NodeId>),
     /// The StarNet program; then runs a node.
     StarNet(Option<Vec<NodeId>>),
 }

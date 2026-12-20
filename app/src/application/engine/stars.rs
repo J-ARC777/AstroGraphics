@@ -107,7 +107,7 @@ impl Noise {
 }
 
 /// Splits a slice between the cores. `size` is how many items must stay together.
-fn spread<T: Send>(items: &mut [T], size: usize, work: impl Fn(usize, &mut [T]) + Sync) {
+pub fn spread<T: Send>(items: &mut [T], size: usize, work: impl Fn(usize, &mut [T]) + Sync) {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let part = (items.len() / size).div_ceil(cores).max(1) * size;
     std::thread::scope(|s| {
@@ -327,8 +327,7 @@ pub fn detect(data: &[f32], [w, h]: [usize; 2], limits: &Limits, halved: u32) ->
 }
 
 /// A disc on every star: 1 inside, falling to 0 at `size` times its radius.
-pub fn mask(stars: &Stars, [w, h]: [usize; 2], halved: u32, size: f32, softness: f32) -> Vec<f32> {
-    let scale = (1u32 << halved) as f32;
+pub fn mask(stars: &Stars, [w, h]: [usize; 2], scale: f32, size: f32, softness: f32) -> Vec<f32> {
     let mut out = vec![0.0f32; w * h];
     spread(&mut out, w, |first, part| {
         let (top, rows) = ((first / w) as i32, (part.len() / w) as i32);
@@ -448,11 +447,11 @@ mod tests {
     #[test]
     fn mask_is_full_inside_and_zero_outside() {
         let stars = Stars { list: vec![Star { x: 20.0, y: 30.0, fwhm: 3.0, radius: 6.0, flux: 1.0 }] };
-        let m = mask(&stars, [64, 50], 0, 2.0, 0.5);
+        let m = mask(&stars, [64, 50], 1.0, 2.0, 0.5);
         let at = |x: usize, y: usize| m[y * 64 + x];
         assert_eq!((at(20, 30), at(25, 30), at(20, 42), at(33, 30)), (1.0, 1.0, 0.0, 0.0));
         assert!((at(29, 30) - 0.5).abs() < 1e-5, "half way down the soft edge");
-        assert!(mask(&stars, [64, 50], 0, 2.0, 0.0).iter().all(|v| *v == 0.0 || *v == 1.0));
-        assert!(mask(&stars, [8, 8], 0, 5.0, 0.5).iter().all(|v| v.is_finite()));
+        assert!(mask(&stars, [64, 50], 1.0, 2.0, 0.0).iter().all(|v| *v == 0.0 || *v == 1.0));
+        assert!(mask(&stars, [8, 8], 1.0, 5.0, 0.5).iter().all(|v| v.is_finite()));
     }
 }

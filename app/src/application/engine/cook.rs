@@ -457,7 +457,7 @@ impl<'a> Cooker<'a> {
         self.check()?;
         // The processor makes star masks, and always whole ones.
         let work = node.kind.spec().work;
-        let area = if matches!(work, Work::StarMask) { Area::ALL } else { area.grow([0, 0]) };
+        let area = if matches!(work, Work::Drawn(_)) { Area::ALL } else { area.grow([0, 0]) };
 
         // The nodes to do in one go: this one, and above it all pixel ops that nothing else needs.
         let mut members = vec![(doc, id, node)];
@@ -527,9 +527,9 @@ impl<'a> Cooker<'a> {
                 self.stars(doc, id)?;
                 alone(src.clone()) // the viewer shows the stars over the image they are from
             }
-            Work::StarMask => {
+            Work::Drawn(draw) => {
                 let stars = self.stars(doc, input)?;
-                alone(self.star_mask(id, node, &src, &stars, area)?)
+                alone(self.drawn(id, draw, node, &src, &stars, area)?)
             }
             _ => unreachable!("makes no image"),
         };
@@ -555,7 +555,7 @@ impl<'a> Cooker<'a> {
             self.passing.push((own_key, img.clone()));
             return Ok(img);
         }
-        let on_cpu = if matches!(work, Work::StarMask) { started.elapsed().as_secs_f32() * 1e3 } else { 0.0 };
+        let on_cpu = if matches!(work, Work::Drawn(_)) { started.elapsed().as_secs_f32() * 1e3 } else { 0.0 };
         let quick = if self.level > 0 { QUICK } else { 1.0 };
         let cost = ((self.work - before) / READS_PER_MS + on_cpu) * quick;
         self.ready.push((own_key, img.clone(), (id, self.level), cost));
@@ -954,15 +954,16 @@ impl<'a> Cooker<'a> {
     }
 
     /// The processor draws star masks.
-    pub(super) fn star_mask(
+    pub(super) fn drawn(
         &mut self,
         id: NodeId,
+        draw: Drawing,
         node: &Node,
         src: &Arc<Img>,
         stars: &Stars,
         area: Area,
     ) -> Cook<Arc<Img>> {
-        let plane = stars::mask(stars, src.size.map(|v| v as usize), src.reduced, node.float(0), node.float(1));
+        let plane = draw(node, stars, src.size.map(|v| v as usize), (1u32 << src.reduced) as f32);
         let out = self.output(id, src, 1, area)?;
         let gpu = &self.shared.gpu;
         let submit = || {

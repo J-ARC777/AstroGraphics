@@ -387,6 +387,9 @@ impl App {
             self.enter(id);
         }
         match ask {
+            Some(Ask::Open(id)) if self.level.nodes.get(&id).is_some_and(|n| n.kind == Kind::Lut) => {
+                self.pick_file(&ctx, Pick::Lut(join(&self.path, id)))
+            }
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
             Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, export: false }),
             Some(Ask::Export(id)) => self.export(&ctx, id),

@@ -145,6 +145,7 @@ impl App {
                     .add_filter("Projects", &[project::EXTENSION])
                     .set_file_name(name.unwrap_or(format!("untitled.{}", project::EXTENSION)))
                     .save_file(),
+                Pick::Lut(_) => dialog.add_filter("Color lookup tables", &["cube", "CUBE"]).pick_file(),
                 Pick::StarNet(_) => dialog.add_filter("StarNet program", &["exe", "cmd", "bat"]).pick_file(),
             };
             path.map_or(Done::Dismissed, |p| Done::Picked(pick, p))
@@ -252,6 +253,11 @@ impl App {
         self.busy -= 1;
         match done {
             Done::Picked(Pick::Open(node), path) => self.open(ctx, node, path),
+            Done::Picked(Pick::Lut(node), path) => {
+                if let Some((id, above)) = node.split_last() {
+                    self.edit_at(above.to_vec(), Edit::Set { id: *id, param: 0, value: Value::Path(path) });
+                }
+            }
             Done::Picked(Pick::Folder { node, export }, path) => {
                 self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
                 if export && self.doc.nodes.contains_key(&node) {

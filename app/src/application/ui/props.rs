@@ -154,6 +154,26 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     }
                 });
             }
+            (ParamKind::Numbers, Value::Expr(text)) => {
+                ui.label(quiet(format!("{:<10}", p.name)));
+                let key = Id::unique(("numbers", id, i));
+                let mut now = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| text.clone());
+                let field = egui::TextEdit::multiline(&mut now).desired_rows(3).font(egui::TextStyle::Monospace);
+                let r = ui.add(field.desired_width(f32::INFINITY));
+                let error = crate::application::params::grid(&now).err();
+                // Only a square that works goes into the graph.
+                if r.changed() && error.is_none() && now != *text {
+                    set(Value::Expr(now.clone()));
+                }
+                if r.has_focus() || error.is_some() {
+                    ui.data_mut(|d| d.insert_temp(key, now));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                }
+                if let Some(e) = error {
+                    ui.label(small(&e).color(crate::application::ui::theme::WARN));
+                }
+            }
             (ParamKind::Name, Value::Expr(text)) => {
                 ui.horizontal(|ui| {
                     ui.label(quiet(format!("{:<10}", p.name)));

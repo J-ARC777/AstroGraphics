@@ -7,9 +7,9 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 
 | Group | Nodes |
 | --- | --- |
-| BUFFER / IO | Read File, Write, Input and Output (inside subgraphs) |
-| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Bit Depth, Threshold |
-| FILTER | Gauss, Box, Motion and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow |
+| BUFFER / IO | Read File, Write, Switch, Input and Output (inside subgraphs) |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold |
+| FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Synthetic Stars, Diffraction Spikes |
 | NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |
 | CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert |
@@ -86,7 +86,9 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 - Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
 - Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest
   size is mostly noise, so detail weaker than `noise` times the measured noise is not strengthened. At 0 everything is.
-- Crop, the gradients and Vignette: drag the frame on the small picture of the input.
+- Crop, the gradients and Vignette: drag the frame on the small picture of the input. So for the center of Radial Blur.
+- Retouch: ADD SPOT, then drag its big ring onto the spot to cover and its small ring to where the pixels come from.
+  Heal takes only the detail from there, Clone the pixels themselves.
 
 The sliders below do the same, and a drag is one undo step.
 
@@ -105,6 +107,14 @@ The sliders below do the same, and a drag is one undo step.
   steps and the hard cut to black and white.
 - Channel Extract has a switch for each channel. One gives a mono image, several give a color image without the others.
 - RGB to Luminance takes the luminance weights, the average, the maximum, or your own weights, and shows them.
+- Synthetic Stars and Diffraction Spikes take the stars of a Star Detect node and draw a mono layer. Lay it over the
+  image, or over a starless one, with Layer Merge in Screen or Add mode.
+- Lens Profile takes the numbers k1 and k2 of a lens profile, as other programs and lens databases give them; the app
+  has no database. Chromatic Aberration moves red and blue by pixels at the corners.
+- LUT reads .cube files, 1D and 3D. Convolve takes a square of numbers, such as `1 2 1; 2 4 2; 1 2 1`.
+- Switch passes on one of four inputs. An Int or Enum node can choose it.
+- CLAHE equalizes each tile of the image by itself; "limit" caps the contrast it adds. HDR Multiscale brings down bright
+  areas larger than its radius and keeps their detail. Dehaze takes off what even the darkest places nearby have.
 - Data nodes hold a value that drives parameters of other nodes. Drag their wire onto a node and choose the parameter,
   or type `bind`. They work within one graph.
 
@@ -304,8 +314,7 @@ Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and abou
 These nodes of the design do not exist yet:
 
 - for a later astro pass: SPCC, plate solving, align to a reference node. Stacking is not planned.
-- local histogram equalization (CLAHE), HDR multiscale, dehaze, LUT, gradient map, lens profiles and chromatic aberration,
-  radial and lens blur, free convolution kernels, synthetic stars, diffraction spikes, switches, retouching.
+- more of the design's menus: for example Orton, halation, smart sharpen, selective color, color wheels. Ask for them.
 
 The disabled items arrive with their milestones. The app finds StarNet2 2.6.2, but runs were
 tested only with a stand-in program so far.

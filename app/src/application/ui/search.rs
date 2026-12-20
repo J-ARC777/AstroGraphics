@@ -368,7 +368,18 @@ mod tests {
     fn finds_names_first_then_related_words() {
         let find = |text: &str| find(text, &KINDS);
         assert_eq!(find("").len(), KINDS.len());
-        assert_eq!(find("blur"), [Kind::Blur, Kind::BoxBlur, Kind::MotionBlur, Kind::SurfaceBlur, Kind::MaskRefine]);
+        assert_eq!(
+            find("blur"),
+            [
+                Kind::Blur,
+                Kind::BoxBlur,
+                Kind::MotionBlur,
+                Kind::RadialBlur,
+                Kind::LensBlur,
+                Kind::SurfaceBlur,
+                Kind::MaskRefine
+            ]
+        );
         assert_eq!(find("gaussian"), [Kind::Blur]);
         assert_eq!(find("bl")[..3], [Kind::BlackWhite, Kind::Blur, Kind::BoxBlur]);
         assert_eq!(find("adjust")[..3], [Kind::Exposure, Kind::Curves, Kind::Math]);

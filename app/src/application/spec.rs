@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use egui::{TextureHandle, Ui};
 
+use crate::application::engine::stars::Stars;
 use crate::application::graph::doc::{Node, plain};
 use crate::application::io::image_io::Planes;
 use crate::application::params::{Param, ParamKind};
@@ -139,9 +140,16 @@ pub enum Work {
     Math,
     StarNet(Pixel),
     Stars,
-    StarMask,
+    /// A mono image drawn on the processor from the stars of the first input.
+    Drawn(Drawing),
+    /// Passes on the input that its first parameter chooses. The graph follows it; nothing cooks.
+    Switch,
     Data,
 }
+
+/// Draws an image from a list of stars: the node, the stars in pixels of the full image, the size of the
+/// image to draw, and how many pixels of the full image one of its pixels stands for.
+pub type Drawing = fn(&Node, &Stars, [usize; 2], f32) -> Vec<f32>;
 
 /// A pixel op.
 #[derive(Clone, Copy)]

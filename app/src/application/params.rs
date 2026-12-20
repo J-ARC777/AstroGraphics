@@ -36,6 +36,8 @@ pub enum ParamKind {
     /// A curve over the hue circle. One half changes nothing.
     Hue,
     Expr,
+    /// A square of numbers with an odd side, rows apart by `;`. See [`grid`].
+    Numbers,
     /// The name of an option of some choice.
     Option,
 }
@@ -90,6 +92,7 @@ impl Param {
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
             ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
+            ParamKind::Numbers => Value::Expr("0 -1 0; -1 5 -1; 0 -1 0".into()),
         }
     }
 
@@ -139,6 +142,7 @@ impl Param {
                     && p.windows(2).all(|q| q[1][0] > q[0][0])
             }
             (ParamKind::Expr, Value::Expr(s)) => return Program::parse(s).map(|_| ()),
+            (ParamKind::Numbers, Value::Expr(s)) => return grid(s).map(|_| ()),
             _ => false,
         };
         if ok { Ok(()) } else { Err(format!("that value is not valid for {}", self.name)) }
@@ -168,7 +172,7 @@ impl Param {
                     .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
             ),
             ParamKind::Open | ParamKind::Folder => Value::Path(bare.into()),
-            ParamKind::Expr | ParamKind::Name | ParamKind::Option => Value::Expr(bare.into()),
+            ParamKind::Expr | ParamKind::Numbers | ParamKind::Name | ParamKind::Option => Value::Expr(bare.into()),
             ParamKind::Curve | ParamKind::Hue => {
                 let point = |p: &str| {
                     let (x, y) = p.split_once(',')?;
@@ -181,6 +185,29 @@ impl Param {
         self.check_loaded(&value)?;
         Ok(value)
     }
+}
+
+/// The largest side of a square of numbers.
+pub const MOST_NUMBERS: usize = 15;
+
+/// Reads a square of numbers, such as `1 2 1; 2 4 2; 1 2 1`. Returns its side and the numbers, row by row.
+pub fn grid(text: &str) -> Result<(usize, Vec<f32>), String> {
+    let rows: Vec<&str> = text.split([';', '\n']).map(str::trim).filter(|r| !r.is_empty()).collect();
+    let side = rows.len();
+    let mut out = vec![];
+    for row in &rows {
+        let numbers: Vec<f32> = (row.split([' ', ',', '\t']).filter(|w| !w.is_empty()))
+            .map(|w| w.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("\"{w}\" is not a number")))
+            .collect::<Result<_, _>>()?;
+        if numbers.len() != side {
+            return Err(format!("every row needs {side} numbers, as many as there are rows"));
+        }
+        out.extend(numbers);
+    }
+    if side.is_multiple_of(2) || side > MOST_NUMBERS {
+        return Err(format!("the square needs 1, 3, 5 … {MOST_NUMBERS} rows, with ; between them"));
+    }
+    Ok((side, out))
 }
 
 /// Whether Windows allows it in the name of a file.

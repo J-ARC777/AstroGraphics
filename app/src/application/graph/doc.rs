@@ -1001,6 +1001,8 @@ fn follow(mut doc: &Doc, mut id: NodeId, stored: bool) -> Option<(&Doc, NodeId, 
                 Some(d) => (d, *d.nodes.keys().next()?),
                 None => (&*then.doc, then.id),
             };
+        } else if n.kind == Kind::Switch && !n.bypass {
+            id = (*n.inputs.get(n.choice(0))?)?;
         } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output) {
             id = (*n.inputs.first()?)?;
         } else {

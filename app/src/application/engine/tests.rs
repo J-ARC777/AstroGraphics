@@ -1718,3 +1718,122 @@ fn strong_wavelet_gains_leave_the_noise_alone() {
     assert!(spread(&calm) < spread(&img) * 1.5, "{} {}", spread(&calm), spread(&img));
     assert!(star(&calm) > star(&img) * 1.5, "{} {}", star(&calm), star(&img));
 }
+
+/// Runs a node on a painted image. Nodes that take stars get a Star Detect node in between.
+fn run_on(e: &Engine, f: &File, kind: Kind, params: &[(&str, Value)]) -> Planes {
+    let (mut d, id) = only(f, kind, params);
+    if d.nodes[&id].sockets().first() == Some(&Ty::Points) {
+        let stars = d.add(Kind::Stars, Default::default());
+        d.node_mut(stars).unwrap().inputs[0] = d.node_mut(id).unwrap().inputs[0];
+        d.node_mut(id).unwrap().inputs[0] = Some(stars);
+    }
+    render(e, &d, id).unwrap()
+}
+
+#[test]
+fn the_newer_nodes_do_their_job() {
+    let e = engine(1 << 30);
+    let (w, h) = (120u32, 90u32);
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    // A dim gradient, a bright block, and a star.
+    let paint = |c: usize, x: u32, y: u32| {
+        let star = 0.8 * (-((x as f32 - 30.0).powi(2) + (y as f32 - 30.0).powi(2)) / 4.5).exp();
+        0.1 + 0.002 * x as f32
+            + if (70..100).contains(&x) && (40..70).contains(&y) { 0.6 } else { 0.0 }
+            + star
+            + 0.01 * c as f32
+    };
+    let (f, img) = painted("newer", [w, h], 3, paint);
+    let p = |planes: &Planes, x, y| planes.data[0][at(x, y)];
+
+    // A kernel that reads the pixel to the left.
+    let left = run_on(&e, &f, Kind::Convolve, &[("kernel", Value::Expr("0 0 0; 1 0 0; 0 0 0".into()))]);
+    assert_eq!(p(&left, 71, 50), p(&img, 70, 50));
+
+    // Switch takes the image of the input it is set to.
+    let mut d = Doc::default();
+    let read = d.add(Kind::Read, Default::default());
+    d.node_mut(read).unwrap().params[0] = Value::Path(f.0.clone());
+    let inv = d.add(Kind::Invert, Default::default());
+    d.node_mut(inv).unwrap().inputs[0] = Some(read);
+    let sw = d.add(Kind::Switch, Default::default());
+    d.node_mut(sw).unwrap().inputs = vec![Some(read), Some(inv), None, None];
+    assert_eq!(render(&e, &d, sw).unwrap().data, img.data);
+    d.node_mut(sw).unwrap().params[0] = Value::Choice(1);
+    assert_eq!(render(&e, &d, sw).unwrap().data, render(&e, &d, inv).unwrap().data);
+    d.node_mut(sw).unwrap().params[0] = Value::Choice(2);
+    assert!(render(&e, &d, sw).is_err(), "nothing is wired there");
+
+    // HDR brings the bright block down and leaves the dark sky.
+    let hdr = run_on(&e, &f, Kind::Hdr, &[("compress", F(0.8)), ("radius", F(10.0)), ("pivot", F(0.3))]);
+    assert!(p(&hdr, 85, 55) < p(&img, 85, 55) * 0.9 && p(&hdr, 10, 80) == p(&img, 10, 80));
+
+    // Dehaze takes off the floor of 0.1.
+    let clear = run_on(&e, &f, Kind::Dehaze, &[("amount", F(1.0)), ("radius", F(8.0))]);
+    assert!(p(&clear, 10, 80) < 0.05 && p(&clear, 85, 55) > 0.55, "{} {}", p(&clear, 10, 80), p(&clear, 85, 55));
+
+    // CLAHE spreads out the brightness inside a part of the sky.
+    let spread = |q: &Planes| p(q, 52, 10) - p(q, 48, 10);
+    let eq = run_on(&e, &f, Kind::Clahe, &[("amount", F(1.0)), ("limit", F(8.0))]);
+    assert!(spread(&eq) > spread(&img) * 1.5, "{} {}", spread(&eq), spread(&img));
+
+    // A gradient map keeps the brightness.
+    let map = run_on(&e, &f, Kind::GradientMap, &[]);
+    let lum = |q: &Planes, i| 0.2126 * q.data[0][i] + 0.7152 * q.data[1][i] + 0.0722 * q.data[2][i];
+    assert!((lum(&map, at(40, 60)) - lum(&img, at(40, 60))).abs() < 1e-4);
+    assert!(map.data[0][at(40, 60)] != map.data[2][at(40, 60)], "it has color");
+
+    // Lens profile and chromatic aberration leave the middle where it is, and move the corners.
+    let bent = run_on(&e, &f, Kind::LensProfile, &[("k1", F(0.2))]);
+    assert!((p(&bent, 60, 45) - p(&img, 60, 45)).abs() < 1e-3 && p(&bent, 99, 70) != p(&img, 99, 70));
+    let fringe = run_on(&e, &f, Kind::Chromatic, &[("red", F(3.0))]);
+    assert_eq!(fringe.data[1], img.data[1], "green stays");
+    assert!(fringe.data[0] != img.data[0]);
+
+    // Clone puts the pixels from there here.
+    let spot = [("mode", C(1)), ("radius", F(6.0)), ("feather", F(0.0)), ("spots", F(1.0))];
+    let spot = [
+        &spot[..],
+        &[("x1", F(85.5 / 120.0)), ("y1", F(55.5 / 90.0)), ("from_x1", F(10.5 / 120.0)), ("from_y1", F(80.5 / 90.0))],
+    ]
+    .concat();
+    let fixed = run_on(&e, &f, Kind::Retouch, &spot);
+    assert_eq!(p(&fixed, 85, 55), p(&img, 10, 80));
+    assert_eq!(p(&fixed, 40, 10), p(&img, 40, 10), "elsewhere nothing changes");
+    let heal = [&[("mode", C(0))], &spot[1..]].concat();
+    let healed = run_on(&e, &f, Kind::Retouch, &heal);
+    assert!(p(&healed, 85, 55) > 0.4, "heal keeps the brightness around: {}", p(&healed, 85, 55));
+
+    // Blurs: a flat sky stays flat, and the star spreads.
+    for (kind, params) in [
+        (Kind::RadialBlur, vec![("x", F(0.0)), ("y", F(0.0)), ("amount", F(20.0))]),
+        (Kind::LensBlur, vec![("radius", F(5.0))]),
+    ] {
+        let b = run_on(&e, &f, kind, &params);
+        assert!(p(&b, 30, 30) < p(&img, 30, 30) * 0.8, "{}", kind.name());
+        assert!((p(&b, 5, 85) - p(&img, 5, 85)).abs() < 0.01, "{}", kind.name());
+    }
+
+    // New stars have the light of the old ones; spikes go out along the angle.
+    let stars = run_on(&e, &f, Kind::SyntheticStars, &[("fwhm", F(2.0))]);
+    assert_eq!(stars.data.len(), 1);
+    let near_star: f32 = (20..41).flat_map(|y| (20..41).map(move |x| (x, y))).map(|(x, y)| p(&stars, x, y)).sum();
+    let original: f32 =
+        (20..41).flat_map(|y| (20..41).map(move |x| (x, y))).map(|(x, y)| p(&img, x, y) - p(&img, x, 5)).sum();
+    assert!((near_star / original - 1.0).abs() < 0.35, "{near_star} {original}");
+    assert!(p(&stars, 30, 30) > p(&stars, 33, 30) * 2.0, "round and tight");
+    let rays = run_on(&e, &f, Kind::Spikes, &[("angle", F(0.0)), ("length", F(30.0)), ("count", F(1.0))]);
+    assert!(p(&rays, 40, 30) > 0.0 && p(&rays, 30, 40) > 0.0 && p(&rays, 38, 38) < p(&rays, 40, 30) * 0.01);
+
+    // A table that inverts.
+    let path = std::env::temp_dir().join(format!("node-editor-{}-invert.cube", std::process::id()));
+    let mut text = "LUT_3D_SIZE 2\n".to_string();
+    for i in 0..8 {
+        text += &format!("{} {} {}\n", 1 - (i & 1), 1 - (i >> 1 & 1), 1 - (i >> 2 & 1));
+    }
+    std::fs::write(&path, text).unwrap();
+    let inverted = run_on(&e, &f, Kind::Lut, &[("file", Value::Path(path.clone()))]);
+    let i = at(50, 20);
+    assert!((inverted.data[1][i] - (1.0 - img.data[1][i])).abs() < 1e-5);
+    std::fs::remove_file(path).unwrap();
+}
