@@ -35,6 +35,8 @@ impl App {
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
                             Some(Cmd::FullGraph) => Some(self.graph_only.is_some()),
+                            Some(Cmd::Layout(graph)) => Some(self.settings.graph_first == graph),
+                            Some(Cmd::Pop(i)) => Some(self.pops[i]),
                             Some(Cmd::Compare(c)) if label != "A/B compare" => Some(self.layout.compare == c),
                             _ => None,
                         };
@@ -166,7 +168,7 @@ impl App {
                     for (time, text, color) in &self.log {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(time).color(QUIET));
-                            ui.label(RichText::new(text).color(*color));
+                            ui.add(egui::Label::new(RichText::new(text).color(*color)).wrap());
                         });
                     }
                 },
@@ -175,7 +177,7 @@ impl App {
     }
 
     pub(super) fn prompt(&mut self, ui: &mut Ui) {
-        let id = egui::Id::unique("prompt");
+        let id = ui.make_persistent_id("prompt");
         let ctx = ui.ctx().clone();
         let cli = &mut self.cli;
         if std::mem::take(&mut cli.focus) {
@@ -379,7 +381,7 @@ impl App {
                     let buttons = if node.is_merged() {
                         vec![("RE-RUN", Edit::Rerun(id)), ("UNPACK AS SUBGRAPH", Edit::Thaw(id))]
                     } else {
-                        vec![("MERGE", Edit::Freeze(id))]
+                        vec![("BAKE", Edit::Freeze(id))]
                     };
                     for (label, edit) in buttons.into_iter().chain([("UNPACK INTO GRAPH", Edit::Unpack(id))]) {
                         if ui.button(label).clicked() {
@@ -448,11 +450,14 @@ impl App {
                         (_, true) => small("EXACT"),
                         _ => quiet("REDUCED"),
                     };
+                    let label = if ui.available_width() > 320.0 { label } else { quiet("") };
                     ui.label(label).on_hover_text(
                         "EXACT shows data pixels one to one or larger. REDUCED averages them to fit.\n\
                          PREVIEW is a quick cook at lower resolution; the full one follows at once.",
                     );
-                    ui.label(quiet(format!("{:.0}%", self.view.zoom * 100.0)));
+                    if ui.available_width() > 260.0 {
+                        ui.label(quiet(format!("{:.0}%", self.view.zoom * 100.0)));
+                    }
                 }
                 let ctx = ui.ctx().clone();
                 if ui.button("1:1").clicked() {
@@ -605,13 +610,20 @@ impl App {
     }
 
     pub(super) fn stretch_strip(&mut self, ui: &mut Ui) {
+        // Two rows where there is not enough room for one.
+        let room = ui.available_width();
+        let narrow = room < 660.0;
         ui.horizontal(|ui| {
-            ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
-            badge(ui, "VIEW STRETCH", WARN);
+            if !narrow {
+                ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
+            }
+            if room > 480.0 {
+                badge(ui, "VIEW STRETCH", WARN);
+            }
             let before = self.stretch.mode;
             let normalized = self.stretch.normalized;
             egui::ComboBox::from_id_salt("mode")
-                .width(130.0)
+                .width(if room > 340.0 { 130.0 } else { 88.0 })
                 .selected_text(if self.stretch.auto() { "AUTOSTRETCH" } else { "LINEAR" })
                 .show_ui(ui, |ui| {
                     if normalized {
@@ -631,26 +643,10 @@ impl App {
                 self.stretch.linked ^= true;
                 changed = true;
             }
-            let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
-            let wide = (ui.available_width() - 130.0).max(140.0);
-            let defaults = self.stretch.defaults();
-            ui.allocate_ui(vec2(wide, 40.0), |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.spacing_mut().interact_size.y = 18.0;
-                    ui.spacing_mut().button_padding = vec2(4.0, 1.0);
-                    for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
-                        let default = defaults[(name == "HI") as usize];
-                        let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
-                        let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
-                            Some(Change::To(v)) => v,
-                            Some(Change::Reset) => default,
-                            None => continue,
-                        };
-                        (*value, changed) = (to, true);
-                    }
-                });
-            });
+            if !narrow {
+                let wide = (ui.available_width() - 130.0).max(140.0);
+                changed |= self.stretch_sliders(ui, wide);
+            }
             if changed {
                 self.changed_at = Some(self.frame_start);
             }
@@ -660,32 +656,76 @@ impl App {
                 self.run(&ctx, Cmd::ApplyView);
             }
         });
+        if narrow && self.stretch_sliders(ui, ui.available_width()) {
+            self.changed_at = Some(self.frame_start);
+        }
+    }
+
+    /// LO and HI. True when one of them changed.
+    fn stretch_sliders(&mut self, ui: &mut Ui, wide: f32) -> bool {
+        let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
+        let mut changed = false;
+        let defaults = self.stretch.defaults();
+        ui.allocate_ui(vec2(wide, 40.0), |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.spacing_mut().button_padding = vec2(4.0, 1.0);
+                for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
+                    let default = defaults[(name == "HI") as usize];
+                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
+                    let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
+                        Some(Change::To(v)) => v,
+                        Some(Change::Reset) => default,
+                        None => continue,
+                    };
+                    (*value, changed) = (to, true);
+                }
+            });
+        });
+        changed
     }
 
     pub(super) fn graph_bar(&mut self, ui: &mut Ui) {
-        let mut to = None;
-        // The way to the open subgraph.
-        let names: Vec<String> = (1..=self.path.len())
-            .filter_map(|n| {
-                let (id, above) = self.path[..n].split_last()?;
-                Some(self.doc.level(above)?.nodes.get(id)?.name.clone())
-            })
-            .collect();
-        header(ui, "IMAGE GRAPH", |ui| {
-            if !names.is_empty() {
-                let narrow = ui.available_width() < 250.0 + 130.0 * names.len() as f32;
-                for (n, name) in std::iter::once("MAIN").chain(names.iter().map(|s| s.as_str())).enumerate() {
-                    if narrow && n > 0 && n < names.len() {
-                        continue; // the way up and where one is matter most
+        let (mut to, mut shut, mut new) = (None, None, false);
+        let name = |path: &[NodeId]| match path.split_last() {
+            Some((id, above)) => self.doc.level(above).map_or("?", |d| &d.nodes[id].name),
+            None => "MAIN",
+        };
+        // Each tab with its name and the way to it.
+        let tabs: Vec<_> = (self.tabs.iter().map(|t| {
+            let way: Vec<&str> = (0..=t.path.len()).map(|n| name(&t.path[..n])).collect();
+            (t.path == self.path, name(&t.path).to_owned(), way.join(" > "))
+        }))
+        .collect();
+        header(ui, "GRAPH", |ui| {
+            // The buttons at the right keep their place.
+            let all = ui.available_width();
+            let room = (all - if all > 500.0 { 360.0 } else { 220.0 }).max(90.0);
+            let strip = egui::ScrollArea::horizontal().id_salt("tabs").max_width(room).auto_shrink([true, true]);
+            strip.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (i, (on, name, way)) in tabs.iter().enumerate() {
+                        let tab = toggle(ui, *on, name);
+                        if *on && ui.data(|d| d.get_temp(ui.scope_id().with("seen"))) != Some(way.clone()) {
+                            ui.data_mut(|d| d.insert_temp(ui.scope_id().with("seen"), way.clone()));
+                            tab.scroll_to_me(None);
+                        }
+                        let close = if i > 0 { "\nThe cross closes the tab, and the graph stays" } else { "" };
+                        let tab = tab.on_hover_text(format!("{way}\nU goes up one level{close}"));
+                        if tab.clicked() {
+                            to = Some(i);
+                        }
+                        let cross = i > 0 && ui.add(egui::Button::new(quiet("×")).frame(false)).clicked();
+                        if cross || tab.middle_clicked() {
+                            shut = Some(i);
+                        }
+                        ui.add_space(4.0);
                     }
-                    if n > 0 {
-                        ui.label(quiet(">"));
-                    }
-                    if toggle(ui, n == names.len(), name).on_hover_text("U goes up one level").clicked() {
-                        to = Some(n);
-                    }
-                }
-            }
+                    new = ui.button("+").on_hover_text("New graph, next to the others in MAIN").clicked();
+                });
+            });
             ui.with_layout(rtl(), |ui| {
                 let g = &mut self.graph;
                 let mid = vec2(ui.max_rect().width() * 0.5, 150.0);
@@ -728,9 +768,17 @@ impl App {
                 }
             });
         });
-        if let Some(n) = to.filter(|n| *n < self.path.len()) {
-            let inside = self.path[n];
-            self.go(self.path[..n].to_vec(), Some(inside));
+        if new {
+            self.run(&ui.ctx().clone(), Cmd::NewGraph);
+        } else if let Some(i) = shut {
+            self.close_tab(i);
+        } else if let Some(i) = to
+            && self.tabs[i].path != self.path
+        {
+            let path = self.tabs[i].path.clone();
+            // Going up, the subgraph that one was in stays selected.
+            let inside = self.path.strip_prefix(path.as_slice()).and_then(|p| p.first()).copied();
+            self.go(path, inside);
         }
     }
 }

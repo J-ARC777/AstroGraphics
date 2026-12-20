@@ -47,6 +47,12 @@ pub enum Cmd {
     FullImage,
     /// Only the graph, or everything again.
     FullGraph,
+    /// Adds a graph, and opens it in a tab.
+    NewGraph,
+    /// Where the panels are: false puts the image first, true the graph.
+    Layout(bool),
+    /// Opens a copy of a panel as a window of its own, or closes it. A place in `POPS`.
+    Pop(usize),
     Help,
     Syntax,
     Merge,
@@ -105,6 +111,14 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("previous_channel", Cmd::Channel(-1)),
     ("full_image", Cmd::FullImage),
     ("full_graph", Cmd::FullGraph),
+    ("new_graph", Cmd::NewGraph),
+    ("image_layout", Cmd::Layout(false)),
+    ("graph_layout", Cmd::Layout(true)),
+    ("pop_viewer", Cmd::Pop(0)),
+    ("pop_graph", Cmd::Pop(1)),
+    ("pop_properties", Cmd::Pop(2)),
+    ("pop_filmstrip", Cmd::Pop(3)),
+    ("pop_console", Cmd::Pop(4)),
     ("filmstrip", Cmd::Filmstrip),
     ("properties", Cmd::Properties),
     ("console", Cmd::Console),
@@ -129,6 +143,15 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("up", Cmd::Up),
 ];
 
+/// The panels that can be windows of their own, with their first size.
+pub const POPS: [(&str, [f32; 2]); 5] = [
+    ("Viewer", [900.0, 640.0]),
+    ("Graph", [1000.0, 560.0]),
+    ("Properties", [340.0, 700.0]),
+    ("Filmstrip", [260.0, 640.0]),
+    ("Console", [760.0, 260.0]),
+];
+
 pub type Item = (&'static str, &'static str, Option<Cmd>);
 const SEP: Item = ("", "", None);
 const fn i(label: &'static str, key: &'static str) -> Item {
@@ -148,7 +171,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     ("Edit", &[c("Undo", "Ctrl+Z", Cmd::Undo), c("Redo", "Ctrl+Y", Cmd::Redo), SEP, i("Cut", "Ctrl+X"), i("Copy", "Ctrl+C"), i("Paste", "Ctrl+V"),
         c("Duplicate", "Ctrl+D", Cmd::Duplicate), c("Delete", "Del", Cmd::Delete), SEP, c("Select all", "Ctrl+A", Cmd::SelectAll), c("Select upstream", "Shift+U", Cmd::SelectUp),
         c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), c("Clear console", "", Cmd::Clear), i("Preferences…", "Ctrl+,")]),
-    ("Graph", &[c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
+    ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
         c("Bake to Image", "F5", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Combine into Subgraph", "Ctrl+G", Cmd::Subgraph),
         i("Save as recipe…", ""), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
         c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "F", Cmd::Freeze), SEP,
@@ -161,8 +184,9 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     ("Preview", &[c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Move REF to node", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
         c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
-        i("Scopes", ""), SEP, c("Image on full window", "Hold F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
-        c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, i("Layouts", ""), c("Reset layout", "", Cmd::ResetLayout)]),
+        i("Scopes", ""), SEP, c("Image on full window", "Hold F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
+        c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
+        c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "", Cmd::Layout(false)), c("Graph layout", "", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
     ("Help", &[c("Command reference", "", Cmd::Help), i("Keyboard map", "F12"), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
 ];
 

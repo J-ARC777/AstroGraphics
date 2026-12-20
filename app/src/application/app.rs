@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use eframe::{egui_wgpu, wgpu};
 use egui::{
-    Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportId,
+    pos2, vec2,
 };
 
 use crate::Args;
@@ -21,7 +22,7 @@ use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
-use crate::application::menus::{Cmd, MENUS, NODES, SHORTCUTS};
+use crate::application::menus::{Cmd, MENUS, NODES, POPS, SHORTCUTS};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
@@ -47,6 +48,8 @@ pub struct App {
     doc: Doc,
     /// The subgraphs one is in: numbers from the main graph inwards.
     path: Vec<NodeId>,
+    /// The graphs with a tab. The first one is the main graph.
+    tabs: Vec<Tab>,
     /// The graph on the canvas: a copy of the one at `path`.
     level: Doc,
     live: Live,
@@ -145,8 +148,15 @@ pub struct App {
     /// The image fills the window. The view that comes back after that.
     full: Option<View>,
     /// When F went down, in the time of egui. Held long enough, it fills the window with the image.
-    f_down: Option<f64>,
+    f_down: Option<(f64, ViewportId)>,
     peek: bool,
+    /// Which panels have a copy in a window of its own, see `POPS`. The image and the graph are moved and
+    /// zoomed there on their own.
+    pops: [bool; POPS.len()],
+    pop_view: View,
+    pop_graph: Graph,
+    /// The window with the menu for new nodes.
+    search_in: ViewportId,
     graph_rect: Rect,
     bench: Option<Bench>,
     play: Option<Play>,
@@ -166,6 +176,13 @@ struct Live {
     places: Places,
     /// Paths of merged nodes whose input changed.
     stale: HashSet<Vec<NodeId>>,
+}
+
+/// A graph that is a click away, and how one last looked at it: its zoom, and where it was.
+#[derive(Clone, Default)]
+struct Tab {
+    path: Vec<NodeId>,
+    view: Option<(f32, Vec2)>,
 }
 
 fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
@@ -226,6 +243,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
         theme::apply(&cc.egui_ctx);
         let settings = Settings::load();
+        let graph_first = settings.graph_first;
+        cc.egui_ctx.set_embed_viewports(!args.play.is_empty() && !args.windows); // scripts stay in one window
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false); // it has commands of its own, and is remembered
         cc.egui_ctx.set_zoom_factor(args.scale.unwrap_or(settings.scale));
         let gpu = cc.wgpu_render_state.clone().expect("started with the wgpu renderer");
@@ -262,17 +281,18 @@ impl App {
                 None => Doc::fifty(),
             },
             path: vec![],
+            tabs: vec![Tab::default()],
             level: Doc::default(),
             live: Live::default(),
             settings,
-            sizes: Sizes::default(),
+            sizes: if graph_first { Sizes::graph_first() } else { Sizes::default() },
             history: History::default(),
             status: Status::default(),
             shown: None,
             part: None,
             reference: None,
             stars: None,
-            layout: Layout::default(),
+            layout: Layout { tight: graph_first, ..Default::default() },
             split: Compare::Wipe,
             against: None,
             summary: None,
@@ -326,6 +346,10 @@ impl App {
             full: None,
             f_down: None,
             peek: false,
+            pops: [false; POPS.len()],
+            pop_view: View { copy: true, ..View::start() },
+            pop_graph: Graph::new(None),
+            search_in: ViewportId::ROOT,
             graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
             play: (!args.play.is_empty()).then(|| Play::load(&args.play.remove(0))),
@@ -363,6 +387,7 @@ impl App {
         while self.doc.level(&self.path).is_none() {
             self.path.pop();
         }
+        self.tabs.retain(|t| t.path.is_empty() || self.doc.group_at(&t.path).is_some());
         self.level = self.doc.level(&self.path).unwrap().clone();
         // Inside, the output shows until somebody views another node.
         self.level.viewed = self.level.viewed.or(self.doc.group_at(&self.path).map(|g| g.out));
@@ -421,11 +446,43 @@ impl App {
     /// Shows another level of the graph.
     fn go(&mut self, path: Vec<NodeId>, select: Option<NodeId>) {
         self.history.end_gesture();
+        self.switch(path);
+        self.graph.select(select.or(self.level.viewed));
+        self.close_menu();
+    }
+
+    /// Puts another level on the canvas, the way it was left. It gets a tab if it has none.
+    fn switch(&mut self, path: Vec<NodeId>) {
+        let g = &self.graph;
+        let view = (!g.fit).then_some((g.zoom, g.pan));
+        self.tabs.iter_mut().filter(|t| t.path == self.path).for_each(|t| t.view = view);
+        self.add_tab(path.clone());
         self.path = path;
         self.refresh();
-        self.graph.select(select.or(self.level.viewed));
-        self.graph.fit = true;
-        self.close_menu();
+        let view = self.tabs.iter().find(|t| t.path == self.path).and_then(|t| t.view);
+        self.graph.fit = view.is_none();
+        if let Some(view) = view {
+            (self.graph.zoom, self.graph.pan) = view;
+        }
+    }
+
+    /// Next to the tab that is open.
+    fn add_tab(&mut self, path: Vec<NodeId>) {
+        if !self.tabs.iter().any(|t| t.path == path) {
+            let at = self.tabs.iter().position(|t| t.path == self.path).map_or(self.tabs.len(), |i| i + 1);
+            self.tabs.insert(at, Tab { path, view: None });
+        }
+    }
+
+    /// The graph itself stays.
+    fn close_tab(&mut self, at: usize) {
+        if at > 0 && at < self.tabs.len() {
+            if self.tabs[at].path == self.path {
+                let to = self.tabs[at - 1].path.clone();
+                self.go(to, None);
+            }
+            self.tabs.remove(at);
+        }
     }
 
     /// Closes the Tab menu and forgets the node or wire that waits for its place.
@@ -482,6 +539,7 @@ impl App {
             self.log(format!("error {}", crate::application::ui::graph_view::NO_MASK), ERROR);
             return false;
         }
+        let folds = matches!(edit, Merge { bake: false, .. } | Add { kind: Kind::Group, .. } | Import(_));
         let added = here
             && matches!(
                 edit,
@@ -519,6 +577,13 @@ impl App {
         }
         if added {
             self.graph.select(self.level.last_added());
+        }
+        // A new subgraph gets a tab.
+        if folds && let Some(id) = self.doc.level(&path).and_then(|d| d.last_added()) {
+            let path = join(&path, id);
+            if self.doc.group_at(&path).is_some() {
+                self.add_tab(path);
+            }
         }
         if let Some(before) = before {
             let new: Vec<_> = self.level.nodes.keys().copied().filter(|i| !before.contains(i)).collect();
@@ -651,6 +716,21 @@ impl App {
             Cmd::Channel(by) => {
                 self.layout.channel = (self.layout.channel as i8 + by).rem_euclid(4) as usize;
             }
+            Cmd::NewGraph => {
+                if self.edit_at(vec![], Edit::Add { kind: Kind::Group, pos: self.free_place() })
+                    && let Some(id) = self.doc.last_added()
+                {
+                    self.go(vec![id], None);
+                }
+            }
+            Cmd::Layout(graph_first) => {
+                self.settings.graph_first = graph_first;
+                if let Err(e) = self.settings.save() {
+                    self.log(format!("error {e}"), ERROR);
+                }
+                self.reset_layout(ctx);
+            }
+            Cmd::Pop(i) => self.pops[i] ^= true,
             Cmd::FullImage => self.fill_window(self.full.is_none()),
             Cmd::FullGraph => match self.graph_only.take() {
                 Some(show) => self.show = show,
@@ -670,10 +750,7 @@ impl App {
             Cmd::Filmstrip => self.show[0] ^= true,
             Cmd::Properties => self.show[1] ^= true,
             Cmd::Console => self.show[2] ^= true,
-            Cmd::ResetLayout => {
-                (self.show, self.sizes, self.graph_only) = ([true; 3], Sizes::default(), None);
-                ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
-            }
+            Cmd::ResetLayout => self.reset_layout(ctx),
             Cmd::Scale(by) => {
                 let now = ctx.zoom_factor();
                 let to = if by == 0 { USUAL_SCALE } else { now + by as f32 * 0.05 };
@@ -687,6 +764,20 @@ impl App {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// The panels of the chosen layout, in their usual sizes.
+    fn reset_layout(&mut self, ctx: &egui::Context) {
+        let sizes = if self.settings.graph_first { Sizes::graph_first() } else { Sizes::default() };
+        (self.show, self.sizes, self.graph_only) = ([true; 3], sizes, None);
+        ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
+        self.layout.tight = self.settings.graph_first;
+    }
+
+    /// Below everything in the main graph.
+    fn free_place(&self) -> egui::Pos2 {
+        let low = self.doc.nodes.values().map(|n| n.pos.y).fold(-70.0, f32::max);
+        pos2(24.0, low + 150.0)
     }
 
     /// Turns a compare mode on, or off if it is on.
@@ -711,10 +802,8 @@ impl App {
     /// After an undo or redo: goes to the level where it happened, so that it can be seen.
     fn show_step(&mut self, path: Vec<NodeId>) {
         let moved = path != self.path;
-        self.path = path;
-        self.refresh();
+        self.switch(path);
         if moved {
-            self.graph.fit = true;
             self.graph.select(self.level.viewed);
         }
     }
@@ -1004,6 +1093,16 @@ impl App {
             self.hint = WELCOME.into();
             return;
         }
+        // Nothing comes into this subgraph yet. That is no mistake.
+        if flat
+            .chain(id)
+            .last()
+            .is_some_and(|i| flat.nodes[i].kind == Kind::Input && flat.nodes[i].inputs.iter().all(|i| i.is_none()))
+        {
+            (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
+            self.hint = "Nothing comes in yet. Press Tab to add a Read File, or connect the subgraph".into();
+            return;
+        }
         // Merging gives the viewed pixels to another node. The view must not jump then.
         if self.asked.is_some_and(|a| a.1 == want.1) && self.subject.0.is_some() {
             self.subject.0 = Some(id);
@@ -1152,7 +1251,7 @@ impl App {
     fn fill_window(&mut self, on: bool) {
         if on && self.full.is_none() {
             self.full = Some(std::mem::replace(&mut self.view, View::start()));
-        } else if let Some(view) = self.full.take().filter(|_| !on) {
+        } else if !on && let Some(view) = self.full.take() {
             self.view = view;
         }
     }
@@ -1163,9 +1262,9 @@ impl App {
         let (time, pressed, down, focused) =
             ctx.input(|i| (i.time, i.key_pressed(Key::F) && i.modifiers.is_none(), i.key_down(Key::F), i.focused));
         if pressed && self.f_down.is_none() {
-            self.f_down = Some(time);
+            self.f_down = Some((time, ctx.viewport_id()));
         }
-        let Some(since) = self.f_down else { return };
+        let Some((since, _)) = self.f_down.filter(|f| f.1 == ctx.viewport_id()) else { return };
         if !down {
             self.f_down = None;
             if std::mem::take(&mut self.peek) {
@@ -1281,60 +1380,189 @@ impl eframe::App for App {
         self.sizes.follow(window);
         Panel::top("menu").exact_size(26.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
         Panel::bottom("status").exact_size(24.0).frame(bar(PANEL)).show(ui, |ui| self.status_bar(ui));
+        if self.settings.graph_first {
+            self.around_graph(ui)
+        } else {
+            self.around_image(ui)
+        }
+        self.windows(&ctx);
+        if self.search_in == ViewportId::ROOT {
+            self.add_dialog(&ctx);
+        }
+        self.ask_about_changes(&ctx);
+    }
+}
+
+// The parts of the window.
+impl App {
+    /// The layout with the image in the middle and the graph below it.
+    fn around_image(&mut self, ui: &mut Ui) {
+        let plain = |fill| Frame::NONE.fill(fill);
         if self.show[2] {
-            Panel::bottom("console").resizable(true).size_range(self.sizes.range(CONSOLE)).frame(plain(BG)).show(
-                ui,
-                |ui| {
-                    self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
-                    self.console(ui);
-                },
-            );
+            let range = self.sizes.range(CONSOLE);
+            Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                self.console(ui);
+            });
         }
-        if !self.show[2] {
-            Panel::bottom("process")
-                .exact_size(28.0)
-                .frame(bar(PANEL))
-                .show(ui, |ui| ui.horizontal_centered(|ui| self.process(ui)));
-        }
+        self.process_bar(ui);
         if self.show[0] {
-            Panel::left("filmstrip").resizable(true).size_range(self.sizes.range(FILMSTRIP)).frame(plain(PANEL)).show(
-                ui,
-                |ui| {
-                    self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
-                    self.filmstrip(ui);
-                },
-            );
+            let range = self.sizes.range(FILMSTRIP);
+            Panel::left("filmstrip").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                self.filmstrip(ui);
+            });
         }
         if self.show[1] {
-            Panel::right("properties")
-                .resizable(true)
-                .size_range(self.sizes.range(PROPERTIES))
-                .frame(plain(PANEL))
-                .show(ui, |ui| {
-                    self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
-                    self.properties(ui);
-                });
+            let range = self.sizes.range(PROPERTIES);
+            Panel::right("properties").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
+                self.properties(ui);
+            });
         }
         egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| {
             if self.graph_only.is_some() {
                 return self.graph_area(ui);
             }
-            Panel::bottom("graph").resizable(true).size_range(self.sizes.range(GRAPH)).frame(plain(BG)).show(
-                ui,
-                |ui| {
-                    self.sizes.keep(ui, GRAPH, ui.max_rect().height());
-                    self.graph_area(ui);
-                },
-            );
+            let range = self.sizes.range(GRAPH);
+            Panel::bottom("graph").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                self.sizes.keep(ui, GRAPH, ui.max_rect().height());
+                self.graph_area(ui);
+            });
             self.viewer_area(ui);
         });
-        self.add_dialog(&ctx);
-        self.ask_about_changes(&ctx);
     }
-}
 
-// The two large parts of the window.
-impl App {
+    /// The layout with the graph in the middle: filmstrip and console at the left, properties and image at the
+    /// right.
+    fn around_graph(&mut self, ui: &mut Ui) {
+        let plain = |fill| Frame::NONE.fill(fill);
+        self.process_bar(ui);
+        if self.show[0] || self.show[2] {
+            let range = self.sizes.range(FILMSTRIP);
+            Panel::left("left").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                if !self.show[0] {
+                    return self.console(ui);
+                }
+                if self.show[2] {
+                    let range = self.sizes.range(CONSOLE);
+                    Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                        self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                        self.console(ui);
+                    });
+                }
+                self.filmstrip(ui);
+            });
+        }
+        if self.graph_only.is_none() {
+            let range = self.sizes.range(PROPERTIES);
+            Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
+                if !self.show[1] {
+                    return self.viewer_area(ui);
+                }
+                let range = self.sizes.range(GRAPH);
+                Panel::bottom("image").resizable(true).size_range(range).frame(plain(SURROUND)).show(ui, |ui| {
+                    self.sizes.keep(ui, GRAPH, ui.max_rect().height());
+                    self.viewer_area(ui);
+                });
+                self.properties(ui);
+            });
+        } else if self.show[1] {
+            let range = self.sizes.range(PROPERTIES);
+            Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.properties(ui);
+            });
+        }
+        egui::CentralPanel::default().frame(plain(BG)).show(ui, |ui| self.graph_area(ui));
+    }
+
+    /// Where running work shows while the console is closed.
+    fn process_bar(&mut self, ui: &mut Ui) {
+        if !self.show[2] {
+            let frame = Frame::NONE.fill(PANEL).inner_margin(Margin::symmetric(10, 0));
+            Panel::bottom("process")
+                .exact_size(28.0)
+                .frame(frame)
+                .show(ui, |ui| ui.horizontal_centered(|ui| self.process(ui)));
+        }
+    }
+
+    /// Copies of panels in windows of their own, which stay in front.
+    fn windows(&mut self, ctx: &egui::Context) {
+        for (i, (name, size)) in POPS.into_iter().enumerate() {
+            let id = ViewportId::from_hash_of(("pop", i));
+            if !self.pops[i] {
+                if self.search_in == id {
+                    self.search_in = ViewportId::ROOT;
+                    self.close_menu();
+                }
+                continue;
+            }
+            let level = if self.play.is_some() {
+                egui::WindowLevel::AlwaysOnBottom // out of the way of whoever is working
+            } else {
+                egui::WindowLevel::AlwaysOnTop
+            };
+            let window = egui::ViewportBuilder::default()
+                .with_title(format!("{name} - {}", crate::NAME))
+                .with_inner_size(size)
+                .with_min_inner_size([240.0, 200.0])
+                .with_active(self.play.is_none())
+                .with_window_level(level);
+            ctx.show_viewport_immediate(id, window, |ui, class| {
+                let ctx = ui.ctx().clone();
+                let own = class != egui::ViewportClass::EmbeddedWindow;
+                if own && ctx.input(|i| i.viewport().close_requested()) {
+                    self.pops[i] = false;
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                }
+                let searching = self.search.is_some();
+                let place = self.graph_rect;
+                if i == 1 {
+                    std::mem::swap(&mut self.graph, &mut self.pop_graph);
+                    self.graph.share(&self.pop_graph);
+                    self.graph_rect = ui.max_rect();
+                    self.fill_canvas();
+                }
+                if own {
+                    self.tab |=
+                        !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+                    self.shortcuts(&ctx);
+                }
+                let fill = if i == 1 { BG } else { PANEL };
+                egui::CentralPanel::default().frame(Frame::NONE.fill(fill)).show(ui, |ui| {
+                    ui.push_id(("pop", i), |ui| match i {
+                        0 => {
+                            std::mem::swap(&mut self.view, &mut self.pop_view);
+                            self.viewer_area(ui);
+                            std::mem::swap(&mut self.view, &mut self.pop_view);
+                        }
+                        1 => self.graph_area(ui),
+                        2 => self.properties(ui),
+                        3 => self.filmstrip(ui),
+                        _ => self.console(ui),
+                    });
+                });
+                if !searching && self.search.is_some() {
+                    self.search_in = id;
+                }
+                if self.search_in == id {
+                    self.add_dialog(&ctx);
+                }
+                if i == 1 {
+                    self.graph_rect = place;
+                    self.pop_graph.share(&self.graph);
+                    std::mem::swap(&mut self.graph, &mut self.pop_graph);
+                }
+            });
+        }
+        if self.search.is_none() {
+            self.search_in = ViewportId::ROOT;
+        }
+    }
+
     fn graph_area(&mut self, ui: &mut Ui) {
         self.graph_bar(ui);
         self.graph_rect = ui.available_rect_before_wrap();
@@ -1360,8 +1588,10 @@ impl App {
 
     fn viewer_area(&mut self, ui: &mut Ui) {
         let plain = |fill| Frame::NONE.fill(fill);
-        Panel::top("viewer_bar").frame(plain(PANEL)).show(ui, |ui| self.viewer_bar(ui));
-        Panel::bottom("stretch")
+        Panel::top(egui::Id::unique(("viewer_bar", self.view.copy)))
+            .frame(plain(PANEL))
+            .show(ui, |ui| self.viewer_bar(ui));
+        Panel::bottom(egui::Id::unique(("stretch", self.view.copy)))
             .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 3)))
             .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.image_area(ui));

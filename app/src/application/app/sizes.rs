@@ -3,6 +3,8 @@ use super::*;
 
 /// Sizes of the panels as shares of the window, so that they follow it. Dragging an edge changes a share.
 pub(super) struct Sizes {
+    /// Least and most points of each panel, and the most as a share of the window.
+    limits: [([f32; 2], f32); 4],
     pub(super) window: egui::Vec2,
     pub(super) shares: [f32; 4],
     /// Sizes in the last frame.
@@ -14,12 +16,19 @@ pub(super) const FILMSTRIP: usize = 0;
 pub(super) const PROPERTIES: usize = 1;
 pub(super) const CONSOLE: usize = 2;
 pub(super) const GRAPH: usize = 3;
-/// Least and most points of each panel.
-pub(super) const LIMITS: [[f32; 2]; 4] = [[130.0, 340.0], [250.0, 560.0], [128.0, 500.0], [130.0, 1200.0]];
 
 impl Default for Sizes {
     fn default() -> Self {
-        Self { window: egui::Vec2::ZERO, shares: [0.11, 0.17, 0.125, 0.28], seen: [0.0; 4], set: 2 }
+        let limits = [([130.0, 340.0], 0.35), ([250.0, 560.0], 0.35), ([128.0, 500.0], 0.35), ([130.0, 1200.0], 0.6)];
+        Self { limits, window: egui::Vec2::ZERO, shares: [0.11, 0.17, 0.125, 0.28], seen: [0.0; 4], set: 2 }
+    }
+}
+
+impl Sizes {
+    /// For the layout with the graph in the middle. There, GRAPH is the height of the image.
+    pub(super) fn graph_first() -> Self {
+        let limits = [([180.0, 700.0], 0.3), ([300.0, 1400.0], 0.5), ([128.0, 1000.0], 0.7), ([180.0, 1200.0], 0.7)];
+        Self { limits, shares: [0.17, 0.3, 0.35, 0.5], ..Self::default() }
     }
 }
 
@@ -29,8 +38,8 @@ impl Sizes {
     }
     pub(super) fn limits(&self, i: usize) -> [f32; 2] {
         // The image always keeps some room.
-        let most = self.whole(i) * if i == GRAPH { 0.6 } else { 0.35 };
-        [LIMITS[i][0], LIMITS[i][1].min(most).max(LIMITS[i][0])]
+        let ([least, points], share) = self.limits[i];
+        [least, points.min(self.whole(i) * share).max(least)]
     }
     /// Call once a frame with the window's size.
     pub(super) fn follow(&mut self, window: egui::Vec2) {

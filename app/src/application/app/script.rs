@@ -100,8 +100,9 @@ impl App {
         egui::Popup::close_all(ctx);
         (self.asking, self.after_save, self.waiting) = (None, None, None);
         (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
-        self.sizes = Sizes::default();
-        (self.full, self.graph_only, self.f_down, self.peek) = (None, None, None, false);
+        (self.settings.graph_first, self.pops) = (false, Default::default());
+        self.reset_layout(ctx);
+        (self.full, self.f_down, self.peek) = (None, None, false);
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
         self.log.clear();
         self.set_doc(ctx, Doc::default(), None);

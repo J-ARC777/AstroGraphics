@@ -131,11 +131,13 @@ pub struct View {
     pub fit: bool,
     /// The part of the image in sight, as fractions of it.
     pub seen: Rect,
+    /// Of a second viewer that shows the same image.
+    pub copy: bool,
 }
 
 impl View {
     pub fn start() -> Self {
-        Self { zoom: 1.0, center: Vec2::ZERO, fit: true, seen: WHOLE }
+        Self { zoom: 1.0, center: Vec2::ZERO, fit: true, seen: WHOLE, copy: false }
     }
 
     pub fn set_zoom(&mut self, zoom: f32, about: Vec2) {
@@ -168,12 +170,14 @@ pub struct Layout {
     pub find_region: bool,
     /// Shows only this channel, counted from 1. 0 shows all.
     pub channel: usize,
+    /// The image never gets smaller than the viewer.
+    pub tight: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         let region = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(0.35));
-        Self { compare: Compare::Off, split: 0.5, region, find_region: false, channel: 0 }
+        Self { compare: Compare::Off, split: 0.5, region, find_region: false, channel: 0, tight: false }
     }
 }
 
@@ -248,7 +252,10 @@ pub fn ui(
         Ok(both) => both,
         Err(hint) => {
             p.rect_filled(rect, 0.0, SURROUND);
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, regular(14.0), QUIET);
+            let mut job = egui::text::LayoutJob::simple(hint.into(), regular(14.0), QUIET, rect.width() - 24.0);
+            job.halign = egui::Align::Center;
+            let text = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(rect.center() - vec2(0.0, text.size().y / 2.0), text, QUIET);
             return;
         }
     };
@@ -264,8 +271,10 @@ pub fn ui(
         _ => [rect, rect],
     };
     let area = pane.size() * ppp;
+    let fit = (area.x / size.x).min(area.y / size.y) * 0.96;
+    view.fit |= layout.tight && view.zoom < fit * 1.001;
     if view.fit {
-        view.zoom = (area.x / size.x).min(area.y / size.y) * 0.96;
+        view.zoom = fit;
         view.center = Vec2::ZERO;
     }
     // Whole-pixel origin, so 1:1 shows exact data pixels.
@@ -354,6 +363,9 @@ pub fn ui(
         if wheel != 0.0 {
             let over = if ref_pane.contains(at) { ref_pane } else { pane };
             view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - over.center()) * ppp);
+            if layout.tight && view.zoom < fit {
+                (view.fit, view.zoom, view.center) = (true, fit, Vec2::ZERO);
+            }
         }
     }
     let whole = on_screen(view, WHOLE);
@@ -388,8 +400,9 @@ pub fn ui(
             pad: [0; 3],
         };
         // Only the image itself answers an input.
-        let input_at = input_at.filter(|_| slot == 0);
-        let paint = Paint { slot, uniforms, input_at, latency: latency.clone() };
+        let input_at = input_at.filter(|_| slot == 0 && !view.copy);
+        let paint =
+            Paint { slot: slot + if view.copy { SLOTS } else { 0 }, uniforms, input_at, latency: latency.clone() };
         p.with_clip_rect(clip).add(egui_wgpu::Callback::new_paint_callback(rect, paint));
     };
     let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
@@ -502,13 +515,16 @@ struct Uniforms {
     pad: [u32; 3],
 }
 
+const SLOTS: usize = 4;
+
 /// GPU objects kept by egui's renderer between frames.
 pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    /// For the image and its reference, then for the same two of a [`Part`].
-    uniforms: [wgpu::Buffer; 4],
-    bind: [Option<wgpu::BindGroup>; 4],
+    /// For the image and its reference, then for the same two of a [`Part`]. Then all again for a copy of
+    /// the viewer, which has a zoom of its own.
+    uniforms: [wgpu::Buffer; 2 * SLOTS],
+    bind: [Option<wgpu::BindGroup>; 2 * SLOTS],
 }
 
 impl Gpu {
@@ -567,7 +583,7 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        let uniforms = [(); 4].map(|_| {
+        let uniforms = [(); 2 * SLOTS].map(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("viewer"),
                 size: size_of::<Uniforms>() as u64,
@@ -575,19 +591,21 @@ impl Gpu {
                 mapped_at_creation: false,
             })
         });
-        Self { pipeline, layout, uniforms, bind: [const { None }; 4] }
+        Self { pipeline, layout, uniforms, bind: [const { None }; 2 * SLOTS] }
     }
 
     /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part.
     pub fn set_image(&mut self, device: &wgpu::Device, slot: usize, texture: &wgpu::TextureView) {
-        self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewer"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms[slot].as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(texture) },
-            ],
-        }));
+        for slot in [slot, slot + SLOTS] {
+            self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("viewer"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniforms[slot].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(texture) },
+                ],
+            }));
+        }
     }
 }
 

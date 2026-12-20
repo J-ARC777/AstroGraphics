@@ -419,6 +419,11 @@ impl Graph {
         all.into_iter().collect()
     }
 
+    /// Takes over what is selected on another canvas.
+    pub fn share(&mut self, from: &Self) {
+        (self.selected, self.others) = (from.selected, from.others.clone());
+    }
+
     /// Drops nodes that are gone from the selection.
     pub fn keep(&mut self, exists: impl Fn(&NodeId) -> bool) {
         if !self.selected.iter().chain(&self.others).all(&exists) {

@@ -61,6 +61,7 @@ impl App {
         (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
         self.history = History::default();
         self.path.clear();
+        self.tabs = vec![Tab::default()];
         self.refresh();
         (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
