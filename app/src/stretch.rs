@@ -94,14 +94,12 @@ impl Ghs {
     }
 
     /// 0 stays 0 and 1 stays 1.
-    #[cfg(test)]
     pub fn at(&self, x: f64) -> f64 {
         if self.d == 0.0 { x } else { (self.raw(x) - self.raw(0.0)) / (self.raw(1.0) - self.raw(0.0)) }
     }
 }
 
 /// Asinh stretch of a value that has its black point at 0 already.
-#[cfg(test)]
 pub fn asinh(stretch: f64, x: f64) -> f64 {
     let beta = stretch.exp_m1();
     if beta == 0.0 { x } else { (beta * x).asinh() / beta.asinh() }

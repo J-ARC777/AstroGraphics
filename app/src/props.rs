@@ -1,9 +1,9 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
-use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{DragValue, Frame, Rect, Sense, Slider, Stroke, Ui, pos2, vec2};
 
-use crate::doc::{Doc, Edit, Kind, MAX_POINTS, MAX_ROWS, NodeId, ParamKind, Value};
-use crate::engine::{curve_at, slopes};
+use crate::doc::{Doc, Edit, Kind, MAX_ROWS, NodeId, ParamKind, Value};
 use crate::expr::{self, Program};
+use crate::plots::{self, Behind};
 use crate::theme::{self, *};
 
 /// Things a control asks for that are not graph commands.
@@ -17,7 +17,8 @@ pub enum Ask {
     Program,
 }
 
-pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Option<Ask> {
+/// `behind` is what is known about the node's input.
+pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits: &mut Vec<Edit>) -> Option<Ask> {
     let n = &doc.nodes[&id];
     let mut ask = None;
     if n.kind.has_strip() {
@@ -30,6 +31,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Opti
             mask(ui, doc, n.inputs[1]);
         });
     }
+    plots::panel(ui, id, n, behind, edits);
     for (i, value) in n.params.iter().enumerate() {
         let p = n.param(i);
         if n.kind == Kind::Blend && i % 2 == 0 {
@@ -77,7 +79,13 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) -> Opti
                 }
             }
             (ParamKind::Curve, Value::Curve(points)) => {
-                if let Some(points) = curve(ui, points) {
+                if let Some(points) = plots::curve(ui, points, behind) {
+                    set(Value::Curve(points));
+                }
+            }
+            (ParamKind::Hue, Value::Curve(points)) => {
+                ui.label(quiet(p.name));
+                if let Some(points) = ui.push_id(i, |ui| plots::hue_curve(ui, points)).inner {
                     set(Value::Curve(points));
                 }
             }
@@ -156,63 +164,6 @@ fn expression(ui: &mut Ui, key: (NodeId, usize), text: &str) -> Option<String> {
     ui.data_mut(|d| d.insert_temp::<Typed>(id, (now, valid)));
     new
 }
-
-/// Curve editor. Click or drag to add and move points; right-click removes one.
-fn curve(ui: &mut Ui, points: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
-    let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, w * 0.7), Sense::click_and_drag());
-    let p = ui.painter().with_clip_rect(r);
-    p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    for f in [0.25, 0.5, 0.75] {
-        p.vline(r.left() + r.width() * f, r.y_range(), Stroke::new(1.0, CHIP));
-        p.hline(r.x_range(), r.top() + r.height() * f, Stroke::new(1.0, CHIP));
-    }
-    let at = |[x, y]: [f32; 2]| pos2(r.left() + r.width() * x, r.bottom() - r.height() * y);
-    let value =
-        |q: egui::Pos2| [(q.x - r.left()) / r.width(), (r.bottom() - q.y) / r.height()].map(|v| v.clamp(0.0, 1.0));
-    let m = slopes(points);
-    let line = (0..=120).map(|i| i as f32 / 120.0).map(|x| at([x, curve_at(points, &m, x)])).collect();
-    p.line(line, Stroke::new(1.5, TEXT));
-    for q in points {
-        p.rect_filled(Rect::from_center_size(at(*q), Vec2::splat(7.0)), 0.0, TEXT);
-    }
-
-    let grabbed = resp.id.with("point");
-    let near = |q: egui::Pos2| {
-        let d = |i: usize| at(points[i]).distance(q);
-        (0..points.len()).min_by(|a, b| d(*a).total_cmp(&d(*b))).filter(|i| d(*i) < 12.0)
-    };
-    let mut new = points.to_vec();
-    let pointer = resp.interact_pointer_pos();
-    if resp.secondary_clicked() {
-        let i = pointer.and_then(near).filter(|_| points.len() > 2)?;
-        new.remove(i);
-        return Some(new);
-    }
-    let press = ui.input(|i| i.pointer.press_origin());
-    let started = resp.drag_started_by(egui::PointerButton::Primary);
-    if started || resp.clicked() {
-        let q = if started { press? } else { pointer? };
-        let i = near(q).or_else(|| {
-            let v = value(q);
-            let i = new.partition_point(|p| p[0] < v[0]);
-            let room = |p: Option<&[f32; 2]>| p.is_none_or(|p| (p[0] - v[0]).abs() > MIN_GAP);
-            let free = new.len() < MAX_POINTS && room(new.get(i)) && room(i.checked_sub(1).and_then(|j| new.get(j)));
-            free.then(|| new.insert(i, v)).map(|_| i)
-        });
-        ui.data_mut(|d| d.insert_temp(grabbed, i));
-    }
-    if resp.dragged_by(egui::PointerButton::Primary)
-        && let Some(i) = ui.data(|d| d.get_temp::<Option<usize>>(grabbed)).flatten().filter(|i| *i < new.len())
-    {
-        let [x, y] = value(pointer?);
-        let lo = if i > 0 { new[i - 1][0] + MIN_GAP } else { 0.0 };
-        let hi = new.get(i + 1).map_or(1.0, |n| n[0] - MIN_GAP);
-        new[i] = [x.clamp(lo.min(hi), hi), y];
-    }
-    (new != points).then_some(new)
-}
-const MIN_GAP: f32 = 0.005;
 
 pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
     let Some(bins) = bins else {

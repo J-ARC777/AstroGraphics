@@ -2,17 +2,19 @@
 
     cargo run --release -- image.tif
 
-A node-based image editor for TIFF and FITS. M4 state, plus subgraphs one can work in and keys for the
-graph: it cooks on the GPU, with A/B and AOI previews, a command line, project files, stretches, star detection,
-masks, merging and StarNet.
+A node-based image editor for TIFF and FITS, at milestone M5: the nodes for single images, and controls to grab in
+their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
 
 | Group | Nodes |
 | --- | --- |
 | BUFFER / IO | Read File, Input (inside subgraphs), Write |
-| ADJUST, FILTER, CHANNEL | Exposure, Curves, Gauss Blur, StarNet, Layer Blend, Pixel Math |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, White Balance, Saturation, HSL, Hue Curves, Color Balance, Remove Green, Black and White, Invert, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Bit Depth |
+| FILTER | Gauss, Box, Motion and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow |
+| NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |
+| CHANNEL | Layer Blend, Extract Channel, Combine RGB, Channel Mixer, Luminance Insert |
+| MASK | Star Mask, Lum Range, Mask Merge, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
 | ANALYSIS | Star Detect |
-| MASK | Star Mask, Lum Range, Mask Merge, Mask Refine |
 
 ## Use
 
@@ -23,7 +25,6 @@ masks, merging and StarNet.
 - Tab over the graph opens the node search. The arrow keys choose a node and its group. Enter adds the
   node at the cursor, Shift+Enter puts it after the selected node. With the mouse elsewhere, Enter does that too.
 - V, B and F view, bypass and freeze the selected node; so do the flags on it. A frozen node keeps its result while you change things above it.
-- Curves: click to add a point, drag to move it, right-click to remove it.
 - Write never runs by itself. Press EXPORT (Ctrl+E). It will not overwrite a file that a Read node uses.
 - Ctrl+Z undoes every graph change; a whole drag is one step. F5 cooks again and rereads changed files. Esc cancels.
 - \ compares the viewed node with a reference: drag the line. Left and Right step the reference along the chain.
@@ -35,6 +36,29 @@ masks, merging and StarNet.
 - H fits the image and the graph. The arrow keys select the next node, except Left and Right during A/B.
 - Click with Shift, or drag with Shift over empty graph, to select several nodes.
 - APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.
+
+## Controls in the properties
+
+- Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.
+- The stretches, Levels and Lum Range show their curve over the histogram of the node's input. Drag its handles.
+  DARK END spreads out the dark values, where linear data is.
+- Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
+- Wavelet Sharpen: drag a bar for each size of detail.
+- Crop, the gradients and Vignette: drag the frame on the small picture of the input.
+
+The sliders below do the same, and a drag is one undo step.
+
+## Good to know about the nodes
+
+- Background Extract fits a smooth sky to a grid of samples, leaves out those on bright objects, and subtracts or
+  divides by it. Use it on linear data, and set "show" to Background to see what it takes off. A nebula that fills the
+  image looks like sky to it, so keep the degree low then.
+- Deconvolution wants linear data too. Set "fwhm" to the width of your stars in pixels.
+- Noise Reduction, Deconvolution and Background Extract look at the whole image first, so the preview of a
+  halved image can differ a little from the full one.
+- Crop, Rotate and Resample change the image's size, so A/B cannot lay such a result over its source. Both images of
+  a blend must have one size.
+- Bit Depth is the only node that cuts off values below 0 and above 1 in images.
 
 ## Subgraphs
 
@@ -92,20 +116,21 @@ The ` key moves to it. The console shows every edit as a command, and each can b
 | `cli.rs`, `search.rs` | Command line and node search |
 | `project.rs`, `settings.rs` | Project files, and what the app remembers on this computer |
 | `merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
+| `nodes.rs`, `filters.rs` | Table of the M5 nodes; their numbers for the shaders, fits and filter chains |
 | `stretch.rs`, `stars.rs` | Stretch curves; star detection and star masks (on the CPU) |
 | `starnet.rs` | Runs the user's StarNet |
 | `viewer.rs` | Image view, A/B and AOI |
 | `engine.rs`, `*.wgsl` | Cooks on two threads (viewer and export), with a cache |
 | `image_io.rs` | TIFF and FITS |
 | `graph.rs`, `canvas.rs` | Node canvas |
-| `props.rs` | Parameter controls drawn from the manifests |
+| `props.rs`, `plots.rs` | Parameter controls drawn from the manifests; curves, wheels and frames to drag |
 
 A slider move cooks what is in sight first, as sharp as the screen can show it, and then the full image. Zoomed in
 to 1:1, that first picture has the real pixels. A newer move stops the full cook but never the first one, so a fast
 drag keeps showing results. Until the full image is in, the older one shows around the new part. Exports always use
 the full image.
 
-Exposure, Curves, the stretches, Layer Blend and StarNet's result run together: one pass over the image does up to
+Exposure, Curves, the stretches, Layer Blend, StarNet's result and all M5 nodes that treat each pixel by itself run together: one pass over the image does up to
 32 nodes in a row. Their times are then shares of one pass, marked `~`. A run ends at a node that several others read,
 at the input of the node you edit, and at every other kind of node (blur, masks, Pixel Math). One shader does every
 run from a list of steps, so nothing compiles while you work, and runs give the same bits as single nodes.
@@ -177,6 +202,12 @@ Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and abou
 300 ms longer, while the GPU memory is set up. Finding stars in 24 MP takes about 60 ms, plus reading the image back.
 
 ## Not real yet
+
+These nodes of the design do not exist yet:
+
+- for a later astro pass: SPCC, plate solving, align to a reference node. Stacking is not planned.
+- local histogram equalization (CLAHE), HDR multiscale, dehaze, LUT, gradient map, lens profiles and chromatic aberration,
+  radial and lens blur, free convolution kernels, synthetic stars, diffraction spikes, the DATA group, switches, retouching.
 
 The disabled items arrive with their milestones. StarNet was tested only with a stand-in program so far.
 Compressed FITS does not load.

@@ -20,6 +20,7 @@ use crate::menus::{Cmd, MENUS, NODES, SHORTCUTS};
 use crate::merge::Places;
 use crate::metrics::{FrameClock, Latency};
 use crate::play::{Act, Play};
+use crate::plots::{self, Behind};
 use crate::project::{self, is_project};
 use crate::props::{self, Ask};
 use crate::search::{Did, Search};
@@ -59,6 +60,11 @@ pub struct App {
     /// The reference node for A/B. None is the source.
     against: Option<NodeId>,
     summary: Option<Summary>,
+    /// About the input of the selected node, and the key that was asked for last.
+    behind: Option<Behind>,
+    plotted: Option<u64>,
+    plotting: bool,
+    ctx: egui::Context,
     /// Text in place of the image.
     hint: String,
     /// The last request, to send a new one only when the pixels can differ.
@@ -231,6 +237,10 @@ impl App {
             split: Compare::Wipe,
             against: None,
             summary: None,
+            behind: None,
+            plotted: None,
+            plotting: false,
+            ctx: cc.egui_ctx.clone(),
             hint: WELCOME.into(),
             asked: None,
             since: 0,
@@ -996,8 +1006,11 @@ impl App {
                 }
                 self.part = None;
                 if self.shown.as_ref().is_none_or(|s| s.full != img.full) {
-                    let [w, h] = img.full;
-                    self.log(format!("image {w} × {h} × {} · {}", img.channels, img.depth), TEXT);
+                    // Not while somebody drags a crop frame.
+                    if self.restretch {
+                        let [w, h] = img.full;
+                        self.log(format!("image {w} × {h} × {} · {}", img.channels, img.depth), TEXT);
+                    }
                     self.view.fit = true;
                 }
                 (self.shown, self.reference) = (Some(img), reference);
@@ -1036,6 +1049,12 @@ impl App {
                     }
                 }
             }
+            Msg::Plot { key, plot } if self.plotted == Some(key) => {
+                let picture = self.ctx.load_texture("input", plot.picture, Default::default());
+                self.behind = Some(Behind { bins: plot.bins, picture, size: plot.size });
+                self.plotting = false;
+            }
+            Msg::Plot { .. } => {}
             Msg::Cancelled(what) => self.log(format!("{what} cancelled"), WARN),
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
@@ -1044,8 +1063,30 @@ impl App {
         }
     }
 
+    /// Asks for what the properties of the selected node show about its input.
+    fn request_plot(&mut self) {
+        let node = self.graph.selected.and_then(|id| self.level.nodes.get(&id));
+        let input = node.filter(|n| plots::shows_input(n.kind)).and_then(|n| n.inputs[0]);
+        let input = input.map(|i| self.flat_id(i)).filter(|i| self.live.seen.nodes.contains_key(i));
+        let ready = |i: &NodeId| {
+            let files = sources(&self.live.seen, *i);
+            !files.is_empty() && files.iter().all(|f| !f.as_os_str().is_empty())
+        };
+        let Some(id) = input.filter(ready) else {
+            (self.behind, self.plotted, self.plotting) = (None, None, false);
+            return;
+        };
+        let key = Keys::of(&self.live.seen, id);
+        if self.plotted != Some(key) {
+            // What is there stays until the answer comes, so that nothing flickers.
+            (self.plotted, self.plotting) = (Some(key), true);
+            self.engine.plot(self.live.seen.clone(), id, key);
+        }
+    }
+
     /// Asks the engine for the viewed node when its pixels can have changed.
     fn request(&mut self) {
+        self.request_plot();
         let Some((id, reference)) = self.target() else {
             (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
             let empty = self.doc.nodes.values().all(|n| n.kind == Kind::Write);
@@ -1272,7 +1313,7 @@ impl App {
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
         raw.focused = true;
         let jobs = self.status.jobs.iter().flatten().count() + self.status.queue.len();
-        let idle = self.waiting.is_none() && self.busy == 0 && jobs == 0;
+        let idle = self.waiting.is_none() && !self.plotting && self.busy == 0 && jobs == 0;
         if idle {
             self.idle_at = Instant::now();
         } else if self.idle_at.elapsed().as_secs() >= 30 {
@@ -1818,7 +1859,9 @@ impl App {
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
-            ask = props::params(ui, &self.level, id, &mut edits);
+            ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
+            key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
             if let Some(g) = &node.group {
                 ui.label(quiet(format!("CONTENTS · {}", node.summary())));
                 ui.vertical(|ui| {
@@ -1926,6 +1969,10 @@ impl App {
                     let against = self.against.filter(|a| self.level.nodes.contains_key(a));
                     let name = against.map_or("SOURCE", |a| &self.level.nodes[&a].name);
                     ui.label(quiet(format!("REF: {name}")));
+                    if self.reference.is_none() && self.shown.is_some() && self.waiting.is_none() {
+                        let tip = "Only images of one size can lie on top of each other.";
+                        ui.label(small("OTHER SIZE").color(WARN)).on_hover_text(tip);
+                    }
                 }
                 let region = compare == Compare::Region;
                 for (on, possible, label, cmd, tip) in [

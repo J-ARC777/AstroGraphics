@@ -286,6 +286,180 @@ fn blend_mode(a: vec3f, b: vec3f, mode: u32) -> vec3f { // order as in MODES
         default: { return b; }
     }
 }
+
+// Hue from 0 to 1, red first, and how far the color is from grey.
+fn hue_of(v: vec3f) -> vec2f {
+    let high = max(v.x, max(v.y, v.z));
+    let low = min(v.x, min(v.y, v.z));
+    if (high - low < 1e-9 || high <= 0.0) { return vec2f(0.0); }
+    let h = atan2(0.8660254 * (v.y - v.z), v.x - 0.5 * (v.y + v.z)) / 6.28318531;
+    return vec2f(fract(h + 1.0), clamp((high - low) / high, 0.0, 1.0));
+}
+// Turns the color around grey, and scales it. The brightness stays.
+fn recolor(v: vec3f, turn: vec2f, saturation: f32) -> vec3f {
+    var c = v - (v.x + v.y + v.z) / 3.0;
+    if (turn.y != 0.0) { c = c * turn.x + cross(vec3f(0.57735027), c) * turn.y; }
+    return luminance(v) + (c - luminance(c)) * saturation;
+}
+fn hue_table(which: u32, h: f32) -> f32 {
+    let n = 96u; // as HUES
+    let x = h * f32(n);
+    let i = u32(x) % n;
+    return mix(arg(1u + which * n + i), arg(1u + which * n + (i + 1u) % n), fract(x));
+}
+// Four random numbers for a pixel (PCG).
+fn random(p: vec2u, seed: u32) -> vec4f {
+    var v = vec4u(p, seed, p.x ^ (p.y << 16u)) * 1664525u + 1013904223u;
+    v += v.yzxy * v.wxyz;
+    v ^= v >> vec4u(16u);
+    v += v.yzxy * v.wxyz;
+    return (vec4f(v >> vec4u(8u)) + 0.5) / 16777216.0;
+}
+// A surface given by a grid of 33 x 33 points, for one channel (Catmull-Rom).
+fn surface(at: vec2f, c: u32) -> f32 {
+    let n = i32(arg(6u));
+    let x = clamp(at, vec2f(0.0), vec2f(1.0)) * f32(n - 1);
+    let b = min(vec2i(x), vec2i(n - 2));
+    let t = x - vec2f(b);
+    let w0 = ((-0.5 * t + 1.0) * t - 0.5) * t;
+    let w1 = (1.5 * t - 2.5) * t * t + 1.0;
+    let w2 = ((-1.5 * t + 2.0) * t + 0.5) * t;
+    let w3 = (0.5 * t - 0.5) * t * t;
+    let wx = vec4f(w0.x, w1.x, w2.x, w3.x);
+    let wy = vec4f(w0.y, w1.y, w2.y, w3.y);
+    var sum = 0.0;
+    for (var j = 0; j < 4; j++) {
+        for (var i = 0; i < 4; i++) {
+            // Past the edge it goes on in a straight line.
+            let q = b + vec2i(i, j) - 1;
+            let e = clamp(q, vec2i(0), vec2i(n - 1));
+            let back = 2 * e - q;
+            let first = 7u + c * u32(n * n);
+            let here = arg(first + u32(e.y * n + e.x));
+            sum += (2.0 * here - arg(first + u32(back.y * n + back.x))) * wx[i] * wy[j];
+        }
+    }
+    return sum;
+}
+// args: which function (order as in `Fun`), then its numbers.
+fn color(v: vec3f, p: vec2u) -> vec3f {
+    let at = (vec2f(p) + 0.5) / vec2f(host.size);
+    var o = v;
+    var m = 0.0;
+    switch u32(arg(0u)) {
+        case 0u: { // levels: black, 1 / range, 1 / gamma, low, range to put out
+            o = (v - arg(1u)) * arg(2u);
+            if (arg(3u) != 1.0) { o = sign(o) * pow(abs(o), vec3f(arg(3u))); }
+            return o * arg(5u) + arg(4u);
+        }
+        case 1u: {
+            return vec3f(dot(v, vec3f(arg(1u), arg(2u), arg(3u))), dot(v, vec3f(arg(4u), arg(5u), arg(6u))),
+                dot(v, vec3f(arg(7u), arg(8u), arg(9u))));
+        }
+        case 2u: { // saturation, vibrance
+            let s = arg(1u) * (1.0 + arg(2u) * (1.0 - hue_of(v).y));
+            return recolor(v, vec2f(1.0, 0.0), s);
+        }
+        case 3u: { return recolor(v, vec2f(arg(1u), arg(2u)), arg(3u)) * arg(4u); }
+        case 4u: { // curves over the hue: up to a third of the circle, up to twice the color, up to a stop
+            let h = hue_of(v);
+            let a = hue_table(0u, h.x) * 2.0943951;
+            o = recolor(v, vec2f(cos(a), sin(a)), 1.0 + hue_table(1u, h.x));
+            return o * exp2(hue_table(2u, h.x) * h.y);
+        }
+        case 5u: { // lift, 1 / gamma, gain
+            let lift = vec3f(arg(1u), arg(2u), arg(3u));
+            let g = vec3f(arg(4u), arg(5u), arg(6u));
+            o = v * vec3f(arg(7u), arg(8u), arg(9u)) + lift * (1.0 - v);
+            return select(sign(o) * pow(abs(o), g), o, g == vec3f(1.0));
+        }
+        case 6u: { // amount, color, limit, keep brightness
+            if (arg(2u) == 0.0) {
+                let most = select((v.x + v.z) * 0.5, max(v.x, v.z), arg(3u) != 0.0);
+                o.y = v.y - max(v.y - most, 0.0) * arg(1u);
+            } else {
+                // Magenta is red and blue together, above green.
+                let more = max(select((v.x + v.z) * 0.5, min(v.x, v.z), arg(3u) == 0.0) - v.y, 0.0) * arg(1u);
+                o = vec3f(v.x - more, v.y, v.z - more);
+            }
+            if (arg(4u) != 0.0) { o += luminance(v) - luminance(o); }
+            return o;
+        }
+        case 7u: { // vignette: stops, start, end, center, shape
+            let d = (at - vec2f(arg(4u), arg(5u))) * vec2f(arg(6u), 1.0) * 2.0 / length(vec2f(arg(6u), 1.0));
+            return v * exp2(arg(1u) * smoothstep(arg(2u), arg(3u), length(d)) * 2.0);
+        }
+        case 8u: { // noise: amount, shape, color, seed, width of a pixel
+            let r = random(vec2u(vec2f(p) * arg(5u)), u32(arg(4u)));
+            let s = random(vec2u(vec2f(p) * arg(5u)), u32(arg(4u)) + 1000u);
+            var n = vec3f(r.xyz) * 2.0 - 1.0;
+            if (arg(2u) == 0.0) { n = sqrt(-2.0 * log(r.xyz)) * cos(6.28318531 * s.xyz); }
+            if (arg(3u) == 0.0 || op_channels < 3u) { n = vec3f(n.x); }
+            return v + n * arg(1u);
+        }
+        case 9u: { // highest step, dither
+            var d = vec3f(0.5);
+            if (arg(2u) != 0.0) {
+                d = random(p, 7u).xyz;
+                if (op_channels < 3u) { d = vec3f(d.x); }
+            }
+            return floor(clamp(v, vec3f(0.0), vec3f(1.0)) * arg(1u) + min(d, vec3f(0.99999))) / arg(1u);
+        }
+        case 10u: { return v + vec3f(arg(1u), arg(2u), arg(3u)); }
+        case 11u: { // background: divide, show it, its mean, grid
+            let sky = vec3f(surface(at, 0u), surface(at, 1u), surface(at, 2u));
+            if (arg(2u) != 0.0) { return sky; }
+            let mean = vec3f(arg(3u), arg(4u), arg(5u));
+            if (arg(1u) == 0.0) { return v - sky + mean; }
+            return v * select(vec3f(1.0), mean / sky, sky > vec3f(1e-9));
+        }
+        case 12u: {
+            let t = dot((at - vec2f(arg(1u), arg(2u))) * vec2f(arg(5u), 1.0), vec2f(arg(3u), arg(4u)));
+            m = smoothstep(0.0, 1.0, t);
+            return vec3f(select(m, 1.0 - m, arg(6u) != 0.0));
+        }
+        case 13u: {
+            let d = length((at - vec2f(arg(1u), arg(2u))) * vec2f(arg(3u), arg(4u)) * 2.0);
+            m = 1.0 - smoothstep(1.0 - arg(5u), 1.0 + 1e-4, d);
+            return vec3f(select(m, 1.0 - m, arg(6u) != 0.0));
+        }
+        case 14u: { // hue, half width, softness, least saturation
+            let h = hue_of(v);
+            let d = abs(fract(h.x - arg(1u) + 1.5) - 0.5);
+            m = 1.0 - smoothstep(arg(2u), arg(2u) + arg(3u), d);
+            m *= smoothstep(arg(4u) * 0.5, arg(4u) + 1e-4, h.y);
+            return vec3f(select(m, 1.0 - m, arg(5u) != 0.0));
+        }
+        default: {
+            if (op_channels < 3u) { return v; }
+            switch u32(arg(1u)) {
+                case 0u: { return vec3f(v.x); }
+                case 1u: { return vec3f(v.y); }
+                case 2u: { return vec3f(v.z); }
+                case 3u: { return vec3f(luminance(v)); }
+                case 4u: { return vec3f(max(v.x, max(v.y, v.z))); }
+                default: { return vec3f(hue_of(v).y); }
+            }
+        }
+    }
+}
+// Puts one channel of another image in, or its brightness. args: which channel, or 3 to scale and 4 to add.
+fn insert(v: vec3f, p: vec2u) -> vec3f {
+    let slot = i32(args[op_at + 5u]);
+    let n = u32(args[op_at + 6u]);
+    let k = u32(arg(0u));
+    var o = v;
+    if (k < 3u) {
+        o[k] = extra(slot, p, min(k, n - 1u));
+        return o;
+    }
+    var l = extra(slot, p, 0u);
+    if (n >= 3u) { l = luminance(vec3f(l, extra(slot, p, 1u), extra(slot, p, 2u))); }
+    let old = luminance(v);
+    if (k == 3u && old > 1e-9) { return v * (l / old); }
+    return v + (l - old);
+}
+
 @compute @workgroup_size(8, 8)
 fn run_main(@builtin(global_invocation_id) id: vec3u) {
     let p = vec2u(id.x + host.x0, id.y + host.y0);
@@ -300,6 +474,8 @@ fn run_main(@builtin(global_invocation_id) id: vec3u) {
             case 0u: { o = exposure(v); }
             case 1u: { o = curves(v); }
             case 2u: { o = stretch(v); }
+            case 4u: { o = color(v, p); }
+            case 5u: { o = insert(v, p); }
             default: {
                 let slot = i32(args[op_at + 5u]);
                 var b = vec3f(extra(slot, p, 0u));

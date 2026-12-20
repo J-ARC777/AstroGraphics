@@ -1059,3 +1059,376 @@ fn graph_cost() {
         println!("  cache {:.2} GB", e.memory().0 as f32 / 1e9);
     }
 }
+
+/// A graph of a file and one node of this kind, with parameters by name.
+fn only(f: &File, kind: Kind, params: &[(&str, Value)]) -> (Doc, NodeId) {
+    let mut d = Doc::default();
+    let read = d.add(Kind::Read, Default::default());
+    d.node_mut(read).unwrap().params[0] = Value::Path(f.0.clone());
+    let id = d.add(kind, Default::default());
+    let n = d.node_mut(id).unwrap();
+    n.inputs[0] = Some(read);
+    for (name, v) in params {
+        let i = (0..n.params.len()).find(|i| n.param(*i).name == *name).unwrap_or_else(|| panic!("no {name}"));
+        n.params[i] = v.clone();
+    }
+    (d, id)
+}
+
+/// An image made from a formula of the channel and place.
+fn painted(name: &str, size: [u32; 2], channels: usize, v: impl Fn(usize, u32, u32) -> f32) -> (File, Planes) {
+    let (f, mut img) = image(name, size, channels);
+    for (c, plane) in img.data.iter_mut().enumerate() {
+        plane.iter_mut().enumerate().for_each(|(i, p)| *p = v(c, i as u32 % size[0], i as u32 / size[0]));
+    }
+    image_io::write(&f.0, &img, "32F", &|_| Ok(())).unwrap();
+    (f, img)
+}
+
+/// A soft, colorful picture without sharp ends, and some noise.
+fn picture(name: &str, size: [u32; 2]) -> (File, Planes) {
+    painted(name, size, 3, |c, x, y| {
+        let wave = ((x as f32 * 0.07 + c as f32).sin() + (y as f32 * 0.05).cos()) * 0.2 + 0.45;
+        wave + ((x * 7919 + y * 104_729 + c as u32 * 31) % 1009) as f32 / 1009.0 * 0.02
+    })
+}
+
+const F: fn(f32) -> Value = Value::Float;
+const C: fn(usize) -> Value = Value::Choice;
+
+#[test]
+fn color_nodes_match_their_formulas() {
+    let (f, img) = picture("color", [97, 61]);
+    let e = engine(1 << 30);
+    let lum = |v: [f32; 3]| 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+    let check = |kind, params: &[(&str, Value)], want: &dyn Fn([f32; 3]) -> [f32; 3]| {
+        let (d, id) = only(&f, kind, params);
+        let got = render(&e, &d, id).unwrap();
+        close(&got, |c, i| want([0, 1, 2].map(|k| img.data[k][i]))[c], 3e-5);
+    };
+    check(Kind::Levels, &[("black", F(0.1)), ("white", F(0.9)), ("gamma", F(2.0)), ("out_white", F(0.5))], &|v| {
+        v.map(|v| {
+            let x = (v - 0.1) / 0.8;
+            x.signum() * x.abs().sqrt() * 0.5
+        })
+    });
+    check(Kind::Invert, &[], &|v| v.map(|v| 1.0 - v));
+    check(Kind::Saturation, &[("saturation", F(1.7))], &|v| v.map(|x| lum(v) + (x - lum(v)) * 1.7));
+    check(Kind::BlackWhite, &[("red", F(1.0)), ("green", F(0.0)), ("blue", F(0.0))], &|v| [v[0]; 3]);
+    check(Kind::Mixer, &[("red_r", F(0.0)), ("red_b", F(1.0)), ("blue_b", F(0.0)), ("blue_r", F(1.0))], &|v| {
+        [v[2], v[1], v[0]]
+    });
+    check(Kind::RemoveGreen, &[("brightness", C(1))], &|v| [v[0], v[1].min((v[0] + v[2]) / 2.0), v[2]]);
+    check(Kind::ColorBalance, &[("lift_r", F(0.1)), ("gain_g", F(1.5)), ("gamma_b", F(2.0))], &|v| {
+        [v[0] + 0.1 * (1.0 - v[0]), v[1] * 1.5, v[2].sqrt()]
+    });
+    check(Kind::BitDepth, &[("bits", F(4.0))], &|v| v.map(|v| (v * 15.0 + 0.5).floor() / 15.0));
+    // A turn by a third moves the channels on; the brightness stays.
+    let (d, id) = only(&f, Kind::Hsl, &[("hue", F(120.0))]);
+    let got = render(&e, &d, id).unwrap();
+    for i in 0..img.data[0].len() {
+        let (a, b) = ([0, 1, 2].map(|c| img.data[c][i]), [0, 1, 2].map(|c| got.data[c][i]));
+        assert!((lum(a) - lum(b)).abs() < 1e-5);
+        assert!(((b[1] - b[0]) - (a[0] - a[2])).abs() < 1e-5 && ((b[2] - b[1]) - (a[1] - a[0])).abs() < 1e-5);
+    }
+    // White balance keeps the brightness of grey.
+    let (d, id) = only(&f, Kind::WhiteBalance, &[("temperature", F(40.0)), ("tint", F(-20.0))]);
+    let got = render(&e, &d, id).unwrap();
+    let gains = [0, 1, 2].map(|c| got.data[c][0] / img.data[c][0]);
+    assert!((lum(gains) - 1.0).abs() < 1e-5 && gains[0] > gains[1] && gains[1] > gains[2], "{gains:?}");
+}
+
+#[test]
+fn neutral_new_nodes_change_no_bit() {
+    let (f, img) = image("neutral-new", [90, 70], 3);
+    let (g, grey) = image("neutral-grey", [90, 70], 1);
+    let e = engine(1 << 30);
+    for (kind, params) in [
+        (Kind::Levels, vec![]),
+        (Kind::WhiteBalance, vec![]),
+        (Kind::Saturation, vec![]),
+        (Kind::Hsl, vec![]),
+        (Kind::HueCurves, vec![]),
+        (Kind::ColorBalance, vec![]),
+        (Kind::Mixer, vec![]),
+        (Kind::Vignette, vec![("amount", F(0.0))]),
+        (Kind::Crop, vec![]),
+        (Kind::Rotate, vec![]),
+        (Kind::Resample, vec![("scale", F(1.0))]),
+        (Kind::BoxBlur, vec![("radius", F(0.0))]),
+        (Kind::Minimum, vec![("radius", F(0.0))]),
+        (Kind::Unsharp, vec![("amount", F(0.0))]),
+        (Kind::Wavelets, vec![("2px", F(0.0)), ("4px", F(0.0))]),
+        (Kind::Denoise, vec![("luminance", F(0.0)), ("color", F(0.0))]),
+        (Kind::ShadowsHighlights, vec![("shadows", F(0.0)), ("highlights", F(0.0))]),
+    ] {
+        let (d, id) = only(&f, kind, &params);
+        assert!(render(&e, &d, id).unwrap().data == img.data, "{}", kind.name());
+    }
+    // Color nodes leave a mono image alone.
+    for kind in [Kind::BlackWhite, Kind::Hsl, Kind::RemoveGreen, Kind::Neutralize] {
+        let (d, id) = only(&g, kind, &[]);
+        assert!(render(&e, &d, id).unwrap().data == grey.data, "{}", kind.name());
+    }
+    // And with the mix at 0, nothing changes anything.
+    for s in crate::nodes::SPECS.iter().filter(|s| s.kind.has_strip() && s.kind != Kind::LumInsert) {
+        let (mut d, id) = only(&f, s.kind, &[]);
+        d.node_mut(id).unwrap().mix = 0.0;
+        assert!(render(&e, &d, id).unwrap().data == img.data, "{}", s.name);
+    }
+}
+
+#[test]
+fn small_filters_match_a_direct_search() {
+    let (f, img) = image("small", [53, 41], 3);
+    let e = engine(1 << 30);
+    let near = |c: usize, i: usize, r: i32| -> Vec<f32> {
+        let (x, y) = (i as i32 % 53, i as i32 / 53);
+        let at = |x: i32, y: i32| img.data[c][(y.clamp(0, 40) * 53 + x.clamp(0, 52)) as usize];
+        (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| at(x + dx, y + dy))).collect()
+    };
+    for r in [1, 2, 3] {
+        let (d, id) = only(&f, Kind::Median, &[("radius", F(r as f32))]);
+        close(&render(&e, &d, id).unwrap(), |c, i| filters::median(&mut near(c, i, r)), 0.0);
+    }
+    let (d, id) = only(&f, Kind::BoxBlur, &[("radius", F(2.0))]);
+    close(&render(&e, &d, id).unwrap(), |c, i| near(c, i, 2).iter().sum::<f32>() / 25.0, 1e-5);
+    for (kind, best) in [(Kind::Minimum, f32::min as fn(f32, f32) -> f32), (Kind::Maximum, f32::max)] {
+        let (d, id) = only(&f, kind, &[("radius", F(1.0))]);
+        close(&render(&e, &d, id).unwrap(), |c, i| near(c, i, 1).into_iter().reduce(best).unwrap(), 0.0);
+    }
+    let (d, id) = only(&f, Kind::Unsharp, &[("radius", F(2.0)), ("amount", F(1.5))]);
+    let (b, blur) = only(&f, Kind::Blur, &[("radius", F(2.0))]);
+    let blurred = render(&e, &b, blur).unwrap();
+    let want = |c: usize, i: usize| img.data[c][i] + (img.data[c][i] - blurred.data[c][i]) * 1.5;
+    close(&render(&e, &d, id).unwrap(), want, 1e-5);
+}
+
+#[test]
+fn geometry_moves_whole_pixels_exactly() {
+    let (f, img) = image("geometry", [60, 40], 3);
+    let e = engine(1 << 30);
+    let at = |c: usize, x: usize, y: usize| img.data[c][y * 60 + x];
+    let (d, id) = only(&f, Kind::Crop, &[("left", F(0.25)), ("right", F(0.75)), ("top", F(0.5))]);
+    let got = render(&e, &d, id).unwrap();
+    assert_eq!(got.size, [30, 20]);
+    close(&got, |c, i| at(c, 15 + i % 30, 20 + i / 30), 0.0);
+    for (turn, flip) in (0..4).flat_map(|t| (0..3).map(move |f| (t, f))) {
+        let (d, id) = only(&f, Kind::Rotate, &[("turn", C(turn)), ("flip", C(flip))]);
+        let got = render(&e, &d, id).unwrap();
+        let w = if turn % 2 == 0 { 60 } else { 40 };
+        assert_eq!(got.size[0] as usize, w);
+        let want = |c: usize, i: usize| {
+            let (x, y) = (i % w, i / w);
+            // Clockwise: the left column ends up on top.
+            let (x, y) = [(x, y), (y, 39 - x.min(39)), (59 - x.min(59), 39 - y.min(39)), (59 - y.min(59), x)][turn];
+            at(c, if flip == 1 { 59 - x } else { x }, if flip == 2 { 39 - y } else { y })
+        };
+        close(&got, want, 0.0);
+    }
+    // Half the size is the mean of nearby pixels, so a smooth image keeps its values.
+    let (s, _) = painted("smooth", [200, 120], 3, |c, x, y| 0.2 + 0.002 * x as f32 + 0.001 * y as f32 + 0.1 * c as f32);
+    for sampling in 0..3 {
+        for scale in [0.5, 1.7] {
+            let (d, id) = only(&s, Kind::Resample, &[("scale", F(scale)), ("sampling", C(sampling))]);
+            let got = render(&e, &d, id).unwrap();
+            let [w, h] = got.size;
+            for i in (0..w * h).filter(|i| (9..w - 9).contains(&(i % w)) && (9..h - 9).contains(&(i / w))) {
+                let place = |v: u32| (v as f32 + 0.5) / scale - 0.5;
+                let want = 0.2 + 0.002 * place(i % w) + 0.001 * place(i / w);
+                let v = got.data[0][i as usize];
+                assert!((v - want).abs() < 2e-3, "sampling {sampling}, scale {scale}: {v}, want {want}");
+            }
+        }
+    }
+    // Turning by an angle and back gives the middle again.
+    let (d, id) = only(&s, Kind::Rotate, &[("angle", F(20.0))]);
+    let got = render(&e, &d, id).unwrap();
+    let mid = (got.size[1] / 2 * got.size[0] + got.size[0] / 2) as usize;
+    assert!((got.data[0][mid] - 0.46).abs() < 3e-3 && got.data[0][0] == 0.0);
+}
+
+#[test]
+fn channels_come_apart_and_together() {
+    let (f, img) = image("apart", [50, 30], 3);
+    let e = engine(1 << 30);
+    let (mut d, r) = only(&f, Kind::Extract, &[]);
+    let mut ids = vec![r];
+    for c in 1..4 {
+        let id = d.add(Kind::Extract, Default::default());
+        let n = d.node_mut(id).unwrap();
+        (n.inputs[0], n.params[0]) = (Some(0), C(c));
+        ids.push(id);
+    }
+    let all = d.add(Kind::Combine, Default::default());
+    d.node_mut(all).unwrap().inputs = vec![Some(ids[0]), Some(ids[1]), None];
+    assert!(render(&e, &d, all).unwrap_err().contains("blue"));
+    d.node_mut(all).unwrap().inputs[2] = Some(ids[2]);
+    assert!(render(&e, &d, all).unwrap().data == img.data);
+    assert_eq!(render(&e, &d, ids[2]).unwrap().data, [img.data[2].clone()]);
+    // An image with its own brightness put in again is the same.
+    let l = d.add(Kind::LumInsert, Default::default());
+    for mode in 0..2 {
+        let n = d.node_mut(l).unwrap();
+        (n.inputs, n.params[0]) = (vec![Some(0), None, Some(ids[3])], C(mode));
+        close(&render(&e, &d, l).unwrap(), |c, i| img.data[c][i], 2e-5);
+    }
+}
+
+#[test]
+fn noise_goes_and_detail_stays() {
+    // Nearly a bell curve, from twelve random numbers.
+    let mut seed = 1u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let noise: Vec<f32> = (0..256 * 256 * 3).map(|_| ((0..12).map(|_| random()).sum::<f32>() - 6.0) * 0.02).collect();
+    let clean =
+        |c: usize, x: u32, y: u32| 0.3 + 0.1 * (x as f32 * 0.02 + c as f32).sin() + if y > 128 { 0.3 } else { 0.0 };
+    let (f, _) = painted("noisy", [256, 256], 3, |c, x, y| clean(c, x, y) + noise[((y * 256 + x) as usize) * 3 + c]);
+    let e = engine(1 << 30);
+    let (d, id) = only(&f, Kind::Denoise, &[("luminance", F(3.0)), ("color", F(3.0))]);
+    let error = |p: &Planes| {
+        let off = |(i, v): (usize, &f32)| (v - clean(0, i as u32 % 256, i as u32 / 256)).powi(2);
+        (p.data[0].iter().enumerate().map(off).sum::<f32>() / p.data[0].len() as f32).sqrt()
+    };
+    let (before, after) = (error(&render(&e, &d, 0).unwrap()), error(&render(&e, &d, id).unwrap()));
+    assert!((before - 0.02).abs() < 1e-3 && after < before * 0.45, "from {before} to {after}");
+    let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    let m = k.measure(&d, 0, id).unwrap();
+    assert!(m.noise.iter().all(|n| (n - 0.02).abs() < 2e-3), "{:?}", m.noise);
+}
+
+#[test]
+fn deconvolution_undoes_a_blur() {
+    let star = |x: u32, y: u32, s: f32| {
+        let d = |a: u32, b: f32| (a as f32 - b).powi(2);
+        0.1 + 0.6 / (s * s) * (-(d(x, 40.0) + d(y, 32.0)) / (2.0 * s * s)).exp()
+    };
+    // A blur of 2 on a star of 1 makes one of the root of 5.
+    let wide = 5f32.sqrt();
+    let (f, img) = painted("psf", [80, 64], 1, |_, x, y| star(x, y, wide));
+    let e = engine(1 << 30);
+    let params = [("fwhm", F(2.0 * 2.3548)), ("iterations", F(40.0)), ("protect", F(0.0))];
+    let (d, id) = only(&f, Kind::Deconvolve, &params);
+    let got = render(&e, &d, id).unwrap();
+    let peak = |p: &Planes| p.data[0][32 * 80 + 40] - 0.1;
+    assert!(peak(&got) > peak(&img) * 2.2, "{} from {}", peak(&got), peak(&img));
+    let sum = |p: &Planes| p.data[0].iter().sum::<f32>();
+    assert!((sum(&got) / sum(&img) - 1.0).abs() < 2e-3, "the light stays the same");
+}
+
+#[test]
+fn a_gradient_comes_off() {
+    let (f, _) = painted("gradient", [300, 200], 3, |c, x, y| {
+        let object = 0.4 * (-((x as f32 - 180.0).powi(2) + (y as f32 - 90.0).powi(2)) / 800.0).exp();
+        0.1 + 0.0004 * x as f32 + 0.02 * c as f32 + object + ((x * 31 + y * 17) % 13) as f32 * 1e-4
+    });
+    let e = engine(1 << 30);
+    for (model, correction) in [(0, 0), (1, 0), (0, 1)] {
+        let params = [("model", C(model)), ("degree", F(1.0)), ("correction", C(correction))];
+        let (d, id) = only(&f, Kind::Background, &params);
+        let got = render(&e, &d, id).unwrap();
+        for p in &got.data {
+            let (l, r) = (p[100 * 300 + 5], p[100 * 300 + 294]);
+            assert!((l - r).abs() < 0.012, "model {model}: {l} and {r}");
+            assert!(p[90 * 300 + 180] > l + 0.3, "the object stays");
+        }
+        assert!(e.fit(Keys::of(&d, id)).unwrap().contains("samples used"));
+    }
+    let (d, id) = only(&f, Kind::Neutralize, &[]);
+    let got = render(&e, &d, id).unwrap();
+    let mids: Vec<f32> = got.data.into_iter().map(|mut p| filters::median(&mut p)).collect();
+    assert!((mids[0] - mids[2]).abs() < 1e-3, "{mids:?}");
+}
+
+#[test]
+fn masks_have_their_shape() {
+    let (f, _) = painted("shape", [200, 100], 3, |c, x, _| if (c == 0) == (x < 100) { 0.8 } else { 0.1 });
+    let e = engine(1 << 30);
+    let at = |kind, params: &[(&str, Value)], places: &[(usize, usize, f32)]| {
+        let (d, id) = only(&f, kind, params);
+        let got = render(&e, &d, id).unwrap();
+        assert_eq!(got.data.len(), 1);
+        for (x, y, want) in places {
+            let v = got.data[0][y * 200 + x];
+            assert!((v - want).abs() < 0.02, "{} at {x}, {y}: {v}, want {want}", kind.name());
+        }
+    };
+    at(Kind::LinearGradient, &[], &[(10, 5, 0.0), (190, 50, 0.5), (100, 95, 1.0)]);
+    at(Kind::RadialGradient, &[], &[(100, 50, 1.0), (100, 1, 0.0), (5, 50, 0.0)]);
+    at(Kind::ColorRange, &[], &[(20, 50, 1.0), (180, 50, 0.0)]);
+    at(Kind::ColorRange, &[("invert", C(1))], &[(20, 50, 0.0), (180, 50, 1.0)]);
+}
+
+/// Every new node, cooked in strips, in part and with other nodes around it, gives the same bits.
+#[test]
+fn parts_of_every_new_node_are_the_same_as_in_the_whole() {
+    let (f, _) = picture("new-parts", [403, 301]);
+    let e = engine(1 << 30);
+    for s in crate::nodes::SPECS.iter().filter(|s| !matches!(s.kind, Kind::Combine | Kind::LumInsert)) {
+        let mut params: Vec<(&str, Value)> = match s.kind {
+            Kind::HueCurves => vec![("saturation", Value::Curve(vec![[0.0, 0.5], [0.4, 0.9], [1.0, 0.5]]))],
+            Kind::Rotate => vec![("angle", F(11.0)), ("flip", C(1))],
+            Kind::Crop => vec![("left", F(0.2)), ("bottom", F(0.9))],
+            Kind::Deconvolve => vec![("iterations", F(4.0))],
+            _ => vec![],
+        };
+        // Move the first slider off its place, so that no node stays neutral.
+        if let Some(p) = s.params.first()
+            && let crate::doc::ParamKind::Float { max, default, .. } = p.kind
+            && !params.iter().any(|q| q.0 == p.name)
+            && !matches!(s.kind, Kind::Median | Kind::Deconvolve | Kind::Rotate)
+        {
+            params.push((p.name, F(default + (max - default) * 0.1)));
+        }
+        let (mut d, id) = only(&f, s.kind, &params);
+        let last = d.add(Kind::Exposure, Default::default());
+        let n = d.node_mut(last).unwrap();
+        (n.inputs[0], n.params[0]) = (Some(id), F(0.3));
+        let whole = render(&e, &d, last).unwrap();
+        let want = bits(&whole);
+        assert!(bits(&render_with(&e, &d, last, 1e5).unwrap()) == want, "{} in strips", s.name);
+        let [w, h] = whole.size;
+        for area in [Area { at: [130, 90], to: [200, 160] }, Area { at: [w - 40, h - 30], to: [w, h] }] {
+            let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+            k.timed = false;
+            e.shared.cache.lock().unwrap().map.clear();
+            k.count(&d, &[last]);
+            let img = k.cook_part(&d, last, area).unwrap();
+            assert!(img.has(area), "{}", s.name);
+            let got = k.read_back(last, &img).unwrap();
+            same_part(&got, &img, &want, area);
+        }
+        // A smaller copy looks like the whole.
+        let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+        (k.level, k.timed) = (1, false);
+        let img = k.cook(&d, last).unwrap();
+        assert_eq!(img.size, [w / 2, h / 2], "{}", s.name);
+        let small = k.read_back(last, &img).unwrap();
+        let mean = |p: &Planes| p.data[0].iter().sum::<f32>() / p.data[0].len() as f32;
+        assert!((mean(&small) - mean(&whole)).abs() < 0.02, "{}: {} and {}", s.name, mean(&small), mean(&whole));
+    }
+}
+
+#[test]
+fn the_properties_get_a_histogram_and_a_picture() {
+    let (f, img) = painted("plot", [300, 200], 3, |c, x, _| if x < 75 { -0.5 } else { 0.1 * (c + 1) as f32 });
+    let e = engine(1 << 30);
+    let (d, id) = only(&f, Kind::Crop, &[("bottom", F(0.5))]);
+    let d = Arc::new(d);
+    // An image asked for at the same time must not lose it.
+    e.plot(d.clone(), id, 7);
+    e.view(d.clone(), id, None, None, true);
+    let plot = loop {
+        if let Msg::Plot { key: 7, plot } = next(&e, LONG) {
+            break plot;
+        }
+    };
+    assert_eq!((plot.size, plot.picture.resolution()), ([300, 100], [300, 100]));
+    for (c, bins) in plot.bins.iter().enumerate() {
+        let full = (img.data[c][200] * 4096.0) as usize;
+        assert!(bins[full] == 225 * 100 && bins.iter().sum::<u32>() == 225 * 100, "values below 0 are left out");
+    }
+}

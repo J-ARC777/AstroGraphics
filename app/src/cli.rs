@@ -152,6 +152,19 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (node, param) = target.split_once('.').ok_or_else(usage)?;
             set(doc, doc.find(node)?, &param.to_lowercase(), value.trim())?
         }
+        "setall" => {
+            let mut words = rest.split_whitespace();
+            let id = doc.find(words.next().ok_or_else(usage)?)?;
+            let n = &doc.nodes[&id];
+            let (mut values, words) = (vec![], words.collect::<Vec<_>>());
+            for pair in words.chunks(2) {
+                let [name, v] = pair else { return Err(usage()) };
+                let found = (0..n.params.len()).find(|i| n.param(*i).name.eq_ignore_ascii_case(name));
+                let i = found.ok_or_else(|| format!("{} has no {name}", n.name))?;
+                values.push((i, v.parse().map_err(|_| format!("{v} is not a number"))?));
+            }
+            Edit::SetAll { id, values }
+        }
         "pm" if !rest.is_empty() => return Ok(Line::Math(unquote(rest).into())),
         "open" if !rest.is_empty() => return Ok(Line::Open(unquote(rest).into())),
         "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
@@ -217,6 +230,7 @@ mod tests {
             Edit::Set { id: 5, param: 1, value: Value::Choice(1) },
             Edit::Set { id: 6, param: 0, value: Value::Expr("G = min(G, (R + B) / 2)".into()) },
             Edit::Mix { id: 3, value: 0.75 },
+            Edit::SetAll { id: 1, values: vec![(0, 0.5), (1, -0.125)] },
             Edit::Connect { from: 0, to: 4, input: 1 },
             Edit::Disconnect { to: 4, input: 1 },
             Edit::View(2),

@@ -291,12 +291,12 @@ mod tests {
     #[test]
     fn finds_names_first_then_related_words() {
         assert_eq!(find("").len(), KINDS.len());
-        assert_eq!(find("blur"), [Kind::Blur, Kind::MaskRefine]);
+        assert_eq!(find("blur"), [Kind::Blur, Kind::BoxBlur, Kind::MotionBlur, Kind::SurfaceBlur, Kind::MaskRefine]);
         assert_eq!(find("gaussian"), [Kind::Blur]);
-        assert_eq!(find("bl")[..2], [Kind::Blur, Kind::Blend]);
-        assert_eq!(find("adjust"), [Kind::Exposure, Kind::Curves, Kind::Math]);
+        assert_eq!(find("bl")[..3], [Kind::BlackWhite, Kind::Blur, Kind::Blend]);
+        assert_eq!(find("adjust")[..3], [Kind::Exposure, Kind::Curves, Kind::Math]);
         assert_eq!(find("stretch"), [Kind::Mtf, Kind::Ghs, Kind::Asinh]);
-        assert_eq!(find("star")[..], [Kind::StarNet, Kind::StarMask, Kind::Stars]);
+        assert_eq!(find("star")[..3], [Kind::StarNet, Kind::StarMask, Kind::Stars]);
         assert_eq!(find("layer screen"), [Kind::Blend]);
         assert_eq!(find("mask merge"), [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());

@@ -5,7 +5,7 @@ use egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2,
 };
 
-const fn hex(c: u32) -> Color32 {
+pub const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 pub const BG: Color32 = hex(0x0f1114);

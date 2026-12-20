@@ -9,6 +9,7 @@ use egui::{Pos2, pos2, vec2};
 use crate::expr::Program;
 use crate::graph::{Class, Ty};
 use crate::merge::Group;
+use crate::nodes::{Spec, Work};
 
 pub type NodeId = u32;
 
@@ -30,6 +31,45 @@ pub enum Kind {
     MaskMerge,
     MaskRefine,
     StarNet,
+    // The ones in `nodes.rs`.
+    Levels,
+    ShadowsHighlights,
+    LocalContrast,
+    WhiteBalance,
+    Saturation,
+    Hsl,
+    HueCurves,
+    ColorBalance,
+    RemoveGreen,
+    BlackWhite,
+    Invert,
+    Background,
+    Neutralize,
+    Vignette,
+    Crop,
+    Rotate,
+    Resample,
+    BitDepth,
+    BoxBlur,
+    MotionBlur,
+    SurfaceBlur,
+    Minimum,
+    Maximum,
+    Unsharp,
+    HighPass,
+    Wavelets,
+    Deconvolve,
+    Glow,
+    Denoise,
+    Median,
+    AddNoise,
+    Extract,
+    Combine,
+    Mixer,
+    LumInsert,
+    LinearGradient,
+    RadialGradient,
+    ColorRange,
     /// Inside a subgraph: what comes in from outside.
     Input,
     /// A subgraph or merged run. Made from other nodes, never added by itself.
@@ -37,7 +77,7 @@ pub enum Kind {
 }
 
 /// The kinds that can be added, in menu order.
-pub const KINDS: [Kind; 17] = [
+pub const KINDS: [Kind; 55] = [
     Kind::Read,
     Kind::Input,
     Kind::Write,
@@ -55,6 +95,44 @@ pub const KINDS: [Kind; 17] = [
     Kind::MaskMerge,
     Kind::MaskRefine,
     Kind::Stars,
+    Kind::Levels,
+    Kind::ShadowsHighlights,
+    Kind::LocalContrast,
+    Kind::WhiteBalance,
+    Kind::Saturation,
+    Kind::Hsl,
+    Kind::HueCurves,
+    Kind::ColorBalance,
+    Kind::RemoveGreen,
+    Kind::BlackWhite,
+    Kind::Invert,
+    Kind::Background,
+    Kind::Neutralize,
+    Kind::Vignette,
+    Kind::Crop,
+    Kind::Rotate,
+    Kind::Resample,
+    Kind::BitDepth,
+    Kind::BoxBlur,
+    Kind::MotionBlur,
+    Kind::SurfaceBlur,
+    Kind::Minimum,
+    Kind::Maximum,
+    Kind::Unsharp,
+    Kind::HighPass,
+    Kind::Wavelets,
+    Kind::Deconvolve,
+    Kind::Glow,
+    Kind::Denoise,
+    Kind::Median,
+    Kind::AddNoise,
+    Kind::Extract,
+    Kind::Combine,
+    Kind::Mixer,
+    Kind::LumInsert,
+    Kind::LinearGradient,
+    Kind::RadialGradient,
+    Kind::ColorRange,
 ];
 
 /// Categories in the menus and the search dialog.
@@ -73,11 +151,18 @@ pub enum Value {
 }
 
 pub enum ParamKind {
-    Float { min: f32, max: f32, default: f32, decimals: usize },
+    Float {
+        min: f32,
+        max: f32,
+        default: f32,
+        decimals: usize,
+    },
     Choice(&'static [&'static str]),
     Open,
     Save,
     Curve,
+    /// A curve over the hue circle. One half changes nothing.
+    Hue,
     Expr,
 }
 
@@ -93,6 +178,7 @@ impl Param {
             ParamKind::Choice(_) => Value::Choice(0),
             ParamKind::Open | ParamKind::Save => Value::Path(PathBuf::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
+            ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
         }
     }
@@ -108,7 +194,7 @@ impl Param {
             }
             (ParamKind::Choice(o), Value::Choice(i)) => *i < o.len(),
             (ParamKind::Open | ParamKind::Save, Value::Path(_)) => true,
-            (ParamKind::Curve, Value::Curve(p)) => {
+            (ParamKind::Curve | ParamKind::Hue, Value::Curve(p)) => {
                 (2..=MAX_POINTS).contains(&p.len())
                     && p.iter().flatten().all(|v| v.is_finite())
                     && p.windows(2).all(|q| q[1][0] > q[0][0])
@@ -144,7 +230,7 @@ impl Param {
             ),
             ParamKind::Open | ParamKind::Save => Value::Path(bare.into()),
             ParamKind::Expr => Value::Expr(bare.into()),
-            ParamKind::Curve => {
+            ParamKind::Curve | ParamKind::Hue => {
                 let point = |p: &str| {
                     let (x, y) = p.split_once(',')?;
                     Some([x.parse().ok()?, y.parse().ok()?])
@@ -192,6 +278,7 @@ impl Kind {
             Kind::MaskRefine => "MASK REFINE",
             Kind::StarNet => "STARNET",
             Kind::Group => "SUBGRAPH",
+            _ => self.own().name,
         }
     }
 
@@ -215,6 +302,7 @@ impl Kind {
             Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => "MASK",
             Kind::Stars => "ANALYSIS",
             Kind::Group => "SUBGRAPHS",
+            _ => self.own().group,
         }
     }
 
@@ -258,12 +346,14 @@ impl Kind {
                 "starless stars remove ai",
             ),
             Kind::Group => ("Holds other nodes.", "merge"),
+            _ => self.own().about,
         }
     }
 
     /// Can show its effect inside a region, over its own input.
     pub fn previews(self) -> bool {
-        self.class() == Class::Live || matches!(self, Kind::MaskMerge | Kind::MaskRefine)
+        // A region over the input makes no sense where the pixels moved.
+        (self.class() == Class::Live || matches!(self, Kind::MaskMerge | Kind::MaskRefine)) && !self.moves_pixels()
     }
 
     pub fn class(self) -> Class {
@@ -271,7 +361,7 @@ impl Kind {
             Kind::Read | Kind::Input | Kind::Write => Class::Buffer,
             Kind::Stars => Class::Analysis,
             Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => Class::Mask,
-            _ => Class::Live,
+            _ => self.spec().map_or(Class::Live, |s| s.class()),
         }
     }
 
@@ -280,6 +370,16 @@ impl Kind {
     pub fn has_strip(self) -> bool {
         use Kind::*;
         matches!(self, Exposure | Curves | Blur | Math | Mtf | Ghs | Asinh | StarNet)
+            || self.spec().is_some_and(|s| s.strip())
+    }
+
+    fn own(self) -> &'static Spec {
+        self.spec().expect("every other kind is in `nodes.rs`")
+    }
+
+    /// The result has another size, or its pixels are in other places.
+    pub fn moves_pixels(self) -> bool {
+        self.work() == Some(Work::Geometry)
     }
 
     /// Parameters of the node. For Layer Blend, the parameters of one row.
@@ -365,6 +465,7 @@ impl Kind {
             Kind::MaskRefine => MASK_REFINE,
             Kind::StarNet => STARNET,
             Kind::Group => &[],
+            _ => self.own().params,
         }
     }
 }
@@ -464,7 +565,7 @@ impl Node {
             Kind::MaskMerge => vec![Ty::Mask, Ty::Mask],
             Kind::MaskRefine => vec![Ty::Mask],
             Kind::Group => self.group.as_ref().map_or(vec![], |g| g.inputs()),
-            _ => vec![Ty::Image, Ty::Mask],
+            k => k.spec().map_or(vec![Ty::Image, Ty::Mask], |s| s.inputs.to_vec()),
         }
     }
 
@@ -475,7 +576,7 @@ impl Node {
             Kind::Stars => Some(Ty::Points),
             Kind::Luma | Kind::StarMask | Kind::MaskMerge | Kind::MaskRefine => Some(Ty::Mask),
             Kind::Group => self.group.as_ref().and_then(|g| g.output()),
-            _ => Some(Ty::Image),
+            k => Some(k.spec().map_or(Ty::Image, |s| s.output)),
         }
     }
 
@@ -498,6 +599,18 @@ impl Node {
     fn shown_params(&self) -> String {
         let all: Vec<_> = self.params.iter().enumerate().map(|(i, v)| self.param(i).show(v)).collect();
         all.join(" · ")
+    }
+
+    /// The first few parameters that are not as they come.
+    fn changed_params(&self) -> String {
+        let all = self.params.iter().enumerate().map(|(i, v)| (self.param(i), v));
+        let of = |(p, v): (&Param, &Value)| match v {
+            Value::Float(v) => format!("{} {}", p.name, (v * 1e3).round() / 1e3),
+            Value::Curve(_) => format!("{} curve", p.name),
+            v => p.show(v),
+        };
+        let changed: Vec<_> = all.clone().filter(|(p, v)| p.default() != **v).map(of).take(2).collect();
+        if changed.is_empty() { all.map(of).take(2).collect::<Vec<_>>().join(" · ") } else { changed.join(" · ") }
     }
 
     /// The canvas detail line.
@@ -529,6 +642,7 @@ impl Node {
                 let n = self.group.as_ref().map_or(0, |g| g.ops());
                 format!("{n} op{}", if n == 1 { "" } else { "s" })
             }
+            _ => self.changed_params(),
         };
         if self.kind.has_strip() && self.mix < 1.0 {
             s += &format!(" · mix {:.0}%", self.mix * 100.0);
@@ -585,6 +699,11 @@ pub enum Edit {
         param: usize,
         value: Value,
     },
+    /// Several numbers of one node at once, as one handle moves them.
+    SetAll {
+        id: NodeId,
+        values: Vec<(usize, f32)>,
+    },
     Mix {
         id: NodeId,
         value: f32,
@@ -635,6 +754,8 @@ impl Edit {
         match self {
             Edit::Move { id, .. } => Some((0, *id, 0)),
             Edit::Set { id, param, .. } => Some((1, *id, *param)),
+            // Handles of one node differ in the first number they move.
+            Edit::SetAll { id, values } => Some((4, *id, values.first()?.0)),
             Edit::Mix { id, .. } => Some((2, *id, 0)),
             Edit::Shift { ids, .. } => Some((3, *ids.first()?, ids.len())),
             _ => None,
@@ -669,6 +790,13 @@ impl Edit {
                     v => p.show(v),
                 };
                 format!("set {}.{}{row} {v}", name(id), p.name)
+            }
+            Edit::SetAll { id, values } => {
+                let of = |(i, v): &(usize, f32)| match doc.nodes.get(id) {
+                    Some(n) if *i < n.params.len() => format!(" {} {v}", n.param(*i).name),
+                    _ => String::new(),
+                };
+                format!("setall {}{}", name(id), values.iter().map(of).collect::<String>())
             }
             Edit::Mix { id, value } => format!("set {}.mix {value:.2}", name(id)),
             Edit::Connect { from, to, input } => format!("connect {} {}:{}", name(from), name(to), input + 1),
@@ -1036,6 +1164,11 @@ impl Doc {
                 }
                 self.viewed = Some(id);
             }
+            Edit::SetAll { id, values } => {
+                for (param, v) in values {
+                    self.apply(&Edit::Set { id: *id, param: *param, value: Value::Float(*v) })?;
+                }
+            }
             Edit::Mix { id, value } => self.node_mut(*id)?.mix = value.clamp(0.0, 1.0),
             Edit::Connect { from, to, input } => {
                 let (a, b) = (self.nodes.get(from), self.nodes.get(to));
@@ -1362,6 +1495,7 @@ mod tests {
             Edit::Set { id: 1, param: 0, value: Value::Float(1.5) },
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [0.5, 0.7], [1.0, 1.0]]) },
             Edit::Mix { id: 3, value: 0.4 },
+            Edit::SetAll { id: 1, values: vec![(1, 0.1), (2, 2.0)] },
             Edit::Bypass(2),
             Edit::Freeze(3),
             Edit::AddRow(4),

@@ -17,7 +17,9 @@ use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::doc::{DEPTHS, Doc, Keys, Kind, Node, NodeId, Value, resolve, sources};
 use crate::expr::Program;
+use crate::filters::{self, Measured};
 use crate::image_io::{self, Planes, Stats};
+use crate::nodes::Work;
 use crate::stars::{self, Stars};
 use crate::{starnet, stretch};
 
@@ -344,8 +346,8 @@ struct Host {
     starts: [[u32; 2]; 2 + EXTRAS],
 }
 
-#[derive(Clone, Copy)]
-enum Kernel {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kernel {
     Run,
     BlurH,
     BlurV,
@@ -354,6 +356,15 @@ enum Kernel {
     MaskMerge,
     Grow,
     Refine,
+    // In `filters.wgsl`.
+    Atrous,
+    Line,
+    Motion,
+    Bilateral,
+    Median,
+    Combine,
+    Warp,
+    Pick,
 }
 
 /// Ops of the run kernel, in its order.
@@ -363,6 +374,8 @@ enum Code {
     Curves,
     Stretch,
     Blend,
+    Color,
+    Insert,
 }
 
 /// Numbers before the arguments of each op.
@@ -389,7 +402,7 @@ impl Op {
 /// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
 fn in_runs(kind: Kind) -> bool {
     use Kind::*;
-    matches!(kind, Exposure | Curves | Mtf | Ghs | Asinh | Blend | StarNet)
+    matches!(kind, Exposure | Curves | Mtf | Ghs | Asinh | Blend | StarNet) || kind.work() == Some(Work::Pixel)
 }
 
 /// Holds back the engine's GPU work while the window changes size.
@@ -511,9 +524,27 @@ impl Gpu {
             "grow_main",
             "refine_main",
         ];
+        let more = [
+            "atrous_main",
+            "line_main",
+            "motion_main",
+            "bilateral_main",
+            "median_main",
+            "combine_main",
+            "warp_main",
+            "pick_main",
+        ];
+        let filters = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("filters"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("kernels.wgsl"), include_str!("filters.wgsl")).into(),
+            ),
+        });
         let none = device.create_texture(&texture([1, 1, 1], 1));
         Self {
-            kernels: names.iter().map(|n| pipeline(&device, &for_kernels, &module, n)).collect(),
+            kernels: (names.iter().map(|n| pipeline(&device, &for_kernels, &module, n)))
+                .chain(more.iter().map(|n| pipeline(&device, &for_kernels, &filters, n)))
+                .collect(),
             stats: pipeline(&device, &pipeline_layout(&stats_layout), &stats_module, "main"),
             kernel_layout: for_kernels,
             math: Mutex::default(),
@@ -528,11 +559,11 @@ impl Gpu {
 }
 
 /// Set when the GPU has finished a submission.
-type Work = Arc<AtomicBool>;
+type Done = Arc<AtomicBool>;
 
 impl Gpu {
-    fn submit(&self, work: wgpu::CommandEncoder) -> Work {
-        let done = Work::default();
+    fn submit(&self, work: wgpu::CommandEncoder) -> Done {
+        let done = Done::default();
         let set = done.clone();
         work.on_submitted_work_done(move || set.store(true, SeqCst));
         let work = work.finish();
@@ -546,7 +577,7 @@ impl Gpu {
     /// The callback alone is not enough: when wgpu 30 fails to resize the window's surface, it loses those
     /// for work that finished meanwhile. An empty queue answers then. Asking for one submission by its
     /// number is no way out: wgpu 30 panics if another thread clears finished work at the same moment.
-    fn finished(&self, work: &Work) -> bool {
+    fn finished(&self, work: &Done) -> bool {
         let state = self.device.poll(wgpu::PollType::Poll);
         work.load(SeqCst) || matches!(state, Ok(wgpu::PollStatus::QueueEmpty))
     }
@@ -625,6 +656,8 @@ type Cook<T> = Result<T, Fail>;
 struct Found {
     stars: VecDeque<(u64, Arc<Stars>)>,
     planes: VecDeque<(u64, Arc<Planes>)>,
+    /// By the input and its size.
+    measured: VecDeque<(u64, Arc<Measured>)>,
 }
 
 /// Keeps the newest `most` entries.
@@ -644,6 +677,8 @@ struct Shared {
     found: Mutex<Found>,
     /// What nodes have to say about their last cook.
     notes: Mutex<HashMap<NodeId, String>>,
+    /// What a fit found, by `Keys::of` its node, so that it is right after undo too.
+    fits: Mutex<HashMap<u64, String>>,
 }
 
 /// The key of a result at a number of halvings.
@@ -685,7 +720,7 @@ struct Cooker<'a> {
     /// Bytes of new textures since the last submission.
     fresh: u64,
     batch: f32,
-    running: VecDeque<Work>,
+    running: VecDeque<Done>,
     /// Finished nodes whose GPU work is not submitted yet. Other threads must not see them before.
     ready: Vec<Ready>,
     /// Images the unsubmitted work reads, kept so their textures are not reused under it.
@@ -962,8 +997,91 @@ impl<'a> Cooker<'a> {
         match node.kind {
             Kind::Blur => gaussian(node.float(0) / scale).len() as u32,
             Kind::MaskRefine => ((node.float(0).abs() + node.float(1) * 3.0) / scale).ceil() as u32 + 4,
+            k if k.work() == Some(Work::Passes) => filters::reach(&filters::passes(node, scale, None)),
             _ => 0,
         }
+    }
+
+    /// The part of a node's input that one part of a geometry node needs, and the numbers for its shader.
+    /// The full size of the result is the last one.
+    fn warp(&self, node: &Node, full: [u32; 2], area: Area) -> (Area, Vec<f32>, [u32; 2]) {
+        let w = filters::warp(node, full);
+        let small = |full: [u32; 2]| full.map(|v| (v >> self.level).max(1));
+        let (from, to) = (small(full), small(w.size));
+        // Between pixels of the halved images. Their sizes were rounded down.
+        let k = [0, 1].map(|i| from[i] as f32 / full[i] as f32);
+        let l = [0, 1].map(|i| w.size[i] as f32 / to[i] as f32);
+        let m = [0, 1].map(|r| [0, 1].map(|c| w.m[r][c] * k[r] * l[c]));
+        let t = [0, 1].map(|r| w.t[r] * k[r]);
+        // A halved image does not line up with whole pixels any more.
+        let sampling = if self.level > 0 && w.sampling == 3 { 2 } else { w.sampling };
+        let shrink = (m[0][0].hypot(m[1][0])).max(m[0][1].hypot(m[1][1])).max(1.0);
+        let shrink = if shrink < 1.001 { 1.0 } else { shrink };
+        let support = filters::Warp { sampling, ..w }.support(shrink);
+        let [w0, h0] = from.map(|v| v as f32);
+        let args = vec![m[0][0], m[0][1], m[1][0], m[1][1], t[0], t[1], w0, h0, sampling as f32, shrink, support];
+        let part = area.inside(to);
+        if part.covers(&Area::ALL.inside(to)) || part.is_empty() {
+            return (Area::ALL, args, w.size);
+        }
+        let mut at = [f32::MAX; 2];
+        let mut end = [f32::MIN; 2];
+        for x in [part.at[0], part.to[0]] {
+            for y in [part.at[1], part.to[1]] {
+                for r in 0..2 {
+                    let v = m[r][0] * x as f32 + m[r][1] * y as f32 + t[r];
+                    (at[r], end[r]) = (at[r].min(v), end[r].max(v));
+                }
+            }
+        }
+        let far = support.ceil() + 2.0;
+        // What lies outside the source still needs a pixel of it, so that the part is not empty.
+        let low = |r: usize| ((at[r] - far).max(0.0) as u32).min(from[r] - 1);
+        let high = |r: usize| ((end[r] + far).max(0.0) as u32).clamp(low(r) + 1, from[r]);
+        (Area { at: [low(0), low(1)], to: [high(0), high(1)] }, args, w.size)
+    }
+
+    /// The full size of a node's result. Loads the files above it, but cooks nothing.
+    fn size(&mut self, doc: &Doc, id: NodeId) -> Cook<[u32; 2]> {
+        let Some((doc, id, node)) = resolve(doc, id) else { return Ok([1; 2]) };
+        if node.kind == Kind::Read {
+            let key = self.keys.key(doc, id);
+            return Ok(self.load(key, node.path(), id)?.full);
+        }
+        let Some(input) = node.inputs.first().copied().flatten() else { return Ok([1; 2]) };
+        let size = self.size(doc, input)?;
+        Ok(if node.kind.moves_pixels() { filters::warp(node, size).size } else { size })
+    }
+
+    /// A look at all of a node's input, at the current size.
+    fn measure(&mut self, doc: &Doc, input: NodeId, id: NodeId) -> Cook<Arc<Measured>> {
+        let key = at_level(self.keys.key(doc, input), self.level);
+        if let Some(m) = kept(&self.shared.found.lock().unwrap().measured, key) {
+            return Ok(m);
+        }
+        let src = self.cook_part(doc, input, Area::ALL)?;
+        let c = src.channels;
+        let block = src.size[0].max(src.size[1]).div_ceil(768).max(1);
+        let size = src.size.map(|v| v.div_ceil(block));
+        let mut found = vec![];
+        for what in 0..3 {
+            let out = self.image(id, size, size, 0, c, Area::ALL)?;
+            let host = Host { channels: c, src_channels: c, size, ..Default::default() };
+            let reads = if what == 0 { (block * block * c) as f32 } else { 9.0 * c as f32 };
+            let kernel = self.shared.gpu.kernel(Kernel::Pick);
+            let args = [block as f32, what as f32];
+            self.run(id, kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], reads)?;
+            found.push(out);
+        }
+        self.hold([src]);
+        let planes = found.iter().map(|i| self.read_back(id, i)).collect::<Cook<Vec<_>>>()?;
+        let Ok([small, some, rest]) = <[Planes; 3]>::try_from(planes) else { unreachable!("three looks") };
+        let middle = |p: Planes| p.data.into_iter().map(|mut v| filters::median(&mut v)).collect::<Vec<f32>>();
+        // The middle of the sizes of a bell curve is 0.6745 of its width, and this kernel makes it 6 times as wide.
+        let noise = middle(rest).iter().map(|v| v / 0.6745 / 6.0).collect();
+        let m = Arc::new(Measured { median: middle(some), noise, small });
+        keep(&mut self.shared.found.lock().unwrap().measured, key, m.clone(), 8);
+        Ok(m)
     }
 
     fn cook_part(&mut self, doc: &Doc, id: NodeId, area: Area) -> Cook<Arc<Img>> {
@@ -1003,7 +1121,14 @@ impl<'a> Cooker<'a> {
         let fail = |id, text: &str| Err(Fail::Node(id, text.into()));
         let (doc, first, top) = members[0];
         let Some(input) = top.inputs[0] else { return fail(first, "the first input is not connected") };
-        let need = area.grow([self.reach(node); 2]);
+        let mut need = area.grow([self.reach(node); 2]);
+        let mut full = [0; 2];
+        if node.kind.moves_pixels() {
+            full = self.size(doc, input)?;
+            need = self.warp(node, full, area).0;
+        }
+        let looks = node.kind.work() == Some(Work::Measured) || filters::needs_noise(node);
+        let measured = if looks { Some(self.measure(doc, input, id)?) } else { None };
         let src = self.cook_part(doc, input, need)?;
         if top.sockets()[0] == crate::graph::Ty::Mask && src.channels != 1 {
             return fail(first, "a mask must be a mono image");
@@ -1030,6 +1155,15 @@ impl<'a> Cooker<'a> {
         (self.report)(id, Some(0.0), None);
         let (img, shares) = if in_runs(node.kind) {
             self.run_ops(&members, src.clone(), &inputs, area)?
+        } else if let Some(work) = node.kind.work() {
+            let img = match work {
+                Work::Geometry => self.geometry(id, node, &src, full, area)?,
+                Work::Measured => {
+                    self.measured(id, Keys::of(doc, id), node, src.clone(), &inputs[0], &measured.unwrap(), area)?
+                }
+                _ => self.filter(id, node, &src, &inputs[0], measured.as_deref(), area)?,
+            };
+            (img, vec![1.0])
         } else {
             let stars = match node.kind {
                 Kind::Stars => Some(self.stars(doc, id)?),
@@ -1085,9 +1219,123 @@ impl<'a> Cooker<'a> {
 
     /// A new image for a node's result.
     fn output(&mut self, id: NodeId, src: &Img, channels: u32, area: Area) -> Cook<Arc<Img>> {
-        let (tex, area) = self.room(src.size, channels, area, id)?;
-        let img = Img::new(Arc::new(tex), 0, src.full, src.reduced, "32F", false);
-        Ok(Arc::new(Img { size: src.size, area, ..img }))
+        self.image(id, src.size, src.full, src.reduced, channels, area)
+    }
+    fn image(
+        &mut self,
+        id: NodeId,
+        size: [u32; 2],
+        full: [u32; 2],
+        reduced: u32,
+        channels: u32,
+        area: Area,
+    ) -> Cook<Arc<Img>> {
+        let (tex, area) = self.room(size, channels, area, id)?;
+        let img = Img::new(Arc::new(tex), 0, full, reduced, "32F", false);
+        Ok(Arc::new(Img { size, area, ..img }))
+    }
+
+    /// Turns, cuts or scales an image.
+    fn geometry(&mut self, id: NodeId, node: &Node, src: &Arc<Img>, full: [u32; 2], area: Area) -> Cook<Arc<Img>> {
+        let (_, args, to) = self.warp(node, full, area);
+        if to == full && args[..6] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            return Ok(src.clone());
+        }
+        let c = src.channels;
+        let out = self.image(id, to.map(|v| (v >> self.level).max(1)), to, src.reduced, c, area)?;
+        let host = Host { channels: c, src_channels: c, size: out.size, ..Default::default() };
+        let kernel = self.shared.gpu.kernel(Kernel::Warp);
+        let cost = (2.0 * args[10] + 1.0).powi(2) * c as f32 + c as f32;
+        self.run(id, kernel, &args, host, area, &out.target(), &src.pic(), &[], cost)?;
+        Ok(out)
+    }
+
+    /// A pixel op whose numbers come from a look at the whole image.
+    #[allow(clippy::too_many_arguments)]
+    fn measured(
+        &mut self,
+        id: NodeId,
+        key: u64,
+        node: &Node,
+        src: Arc<Img>,
+        inputs: &[Option<Arc<Img>>],
+        look: &Measured,
+        area: Area,
+    ) -> Cook<Arc<Img>> {
+        if src.channels < 3 && filters::only_color(node.kind) {
+            return Ok(src);
+        }
+        let (args, note) = filters::measured(node, look);
+        if let Some(note) = note {
+            let mut fits = self.shared.fits.lock().unwrap();
+            if fits.len() > 5000 {
+                fits.clear(); // a long drag makes many
+            }
+            fits.insert(key, note);
+        }
+        let mask = inputs.get(1).cloned().flatten();
+        let channels = [src.channels; 2];
+        let op = Op { code: Code::Color, args, mix: node.mix, mask, other: None, channels };
+        self.run_list(id, src, vec![op], area)
+    }
+
+    /// The nodes that are a chain of passes.
+    fn filter(
+        &mut self,
+        id: NodeId,
+        node: &Node,
+        src: &Arc<Img>,
+        inputs: &[Option<Arc<Img>>],
+        look: Option<&Measured>,
+        area: Area,
+    ) -> Cook<Arc<Img>> {
+        let passes = filters::passes(node, (1 << self.level) as f32, look);
+        if passes.is_empty() {
+            return Ok(src.clone());
+        }
+        let c = src.channels;
+        let need = area.grow([filters::reach(&passes); 2]);
+        let mask = inputs.get(1).and_then(|i| i.as_ref()).map(|m| m.pic());
+        let plain = Host {
+            channels: c,
+            src_channels: c,
+            other_channels: c,
+            third_channels: c,
+            size: src.size,
+            mix: 1.0,
+            ..Default::default()
+        };
+        let result = self.output(id, src, c, area)?;
+        let mut last_use = vec![0; passes.len() + 1];
+        for (i, p) in passes.iter().enumerate() {
+            p.with.iter().chain([&p.from]).for_each(|k| last_use[*k] = i);
+        }
+        // Image 0 is the input, and pass i makes image i + 1.
+        let mut images: Vec<(Option<Tex>, Pic)> = vec![(None, src.pic())];
+        for (i, p) in passes.iter().enumerate() {
+            let last = i + 1 == passes.len();
+            let (tex, to) = if last {
+                (None, result.target())
+            } else {
+                let (tex, pic) = self.temp(id, src, c, need)?;
+                (Some(tex), pic)
+            };
+            let has_mask = (last && mask.is_some()) as u32;
+            let host = if last { Host { mix: node.mix, has_mask, ..plain } } else { plain };
+            let mut extra = vec![Some(src.pic()), mask.clone().filter(|_| last)];
+            extra.extend(p.with.iter().map(|k| Some(images[*k].1.clone())));
+            let from = images[p.from].1.clone();
+            let part = if last { area } else { need };
+            let cost = (p.cost + 1.0) * c as f32 + has_mask as f32;
+            self.run(id, self.shared.gpu.kernel(p.kernel), &p.args, host, part, &to, &from, &extra, cost)?;
+            images.push((tex, to));
+            for k in 1..=i {
+                if last_use[k] == i {
+                    self.temps.extend(images[k].0.take());
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Does the pixel ops of these nodes, in as few passes as their masks and layers allow.
@@ -1112,7 +1360,12 @@ impl<'a> Cooker<'a> {
         }
         let total = shares.iter().sum::<f32>();
         shares.iter_mut().for_each(|s| *s /= total);
-        let id = members[members.len() - 1].1;
+        Ok((self.run_list(members[members.len() - 1].1, src, ops, area)?, shares))
+    }
+
+    /// Does a list of pixel ops.
+    fn run_list(&mut self, id: NodeId, src: Arc<Img>, ops: Vec<Op>, area: Area) -> Cook<Arc<Img>> {
+        let channels = ops[ops.len() - 1].channels[1];
         let result = self.output(id, &src, channels, area)?;
         let mut acc: Option<(Tex, Pic)> = None;
         let mut rest = &ops[..];
@@ -1157,7 +1410,7 @@ impl<'a> Cooker<'a> {
             self.temps.extend(std::mem::replace(&mut acc, next).map(|a| a.0));
         }
         self.hold(ops.into_iter().flat_map(|o| [o.mask, o.other]).flatten());
-        Ok((result, shares))
+        Ok(result)
     }
 
     /// The pixel ops of one node, for an image that has `channels` by then.
@@ -1209,7 +1462,28 @@ impl<'a> Cooker<'a> {
                 let mode = if node.choice(1) == 0 { 0.0 } else { 2.0 };
                 op(Code::Blend, vec![mode], node.mix, input(1), Some(self.reduced(starless)), same);
             }
-            _ => unreachable!("see `in_runs`"),
+            Kind::Combine => {
+                for (k, name) in [(1, "green"), (2, "blue")] {
+                    let Some(other) = input(k) else {
+                        return Err(Fail::Node(id, format!("the {name} input is not connected")));
+                    };
+                    let before = if k == 1 { channels } else { 3 };
+                    op(Code::Insert, vec![k as f32], 1.0, None, Some(other), [before, 3]);
+                }
+            }
+            Kind::LumInsert => {
+                let Some(other) = input(2) else {
+                    return Err(Fail::Node(id, "the luminance input is not connected".into()));
+                };
+                op(Code::Insert, vec![3.0 + node.choice(0) as f32], node.mix, input(1), Some(other), same);
+            }
+            k if channels < 3 && filters::only_color(k) => {}
+            k => {
+                let Some(args) = filters::color(node, (1u32 << src.reduced) as f32, src.full) else { return Ok(()) };
+                let one = k == Kind::Extract || node.output() == Some(crate::graph::Ty::Mask);
+                let mask = input(1).filter(|_| k.has_strip());
+                op(Code::Color, args, node.mix, mask, None, [channels, if one { 1 } else { channels }]);
+            }
         }
         Ok(())
     }
@@ -1472,7 +1746,7 @@ impl<'a> Cooker<'a> {
     }
 
     /// Copies a GPU buffer back, without blocking the device for others.
-    fn fetch(&mut self, buffer: &wgpu::Buffer, work: &Work, use_it: impl FnOnce(&[u8])) -> Cook<()> {
+    fn fetch(&mut self, buffer: &wgpu::Buffer, work: &Done, use_it: impl FnOnce(&[u8])) -> Cook<()> {
         let done = Arc::new(Mutex::new(None));
         let d = done.clone();
         buffer.map_async(wgpu::MapMode::Read, .., move |r| *d.lock().unwrap() = Some(r.is_ok()));
@@ -1548,6 +1822,57 @@ impl<'a> Cooker<'a> {
 
     /// Statistics of the data itself. The maximum counts every pixel; the rest use about a million.
     fn stats(&mut self, img: &Arc<Img>) -> Cook<Summary> {
+        let (top, all, size) = self.samples(img)?;
+        let each = size[0] * size[1];
+        let mut stats: Vec<Stats> = std::thread::scope(|s| {
+            let jobs: Vec<_> = all.chunks_exact(each).map(|p| s.spawn(|| image_io::stats(p))).collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        stats.iter_mut().zip(top).for_each(|(s, t)| s.max = t);
+        let top = stats.iter().fold(1.0f32, |a, s| a.max(s.max));
+        let mut histogram = vec![0u32; 256];
+        for v in all.iter().filter(|v| v.is_finite()) {
+            histogram[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
+        }
+        Ok(Summary { stats, histogram })
+    }
+
+    fn plot(&mut self, doc: &Doc, id: NodeId) -> Cook<Plot> {
+        let size = self.size(doc, id)?;
+        // A thousand pixels say enough.
+        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6);
+        self.timed = false;
+        self.count(doc, &[id]);
+        let img = self.cook_part(doc, id, Area::ALL)?;
+        let (_, all, [w, h]) = self.samples(&img)?;
+        let channels: Vec<&[f32]> = all.chunks_exact(w * h).collect();
+        let bins = channels.iter().map(|c| {
+            let mut bins = vec![0u32; 4096];
+            let inside = c.iter().filter(|v| (0.0..=1.0).contains(*v));
+            inside.for_each(|v| bins[((v * 4096.0) as usize).min(4095)] += 1);
+            bins
+        });
+        let bins = bins.collect();
+        let step = w.max(h).div_ceil(512);
+        let places = (0..h).step_by(step).flat_map(|y| (0..w).step_by(step).map(move |x| y * w + x));
+        let places: Vec<usize> = places.collect();
+        // Linear data gets its middle value to a quarter, as the viewer does.
+        let mut some: Vec<f32> = places.iter().flat_map(|i| channels.iter().map(move |c| c[*i])).collect();
+        some.retain(|v| v.is_finite());
+        let mid = filters::median(&mut some).clamp(1e-4, 0.25) as f64;
+        let midtones = mid * (1.0 - 0.25) / (mid * (1.0 - 2.0 * 0.25) + 0.25);
+        let t = stretch::Mtf { shadows: 0.0, midtones, highlights: 1.0 };
+        let shade = |v: f32| if v.is_finite() { (t.at(v as f64).clamp(0.0, 1.0) * 255.0) as u8 } else { 0 };
+        let pixel = |i: &usize| {
+            let [r, g, b] = [0, 1, 2].map(|c| shade(channels[c.min(channels.len() - 1)][*i]));
+            egui::Color32::from_rgb(r, g, b)
+        };
+        let picture = egui::ColorImage::new([w.div_ceil(step), h.div_ceil(step)], places.iter().map(pixel).collect());
+        Ok(Plot { bins, picture, size })
+    }
+
+    /// The largest value of each channel, and an even sample of the pixels with its width and height.
+    fn samples(&mut self, img: &Arc<Img>) -> Cook<(Vec<f32>, Vec<f32>, [usize; 2])> {
         self.flush(1)?;
         let gpu = &self.shared.gpu;
         let [w, h] = img.size;
@@ -1597,18 +1922,8 @@ impl<'a> Cooker<'a> {
         let work = gpu.submit(encoder);
         let mut all: Vec<f32> = vec![];
         self.fetch(&buffer, &work, |b| all.extend_from_slice(bytemuck::cast_slice(b)))?;
-        let (top, all) = all.split_at(4);
-        let mut stats: Vec<Stats> = std::thread::scope(|s| {
-            let jobs: Vec<_> = all.chunks_exact(samples as usize).map(|p| s.spawn(|| image_io::stats(p))).collect();
-            jobs.into_iter().map(|j| j.join().unwrap()).collect()
-        });
-        stats.iter_mut().zip(top).for_each(|(s, t)| s.max = *t);
-        let top = stats.iter().fold(1.0f32, |a, s| a.max(s.max));
-        let mut histogram = vec![0u32; 256];
-        for v in all.iter().filter(|v| v.is_finite()) {
-            histogram[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
-        }
-        Ok(Summary { stats, histogram })
+        let rest = all.split_off(4);
+        Ok((all, rest, [w.div_ceil(step), h.div_ceil(step)].map(|v| v as usize)))
     }
 }
 
@@ -1628,7 +1943,7 @@ fn stat(path: &Path) -> u64 {
 }
 
 /// Half of a normalized Gaussian, from the center out to three deviations.
-fn gaussian(sigma: f32) -> Vec<f32> {
+pub fn gaussian(sigma: f32) -> Vec<f32> {
     let r = (sigma * 3.0).ceil() as i32;
     let s = sigma.max(1e-6) as f64;
     let w: Vec<f64> = (0..=r).map(|i| (-(i as f64).powi(2) / (2.0 * s * s)).exp()).collect();
@@ -1691,6 +2006,16 @@ pub struct Summary {
     pub histogram: Vec<u32>,
 }
 
+/// What the properties of a node show about its input. Made from a small copy.
+pub struct Plot {
+    /// For each channel, 4096 steps from 0 to 1.
+    pub bins: Vec<Vec<u32>>,
+    /// Bright enough to see, whatever the data is.
+    pub picture: egui::ColorImage,
+    /// The whole image.
+    pub size: [u32; 2],
+}
+
 /// News from the engine, in the order it happened.
 pub enum Msg {
     /// The viewed node's image. `at` is the time of the input it answers.
@@ -1718,6 +2043,11 @@ pub enum Msg {
         export: bool,
     },
     Cancelled(&'static str),
+    /// The answer to [`Engine::plot`], with the key that was asked for.
+    Plot {
+        key: u64,
+        plot: Plot,
+    },
     /// A StarNet run is done.
     Ran {
         node: NodeId,
@@ -1770,6 +2100,8 @@ struct Request {
 struct Mailbox {
     look: Mutex<Option<Look>>,
     waiting: Mutex<Option<Request>>,
+    /// The graph, node and key for the next [`Plot`]. Images go first. Written while `waiting` is locked.
+    plot: Mutex<Option<(Arc<Doc>, NodeId, u64)>>,
     wake: Condvar,
     /// Counts requests and cancels; a cook that sees it change gives up.
     latest: AtomicU64,
@@ -1844,11 +2176,27 @@ impl Worker {
     fn view_loop(&self, mail: &Mailbox) {
         loop {
             let mut waiting = mail.waiting.lock().unwrap();
-            while waiting.is_none() && !mail.quit.load(SeqCst) {
+            while waiting.is_none() && mail.plot.lock().unwrap().is_none() && !mail.quit.load(SeqCst) {
                 waiting = mail.wake.wait(waiting).unwrap();
             }
-            let Some(req) = waiting.take() else { return };
+            if mail.quit.load(SeqCst) {
+                return;
+            }
             let (id, stops) = (mail.latest.load(SeqCst), mail.stops.load(SeqCst));
+            let Some(req) = waiting.take() else {
+                let Some((doc, node, key)) = mail.plot.lock().unwrap().take() else { continue };
+                drop(waiting);
+                let newer = || mail.latest.load(SeqCst) != id || mail.quit.load(SeqCst);
+                let load = |_: &Path| newer();
+                let mut k = Cooker::new(&self.shared, Stop { cook: &newer, load: &load }, &|_, _, _| ());
+                match k.plot(&doc, node) {
+                    Ok(plot) => self.post(Msg::Plot { key, plot }),
+                    // An image came first. After it, this one gets its turn, unless another one was asked for.
+                    Err(Fail::Cancelled) => _ = mail.plot.lock().unwrap().get_or_insert((doc, node, key)),
+                    Err(_) => {} // the viewer says what is wrong
+                }
+                continue;
+            };
             drop(waiting);
             let result = self.view(mail, &req, id, stops);
             self.finish(0);
@@ -1909,7 +2257,7 @@ impl Worker {
         };
         let cached = pin(0);
         if !cached && !req.fresh {
-            let full = self.source_size(&mut k, &req.doc, req.target)?;
+            let full = k.size(&req.doc, req.target)?;
             let (level, area) = Look::first(*mail.look.lock().unwrap(), full);
             pin(level);
             (k.level, k.timed) = (level, level == 0 && area == Area::ALL); // a small image needs no reduced version
@@ -1941,19 +2289,6 @@ impl Worker {
             self.post(Msg::Summary { id, summary: s });
         }
         Ok(())
-    }
-
-    /// Size of the largest source.
-    fn source_size(&self, k: &mut Cooker, doc: &Doc, target: NodeId) -> Cook<[u32; 2]> {
-        let mut size = [1; 2];
-        for path in sources(doc, target) {
-            let read = doc.nodes.iter().find(|(_, n)| n.kind == Kind::Read && n.path() == path && n.frozen.is_none());
-            if let Some((id, _)) = read {
-                let img = k.cook(doc, *id)?;
-                size = [0, 1].map(|i| img.size[i].max(size[i]));
-            }
-        }
-        Ok(size)
     }
 
     fn export_loop(&self, jobs: mpsc::Receiver<ExportJob>, stops: &AtomicU64, quit: &AtomicBool) {
@@ -2067,7 +2402,8 @@ impl Cooker<'_> {
             }
             images.push(img);
         }
-        let reference = if images.len() > 1 { images.pop() } else { None };
+        // Two images of different sizes cannot lie on top of each other.
+        let reference = if images.len() > 1 { images.pop() } else { None }.filter(|r| r.full == images[0].full);
         Ok((images.remove(0), reference))
     }
 
@@ -2089,7 +2425,13 @@ impl Engine {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget: u64, wake: Wake, gate: Arc<Gate>) -> Self {
         let cache = Mutex::new(Cache { budget, ..Default::default() });
         let gpu = Gpu::new(device, queue, gate);
-        let shared = Arc::new(Shared { gpu, cache, found: Default::default(), notes: Default::default() });
+        let shared = Arc::new(Shared {
+            gpu,
+            cache,
+            found: Default::default(),
+            notes: Default::default(),
+            fits: Default::default(),
+        });
         let (send, messages) = mpsc::channel();
         let (exports, jobs) = mpsc::channel();
         let (mail, status): (Arc<Mailbox>, Arc<Mutex<Status>>) = Default::default();
@@ -2130,6 +2472,19 @@ impl Engine {
         let id = self.mail.latest.fetch_add(1, SeqCst) + 1;
         self.mail.wake.notify_all();
         id
+    }
+
+    /// Asks what a node's image looks like, for the properties. The answer is [`Msg::Plot`].
+    pub fn plot(&self, doc: Arc<Doc>, node: NodeId, key: u64) {
+        let waiting = self.mail.waiting.lock().unwrap();
+        *self.mail.plot.lock().unwrap() = Some((doc, node, key));
+        self.mail.wake.notify_all();
+        drop(waiting);
+    }
+
+    /// What the fit of a Background Extract node found. `key` is from `Keys::of`.
+    pub fn fit(&self, key: u64) -> Option<String> {
+        self.shared.fits.lock().unwrap().get(&key).cloned()
     }
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
