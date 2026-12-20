@@ -4,6 +4,7 @@ pub mod bench;
 pub mod cli;
 pub mod engine;
 pub mod graph;
+pub mod help;
 pub mod io;
 pub mod math;
 pub mod menus;

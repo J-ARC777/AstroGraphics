@@ -299,7 +299,10 @@ fn row(ui: &mut Ui, mut text: LayoutJob, right: &str, on: Pick, height: f32) -> 
 fn detail(ui: &mut Ui, k: Kind) {
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.spacing_mut().interact_size.y = 18.0;
-    ui.label(egui::RichText::new(k.name()).font(semibold(14.0)));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(k.name()).font(semibold(14.0)));
+        crate::application::help::mark(ui, k);
+    });
     let class = match k.class() {
         Class::Buffer => "BUFFER / I/O",
         Class::Live => "LIVE OP",

@@ -5,6 +5,9 @@
 A node-based image editor for TIFF, FITS, PNG and JPG, at milestone M5: the nodes for single images, and controls to
 grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
 
+Every node, with its inputs, outputs and parameter ranges, is in [docs/nodes](docs/nodes/README.md), and the console
+commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? next to a node's name.
+
 | Group | Nodes |
 | --- | --- |
 | BUFFER / IO | Read File, Write, Switch, Input and Output (inside subgraphs) |

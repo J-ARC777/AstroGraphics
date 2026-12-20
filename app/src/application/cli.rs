@@ -55,6 +55,31 @@ pub fn help() -> Vec<String> {
     out
 }
 
+/// Every command word, for the page in `docs`.
+#[cfg(test)]
+pub fn commands() -> Vec<String> {
+    let mut out = vec![];
+    for part in USAGE.iter().flat_map(|l| l.split("     ")) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        // A command is followed by its values, by `|` and another command, or by nothing; the rest is a note.
+        let is_command = |i: usize| {
+            words[i].chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                && words.get(i + 1).is_none_or(|w| w.starts_with(['<', '[', '|', '"']))
+        };
+        let mut i = 0;
+        while i < words.len() && is_command(i) {
+            out.push(words[i].to_string());
+            if words.get(i + 1) != Some(&"|") {
+                break;
+            }
+            i += 2;
+        }
+    }
+    out.extend(NAMES.iter().map(|n| n.0.to_string()));
+    out.dedup();
+    out
+}
+
 fn unquote(s: &str) -> &str {
     s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(s)
 }

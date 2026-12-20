@@ -236,7 +236,12 @@ impl App {
             };
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                    if node.group.is_none() && !node.is_merged() {
+                        crate::application::help::mark(ui, node.kind);
+                    }
+                });
                 let class = match node.kind.class() {
                     _ if node.is_merged() => "BAKED",
                     _ if node.group.is_some() => "SUBGRAPH",
