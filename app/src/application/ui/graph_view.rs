@@ -28,6 +28,8 @@ pub enum State {
     Computing,
     Stale,
     DepthWarn,
+    /// The program that does the work was not found.
+    NoTool,
     Error,
 }
 
@@ -165,6 +167,10 @@ pub struct Graph {
     pub template: Option<NodeId>,
     /// A subgraph the user wants to open. The app takes it.
     pub open: Option<NodeId>,
+    /// A node whose V flag was clicked. The app takes it.
+    pub flagged: Option<NodeId>,
+    /// A node was clicked, maybe the one that was selected already.
+    pub picked: bool,
     pub ghost: Option<Ghost>,
     /// A wire that was let go over an empty place: where it comes from or goes to, and where its end is.
     /// It stays until the app takes it away.
@@ -222,6 +228,8 @@ impl Graph {
             out: None,
             template: None,
             open: None,
+            flagged: None,
+            picked: false,
             ghost: None,
             loose: None,
             zoom: 0.8,
@@ -386,6 +394,20 @@ impl Graph {
             self.selected = self.others.last().copied();
         }
         self.others.retain(|i| Some(*i) != self.selected);
+    }
+
+    /// Makes one of the selected nodes the one whose properties show: the closest to a point.
+    fn lead(&mut self, p: Pos2) {
+        let all = self.selection();
+        let far = |n: &&Node| (n.rect().distance_to_pos(p), n.rect().center().distance(p));
+        let near = self.nodes.iter().filter(|n| all.contains(&n.id)).min_by(|a, b| {
+            let (a, b) = (far(a), far(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+        if let Some(id) = near.map(|n| n.id) {
+            self.others.extend(self.selected.replace(id));
+            self.others.remove(&id);
+        }
     }
 
     /// Selects the next node in a direction, for the arrow keys.
@@ -672,8 +694,13 @@ impl Graph {
                 None if more => {}
                 _ => self.select(hit),
             }
+            self.picked = hit.is_some() && !more;
             if let Some(n) = self.node_at(p).filter(|n| !more && !n.is_data() && p.y < n.pos.y + FLAG_H) {
-                edits.push([Edit::View(n.id), Edit::Bypass(n.id), Edit::Freeze(n.id)][flag_at(p.x - n.pos.x)].clone());
+                match flag_at(p.x - n.pos.x) {
+                    0 => self.flagged = Some(n.id),
+                    1 => edits.push(Edit::Bypass(n.id)),
+                    _ => edits.push(Edit::Freeze(n.id)),
+                }
             }
         }
         if resp.double_clicked()
@@ -711,11 +738,13 @@ impl Graph {
                 let inside = self.nodes.iter().filter(|n| area.intersects(n.rect())).map(|n| n.id);
                 let inside: Vec<_> = inside.collect();
                 let ask = std::mem::take(&mut self.ask);
-                if let Some(hit) = inside.first().copied().filter(|_| ask) {
-                    (self.menu, boxed) = ((p, Some(hit)), true);
-                }
+                let some = !inside.is_empty();
                 let keep = if ask { vec![] } else { self.selection() };
                 self.select_all(inside.into_iter().chain(keep));
+                self.lead(p);
+                if let Some(hit) = self.selected.filter(|_| ask && some) {
+                    (self.menu, boxed) = ((p, Some(hit)), true);
+                }
             }
             if let Some(from) = self.data_wire(drag) {
                 let to = self.node_at(p).filter(|n| !n.is_data()).map(|n| n.id);
@@ -932,11 +961,11 @@ impl Graph {
             _ => (RAISED, if n.freeze { QUIET } else { BORDER_STRONG }),
         };
         let (ink, sub) = match (viewed, n.bypass) {
+            (true, true) => (WIRE, WIRE),
             (true, _) => (BG, Color32::from_gray(0x33)),
             (_, true) => (WIRE, WIRE),
             _ => (TEXT, QUIET),
         };
-        let rule = if viewed { Color32::from_rgb(0xb5, 0xad, 0x9f) } else { BORDER_STRONG };
 
         c.fill(r.shrink(0.5), [5.5; 4], fill);
         if let State::Running(f) = n.state {
@@ -950,26 +979,26 @@ impl Graph {
                 let at = pos2(r.left() + 14.0, r.top() + FLAG_H * 0.5);
                 c.text(at, Align2::LEFT_CENTER, "DATA", semibold(13.0), QUIET);
             }
+            // The flags look the same on every node: light is on, dark is off.
+            if viewed {
+                let top = Rect::from_min_max(r.min, pos2(r.right(), bar)).shrink(1.0);
+                c.fill(top, [5.0, 5.0, 0.0, 0.0], RAISED);
+            }
             let flags = [("V", viewed), ("B", n.bypass), ("F", n.freeze)];
             for (k, (label, on)) in flags.into_iter().enumerate().filter(|_| !n.is_data()) {
                 let cell = Rect::from_min_size(r.min + vec2(W / 3.0 * k as f32, 0.0), vec2(W / 3.0, FLAG_H));
                 if on {
                     let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 2 { 5.0 } else { 0.0 }, 0.0, 0.0];
-                    c.fill(cell.shrink(1.0), radii, if viewed { BG } else { TEXT });
+                    c.fill(cell.shrink(1.0), radii, TEXT);
                 }
                 if k > 0 {
                     let x = cell.left() - 0.5;
-                    c.line(&[pos2(x, r.top()), pos2(x, bar)], 1.0, rule);
+                    c.line(&[pos2(x, r.top()), pos2(x, bar)], 1.0, BORDER_STRONG);
                 }
-                let color = match (on, viewed) {
-                    (true, true) => TEXT,
-                    (true, false) => BG,
-                    (_, true) => sub,
-                    _ => QUIET,
-                };
+                let color = if on { BG } else { QUIET };
                 c.text(cell.center(), Align2::CENTER_CENTER, label, semibold(13.0), color);
             }
-            c.line(&[pos2(r.left(), bar + 0.5), pos2(r.right(), bar + 0.5)], 1.0, rule);
+            c.line(&[pos2(r.left(), bar + 0.5), pos2(r.right(), bar + 0.5)], 1.0, BORDER_STRONG);
 
             let mut x = r.left() + 14.0;
             let y = r.top() + 41.0;
@@ -981,6 +1010,7 @@ impl Graph {
             let mark = match n.state {
                 State::Stale => Some(("STALE", WARN, true)),
                 State::DepthWarn => Some(("32F→16", WARN, false)),
+                State::NoTool => Some(("NO STARNET", WARN, true)),
                 State::Error => Some(("ERR", ERROR, true)),
                 _ => None,
             };
@@ -1039,7 +1069,9 @@ impl Graph {
         if n.state == State::Merged {
             c.frame(r.shrink(2.5), [3.5; 4], 1.0, border);
         }
-        if self.selected == Some(n.id) || self.others.contains(&n.id) {
+        if self.selected == Some(n.id) {
+            c.frame(r.expand(4.0), [10.0; 4], 2.0, TEXT);
+        } else if self.others.contains(&n.id) {
             c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
         }
     }
@@ -1310,6 +1342,19 @@ mod tests {
         g.toggle(4);
         g.select(None);
         assert!(g.selection().is_empty());
+    }
+
+    #[test]
+    fn the_closest_node_leads_the_selection() {
+        let mut g = Graph::demo();
+        let all: Vec<_> = g.nodes.iter().map(|n| n.id).collect();
+        for k in [4, 0, 7] {
+            let (id, p) = (g.nodes[k].id, g.nodes[k].rect().center());
+            g.select_all(all.clone());
+            g.lead(p);
+            assert_eq!((g.selected, g.selection().len()), (Some(id), all.len()));
+            assert!(!g.others.contains(&id));
+        }
     }
 
     #[test]

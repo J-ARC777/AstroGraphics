@@ -40,7 +40,12 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
 - Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
   After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the
   selected node. The viewer moves to a new node as soon as it has an image.
-- V, B and F view, bypass and freeze the selected node; so do the flags on it. A frozen node keeps its result while you change things above it.
+- V, B and F view, bypass and freeze the selected node; so do the flags on it. A light flag is on and a dark one is off.
+  The viewed node is light. V on it goes back to the node that was viewed before.
+- With PREVIEW SELECTED over the image, a node is viewed as soon as you select it. Otherwise only V changes the view.
+- With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V,
+  B and F work on it.
+- A frozen node keeps its result while you change things above it.
 - Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else
   under the image's name with `_edit`. If there is such a file already, the new one gets a number.
 - Ctrl+Z undoes every graph change; a whole drag is one step. F5 bakes the selected nodes. Esc cancels.
@@ -49,13 +54,12 @@ grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgra
   REF is on the Read File that the viewed node comes from. T puts it on the selected node, where it stays, and T
   again sends it back. Left and Right move it along the chain while you compare.
   `compare_halves` shows both side by side instead.
-- Alt+Shift+A shows the selected node inside a region, over its input. With nothing selected it stays on the viewed node. Drag the tab to move the region, the edges to resize it.
+- Alt+Shift+A shows the viewed node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
 - Ctrl+S saves a project (`.nodegraph`, a text file). Images are linked, not copied.
 
 - ] and [ step through the channels of the viewed image: RGB, red, green, blue. The box at the top left of the viewer
   says which one you see, or MONO or MASK.
-- LINKED stretches all channels with one black point and one curve, which keeps the colors. Without it each channel gets
-  its own, which takes a color cast off the view.
+- AUTOSTRETCH stretches all channels with one black point and one curve, which keeps the colors.
 - Hold F to see the image on the whole window; a short tap freezes the selected node. G does the same for the graph,
   until you press it again.
 - GRID above the graph sets how strong the lines behind the nodes are.
@@ -130,11 +134,13 @@ The pictures are kept in the `thumbs` folder next to the results. When the app s
 
 ## StarNet
 
-The app contains no StarNet. Get the command-line version yourself, press CHOOSE PROGRAM on a StarNet node, then
-RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result is baked
-by itself. Mix, mask and output (starless or stars) change without a new run.
+The app contains no StarNet. Install the command-line version of StarNet2 from <https://starnetastro.com/>. The app
+finds it in the PATH or in its usual folder, and a STARNET node says NO STARNET if there is none. CHOOSE PROGRAM takes
+another copy or an older version. Then press RUN. The image goes out and comes back as 16-bit TIFF, so it
+loses depth, and the node says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.
 
-StarNet has its own license: not open source, and for astrophotography only. Read it before use.
+StarNet has its own license: not open source, and for astrophotography only. STARNET2 LICENSE in the properties
+opens it. Read it before use.
 
 Results are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
 The program's path is in `%APPDATA%\astrographics\settings.txt`. Set `ASTROGRAPHICS_DATA` to use another folder for both.
@@ -293,5 +299,6 @@ These nodes of the design do not exist yet:
 - local histogram equalization (CLAHE), HDR multiscale, dehaze, LUT, gradient map, lens profiles and chromatic aberration,
   radial and lens blur, free convolution kernels, synthetic stars, diffraction spikes, switches, retouching.
 
-The disabled items arrive with their milestones. StarNet was tested only with a stand-in program so far.
+The disabled items arrive with their milestones. The app finds StarNet2 2.6.2, but runs were
+tested only with a stand-in program so far.
 Compressed FITS does not load.

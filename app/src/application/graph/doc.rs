@@ -1205,7 +1205,11 @@ impl Patch {
                 None => doc.nodes.remove(id),
             };
         }
-        doc.viewed = self.viewed[forward as usize];
+        // Looking around is no step, so it only goes back where a step changed it.
+        let gone = doc.viewed.is_some_and(|v| !doc.nodes.contains_key(&v));
+        if self.viewed[0] != self.viewed[1] || gone {
+            doc.viewed = self.viewed[forward as usize];
+        }
     }
 }
 
@@ -1331,6 +1335,21 @@ impl History {
         Ok(Ran::New(text))
     }
 
+    /// Views a node without a step to undo.
+    pub fn look(&self, doc: &mut Doc, path: &[NodeId], id: NodeId) {
+        let Some(mut level) = doc.level(path).cloned() else { return };
+        if level.apply(&Edit::View(id)).is_err() {
+            return;
+        }
+        if doc.group_at(path).is_some_and(|g| g.out == id) {
+            level.viewed = None;
+        }
+        let mut next = doc.clone();
+        if next.put(path, level, None).is_ok() {
+            *doc = next;
+        }
+    }
+
     /// Views a node as a part of the last step.
     pub fn view_too(&mut self, doc: &mut Doc, path: &[NodeId], id: NodeId) {
         self.joining = false;
@@ -1449,6 +1468,24 @@ mod tests {
         assert_eq!(d.nodes[&1].float(0), 4.9);
         h.undo(&mut d);
         assert_eq!(d.nodes, before.nodes);
+    }
+
+    #[test]
+    fn looking_around_is_no_step() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Bypass(2)).unwrap();
+        h.run(&mut d, Edit::Add { kind: Kind::Math, pos: Pos2::ZERO }).unwrap();
+        let new = d.last_added().unwrap();
+        h.look(&mut d, &[], 1);
+        assert_eq!(d.viewed, Some(1));
+        h.undo(&mut d).unwrap();
+        assert_eq!(d.viewed, Some(1), "the view stays where somebody looks");
+        h.look(&mut d, &[], 2);
+        h.redo(&mut d).unwrap();
+        assert!(d.nodes.contains_key(&new) && d.viewed == Some(2), "and there is still something to redo");
+        h.look(&mut d, &[], new);
+        h.undo(&mut d).unwrap();
+        assert!(d.viewed.is_none_or(|v| d.nodes.contains_key(&v)));
     }
 
     #[test]

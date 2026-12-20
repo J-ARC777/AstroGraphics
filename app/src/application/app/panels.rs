@@ -1,5 +1,6 @@
 //! The bars and panels around the viewer and the graph.
 use super::*;
+use crate::application::engine::starnet;
 use crate::application::params::Scale;
 use crate::application::ui::slider::{Change, Slide, slider};
 
@@ -30,7 +31,7 @@ impl App {
                             continue;
                         }
                         let on = match cmd {
-                            Some(Cmd::Linked) => Some(self.stretch.linked),
+                            Some(Cmd::PreviewSelected) => Some(self.settings.preview_selected),
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
@@ -226,6 +227,7 @@ impl App {
     pub(super) fn properties(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
         let (mut edits, mut ask, mut enter) = (vec![], None, None);
+        let mut view = None;
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             let Some((id, node)) = self.graph.selected.and_then(|i| Some((i, self.level.nodes.get(&i)?))) else {
@@ -270,7 +272,10 @@ impl App {
                 ];
                 for (on, label, edit, possible) in flags {
                     if ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner.clicked() {
-                        edits.push(edit);
+                        match edit {
+                            Edit::View(id) => view = Some(id),
+                            e => edits.push(e),
+                        }
                     }
                 }
             });
@@ -333,13 +338,36 @@ impl App {
                         ask = Some(Ask::Program);
                     }
                 });
-                let path = self.settings.starnet.as_ref();
-                let text = path.map_or("no StarNet program chosen".into(), |p| p.display().to_string());
-                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                let found = self.starnet.as_ref();
+                match found {
+                    Some(p) => {
+                        let version = p.version.as_ref().map_or(String::new(), |v| format!("StarNet2 {v} · "));
+                        let text = format!("{version}{}", p.path.display());
+                        ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                    }
+                    None if self.starnet_sought => {
+                        let text = "NO STARNET: the StarNet2 command-line program was not found. Install it from its \
+                                    site, or choose the program if you have it. The GUI version does not work here.";
+                        ui.label(small(text).color(WARN));
+                    }
+                    None => _ = ui.label(quiet("Looking for StarNet2…")),
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if found.is_none() && ui.button("GET STARNET2").on_hover_text(starnet::SITE).clicked() {
+                        starnet::show(starnet::SITE.as_ref());
+                    }
+                    let license = found.and_then(|p| p.license.as_ref());
+                    if let Some(l) = license
+                        && ui.button("STARNET2 LICENSE").on_hover_text(l.display().to_string()).clicked()
+                    {
+                        starnet::show(l.as_os_str());
+                    }
+                });
                 ui.label(small("16-BIT ROUND TRIP: 32F → 16 → 32F").color(WARN));
                 ui.label(quiet(
-                    "Runs your own StarNet command-line program. Mix, mask and output change without a new run. \
-                     StarNet has its own license: astrophotography only.",
+                    "StarNet2 removes the stars, as a program of its own under its own license: astrophotography only. \
+                     You agree to that by using it. It needs at least 512 x 512 pixels. Mix, mask and output change \
+                     without a new run.",
                 ));
             }
             ui.separator();
@@ -349,6 +377,9 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
         let ctx = ui.ctx().clone();
         self.run_edits(&ctx, edits);
+        if let Some(id) = view {
+            self.toggle_view(id);
+        }
         if let Some(id) = enter {
             self.enter(id);
         }
@@ -366,7 +397,7 @@ impl App {
         header(ui, "VIEWER", |ui| {
             let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
             // The buttons on the right come first when there is little room.
-            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 640.0 } else { 520.0 };
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 800.0 } else { 680.0 };
             let room = ui.available_width() - buttons;
             if room > 70.0 {
                 let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
@@ -429,7 +460,7 @@ impl App {
                         region || self.region_nodes().is_some(),
                         "AOI",
                         Compare::Region,
-                        "Shows the selected node inside a region, over its input (Alt+Shift+A)",
+                        "Shows the viewed node inside a region, over its input (Alt+Shift+A)",
                     ),
                     (
                         ab,
@@ -443,6 +474,12 @@ impl App {
                     if button.on_hover_text(tip).clicked() {
                         self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
                     }
+                }
+                let label = if ui.available_width() > 190.0 { "PREVIEW SELECTED" } else { "SEL" };
+                let tip =
+                    "Preview Selected: a node that you select is viewed at once. Without it only V changes the view.";
+                if toggle(ui, self.settings.preview_selected, label).on_hover_text(tip).clicked() {
+                    self.run(&ctx, Cmd::PreviewSelected);
                 }
             });
         });
@@ -567,10 +604,6 @@ impl App {
             let mut changed = self.stretch.mode != before;
             if let (true, Some(s)) = (changed, &self.summary) {
                 self.stretch.reset(&s.stats);
-            }
-            if toggle(ui, self.stretch.linked, "LINKED").clicked() {
-                self.stretch.linked ^= true;
-                changed = true;
             }
             if !narrow {
                 let wide = (ui.available_width() - 130.0).max(140.0);

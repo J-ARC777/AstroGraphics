@@ -1,5 +1,6 @@
 //! Opening, saving, exporting, and StarNet runs.
 use super::*;
+use crate::application::engine::starnet;
 
 impl App {
     /// Runs `work` on another thread; the result comes back through `poll`.
@@ -67,6 +68,7 @@ impl App {
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
         self.errors.clear();
         self.strip.forget();
+        self.views.clear();
         self.written.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
@@ -163,8 +165,8 @@ impl App {
             return self.log("error only StarNet nodes run; use rerun for baked ones".into(), ERROR);
         };
         let name = n.name.clone();
-        let Some(program) = self.settings.starnet.clone() else {
-            self.log("choose your StarNet command-line program first".into(), WARN);
+        let Some(program) = self.starnet.as_ref().map(|p| p.path.clone()) else {
+            self.log("warn  StarNet2 was not found, so choose its command-line program".into(), WARN);
             return self.pick_file(ctx, Pick::StarNet(Some(path.to_vec())));
         };
         let Some(flat) = self.live.places.at.get(path).copied() else { return };
@@ -179,10 +181,21 @@ impl App {
         self.status = self.engine.status();
     }
 
+    /// Looks for StarNet2 in the background: the program that was chosen, or else an installed one.
+    pub(super) fn seek_starnet(&mut self, ctx: &egui::Context) {
+        let chosen = self.settings.starnet.clone();
+        self.background(ctx, move || Done::StarNet(starnet::find(chosen.as_deref())));
+    }
+
     pub(super) fn set_starnet(&mut self, program: PathBuf) -> bool {
         let program = std::path::absolute(&program).unwrap_or(program);
-        match self.settings.set_starnet(program) {
-            Ok(()) => self.log("StarNet program set".into(), TEXT),
+        match self.settings.set_starnet(program.clone()) {
+            Ok(()) => {
+                self.log("StarNet program set".into(), TEXT);
+                self.starnet = Some(starnet::Program { path: program, version: None, license: None });
+                let ctx = self.ctx.clone();
+                self.seek_starnet(&ctx);
+            }
             Err(e) => {
                 self.log(format!("error {e}"), ERROR);
                 return false;
@@ -251,6 +264,7 @@ impl App {
             }
             Done::Dismissed => self.after_save = None,
             Done::Listed(files) => self.folder.1 = files,
+            Done::StarNet(found) => (self.starnet, self.starnet_sought) = (found, true),
             Done::Info(path, info) => {
                 self.files.insert(path, info);
                 self.foretell();

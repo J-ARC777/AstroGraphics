@@ -11,6 +11,70 @@ use std::time::Duration;
 use crate::application::io::image_io::{self, Planes};
 use crate::application::math::Mtf;
 
+pub const SITE: &str = "https://starnetastro.com/";
+
+/// The user's copy of the program.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Program {
+    pub path: PathBuf,
+    /// Version 2.6 and later tell it.
+    pub version: Option<String>,
+    pub license: Option<PathBuf>,
+}
+
+/// The program that the user chose, or else one in the places where an installer puts it.
+pub fn find(chosen: Option<&Path>) -> Option<Program> {
+    if let Some(path) = chosen.filter(|p| p.is_file()) {
+        // Older ones do not know the question and could do anything, so only the new name is asked.
+        let version = if is_2(path) { version(path) } else { None };
+        return Some(Program { path: path.into(), version, license: license(path) });
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join("starnet2.exe"));
+    let usual = ["ProgramW6432", "ProgramFiles"].into_iter().filter_map(std::env::var_os);
+    first(path.chain(usual.map(|d| PathBuf::from(d).join("StarNet2/bin/starnet2.exe"))))
+}
+
+/// The first one that answers as StarNet2 does.
+fn first(places: impl Iterator<Item = PathBuf>) -> Option<Program> {
+    places.filter(|p| p.is_file()).find_map(|p| {
+        let path: PathBuf = p.components().collect();
+        Some(Program { version: Some(version(&path)?), license: license(&path), path })
+    })
+}
+
+fn is_2(program: &Path) -> bool {
+    program.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("starnet2"))
+}
+
+/// Asks the program what it is.
+fn version(program: &Path) -> Option<String> {
+    let start = std::time::Instant::now();
+    let late = |_| if start.elapsed() > Duration::from_secs(5) { Err("no answer".into()) } else { Ok(()) };
+    let said = call(program, &["--machine-info".as_ref()], &late).ok()?;
+    let value = |key: &str| {
+        let (_, rest) = said.split_once(&format!("\"{key}\""))?;
+        rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?.split('"').next()
+    };
+    value("product").filter(|p| *p == "starnet2")?;
+    value("version").map(String::from)
+}
+
+/// The license text that came with the program.
+fn license(program: &Path) -> Option<PathBuf> {
+    program
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .map(|d| d.join("LICENSE.txt"))
+        .find(|l| std::fs::read(l).is_ok_and(|t| String::from_utf8_lossy(&t).to_lowercase().contains("starnet")))
+}
+
+/// Opens a page or a text in the program that the user has for it.
+pub fn show(what: &std::ffi::OsStr) {
+    let _ = Command::new("explorer.exe").arg(what).spawn();
+}
+
 pub struct Job<'a> {
     pub program: &'a Path,
     pub planes: Planes,
@@ -73,7 +137,11 @@ pub fn run(job: Job, report: &dyn Fn(f32) -> Result<(), String>) -> Result<usize
     let named = [["-i".as_ref(), i], ["-o".as_ref(), o], ["-s".as_ref(), s.as_ref()]].concat();
     let plain = vec![i, o, s.as_ref()];
     let file = program.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-    let styles = if file.contains("++") { [plain, named] } else { [named, plain] };
+    let styles = match () {
+        _ if is_2(program) => vec![named], // another try would only hide why the first one failed
+        _ if file.contains("++") => vec![plain, named],
+        _ => vec![named, plain],
+    };
     let mut said = String::new();
     for args in styles {
         said = call(program, &args, &|f| report(0.03 + 0.92 * f))?;
@@ -83,7 +151,9 @@ pub fn run(job: Job, report: &dyn Fn(f32) -> Result<(), String>) -> Result<usize
     }
     if !output.exists() {
         let last = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it gave no reason");
-        return Err(format!("StarNet made no image: {last}"));
+        let small = size[0].min(size[1]) < 512;
+        let why = format!(". It needs at least 512 x 512 pixels, and the image has {} x {}", size[0], size[1]);
+        return Err(format!("StarNet made no image: {last}{}", if small { why } else { String::new() }));
     }
     let mut result = image_io::read(&output, &|f| report(0.95 + 0.02 * f))?;
     if result.size != size {
@@ -180,7 +250,7 @@ pub mod tests {
         "if \"%~1\"==\"-i\" exit /b 1\r\nfor %%p in (10 55 100) do echo Working: %%p%% done\r\ncopy /y %1 %2 >nul";
     pub const NAMED: &str = "if not \"%~1\"==\"-i\" exit /b 1\r\necho 40%% finished\r\ncopy /y %2 %4 >nul";
     /// Takes a minute unless it is stopped.
-    pub const SLOW: &str = "echo 5%%\r\nping -n 60 127.0.0.1 >nul";
+    pub const SLOW: &str = "cd /d %SystemRoot%\r\necho 5%%\r\nping -n 60 127.0.0.1 >nul";
 
     fn image(channels: usize, max: f32) -> Planes {
         let data =
@@ -206,6 +276,22 @@ pub mod tests {
             assert!(seen.borrow().is_sorted() && *seen.borrow().last().unwrap() == 1.0, "{:?}", seen.borrow());
             drop(dir);
         }
+    }
+
+    #[test]
+    fn the_program_is_found_by_its_answer() {
+        let answer = "echo { \"product\": \"starnet2\", \"version\": \"2.9.1\" }";
+        let (wrong, _a) = stand_in("starnet2", "echo hello");
+        let (right, _b) = stand_in("starnet2", answer);
+        let dir = right.parent().unwrap();
+        std::fs::write(dir.join("LICENSE.txt"), "STARNET2 SOFTWARE LICENSE").unwrap();
+        let want =
+            Program { path: right.clone(), version: Some("2.9.1".into()), license: Some(dir.join("LICENSE.txt")) };
+        let missing = PathBuf::from("Z:/no/starnet2.exe");
+        assert_eq!(first([missing, wrong.clone(), right.clone()].into_iter()), Some(want.clone()));
+        assert_eq!(first([wrong.clone()].into_iter()), None);
+        assert_eq!(find(Some(&right)), Some(want));
+        assert_eq!(find(Some(&wrong)).map(|p| (p.path, p.version)), Some((wrong, None)), "the user knows better");
     }
 
     #[test]

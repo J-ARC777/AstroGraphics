@@ -293,7 +293,10 @@ impl App {
         match pic.map(|pic| (pic, self.strip.thumbs.get(pic))) {
             Some((_, Some(Thumb::Ready(t)))) => paint_picture(&p, t, frame.shrink(1.0), Color32::WHITE),
             Some((_, Some(Thumb::Bad(e)))) => {
-                middle("CANNOT READ", ERROR);
+                middle(
+                    if id.0 == "sub" { "NO IMAGE" } else { "CANNOT READ" },
+                    if id.0 == "sub" { QUIET } else { ERROR },
+                );
                 tip = format!("{tip}\n{e}");
             }
             Some((pic, None)) => {

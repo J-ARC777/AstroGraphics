@@ -13,6 +13,7 @@ use egui::{
 use crate::Args;
 use crate::application::bench::Bench;
 use crate::application::cli::{self, Line};
+use crate::application::engine::starnet;
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::application::graph::doc::{
@@ -127,6 +128,13 @@ pub struct App {
     channels: HashMap<NodeId, u32>,
     /// The same for the bit depth of the files they come from.
     depths: HashMap<NodeId, &'static str>,
+    /// The StarNet2 program, and whether somebody has looked for it.
+    starnet: Option<starnet::Program>,
+    starnet_sought: bool,
+    /// What was viewed at each level. The last one is viewed now.
+    views: HashMap<Vec<NodeId>, Vec<NodeId>>,
+    /// The selected node that Preview Selected has dealt with.
+    followed: Option<NodeId>,
     /// How long the last StarNet run of a node took, in seconds.
     took: HashMap<NodeId, f32>,
     /// A node that was added before it had an image to show.
@@ -217,6 +225,7 @@ enum Done {
     Dismissed,
     Listed(Vec<PathBuf>),
     Info(PathBuf, Option<image_io::Info>),
+    StarNet(Option<starnet::Program>),
     Saved(PathBuf, Doc),
     Loaded(PathBuf, Doc),
     Failed(String),
@@ -332,6 +341,10 @@ impl App {
             channels: HashMap::new(),
             depths: HashMap::new(),
             took: HashMap::new(),
+            starnet: None,
+            starnet_sought: false,
+            views: HashMap::new(),
+            followed: None,
             fresh: None,
             tab: false,
             cli: Cli::default(),
@@ -375,6 +388,7 @@ impl App {
             app.stretch.mode = Mode::Autostretch; // as it always was measured
         } else {
             app.graph.select(app.doc.viewed);
+            app.seek_starnet(&cc.egui_ctx);
         }
         match app.args.file.clone() {
             // The benchmark graphs have their own Read File node.
@@ -419,6 +433,13 @@ impl App {
             (seen, places) = (Arc::new(doc), all);
         }
         self.live = Live { flat, seen, places, stale };
+        let past = self.views.entry(self.path.clone()).or_default();
+        if let Some(now) = self.level.viewed.filter(|v| past.last() != Some(v)) {
+            past.push(now);
+            if past.len() > 100 {
+                past.remove(0);
+            }
+        }
         self.foretell();
     }
 
@@ -687,17 +708,13 @@ impl App {
                 self.graph.select_all(self.level.nodes.keys().copied().filter(linked));
             }
             Cmd::ApplyView => {
-                if let Some(after) = self.level.viewed.filter(|_| self.shown.is_some()) {
-                    if !self.stretch.linked {
-                        self.log("warn  the node uses one curve for all channels".into(), WARN);
-                    }
-                    if self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() }) {
-                        // Or the image would be stretched twice. Where it is known to be linear, the view
-                        // finds out by itself that it no longer is.
-                        if self.linear(after) != Some(true) {
-                            self.stretch.mode = Mode::Linear;
-                        }
-                    }
+                if let Some(after) = self.level.viewed.filter(|_| self.shown.is_some())
+                    && self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() })
+                    // Or the image would be stretched twice. Where it is known to be linear, the view finds out
+                    // by itself that it no longer is.
+                    && self.linear(after) != Some(true)
+                {
+                    self.stretch.mode = Mode::Linear;
                 }
             }
             Cmd::Add(kind) => {
@@ -705,11 +722,11 @@ impl App {
             }
             Cmd::View | Cmd::Bypass | Cmd::Freeze => {
                 if let Some(id) = selected {
-                    self.edit(match cmd {
-                        Cmd::View => Edit::View(id),
-                        Cmd::Bypass => Edit::Bypass(id),
-                        _ => Edit::Freeze(id),
-                    });
+                    match cmd {
+                        Cmd::View => self.toggle_view(id),
+                        Cmd::Bypass => _ = self.edit(Edit::Bypass(id)),
+                        _ => _ = self.edit(Edit::Freeze(id)),
+                    }
                 }
             }
             Cmd::Template => selected.into_iter().for_each(|id| self.template(id)),
@@ -750,9 +767,12 @@ impl App {
             Cmd::Cancel if self.full.is_some() => self.fill_window(false),
             Cmd::Cancel => self.engine.cancel(),
             Cmd::Exit => self.leave(ctx, Leave::Exit),
-            Cmd::Linked => {
-                self.stretch.linked ^= true;
-                self.changed_at = Some(self.frame_start);
+            Cmd::PreviewSelected => {
+                self.settings.preview_selected ^= true;
+                if let Err(e) = self.settings.save() {
+                    self.log(format!("error {e}"), ERROR);
+                }
+                self.followed = None;
             }
             Cmd::ZoomIn => self.view.set_zoom(self.view.zoom * 1.25, Vec2::ZERO),
             Cmd::ZoomOut => self.view.set_zoom(self.view.zoom / 1.25, Vec2::ZERO),
@@ -819,6 +839,49 @@ impl App {
         }
     }
 
+    /// V shows a node, and on the viewed node it goes back to the one before.
+    fn toggle_view(&mut self, id: NodeId) {
+        self.followed = self.graph.selected; // the flag counts more than the selection
+        if self.level.viewed != Some(id) {
+            self.edit(Edit::View(id));
+            return;
+        }
+        let past = self.views.entry(self.path.clone()).or_default();
+        past.pop();
+        let mut before = None;
+        while let Some(last) = past.pop() {
+            if last != id && self.level.nodes.get(&last).is_some_and(|n| n.output().is_some()) {
+                before = Some(last);
+                break;
+            }
+        }
+        match before {
+            Some(before) => _ = self.edit(Edit::View(before)),
+            None => {
+                past.push(id);
+                self.log("no other node was viewed before this one".into(), QUIET);
+            }
+        }
+    }
+
+    /// With Preview Selected, views a node that was just selected. That is no step to undo.
+    fn follow_selection(&mut self) {
+        let picked = std::mem::take(&mut self.graph.picked);
+        if !picked && self.graph.selected == self.followed {
+            return;
+        }
+        self.followed = self.graph.selected;
+        let shows = |id: &NodeId| {
+            let image = matches!(self.level.nodes.get(id).and_then(|n| n.output()), Some(Ty::Image | Ty::Mask));
+            image && self.level.has_image(*id) && self.level.viewed != Some(*id)
+        };
+        if let Some(id) = self.followed.filter(|_| self.settings.preview_selected).filter(shows) {
+            self.history.look(&mut self.doc, &self.path, id);
+            self.refresh();
+            self.ctx.request_repaint();
+        }
+    }
+
     /// Puts the REF flag on a node, or back to its usual place. A/B stays on or off.
     fn template(&mut self, id: NodeId) {
         let path = join(&self.path, id);
@@ -870,9 +933,9 @@ impl App {
         self.against = Some(nodes[to].clone()).filter(|p| self.usual_reference().as_ref() != Some(p));
     }
 
-    /// The selected node and its input, if it can show a region. Without a selected one, the viewed node.
+    /// The viewed node and its input, if it can show a region.
     fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
-        let id = self.graph.selected.or(self.level.viewed)?;
+        let id = self.level.viewed?;
         self.level.nodes.get(&id).filter(|n| n.kind.previews())?;
         Some((id, self.level.before(id)?))
     }
@@ -943,6 +1006,11 @@ impl App {
         }
         if several {
             self.go(vec![], None); // where all of them show
+        }
+        // Maybe it was installed in the meantime.
+        let back = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
+        if back && self.starnet.is_none() && self.starnet_sought && !self.args.bench {
+            self.seek_starnet(ctx);
         }
         while let Some(m) = self.engine.poll() {
             self.receive(m);
@@ -1185,6 +1253,7 @@ impl App {
             if n.kind == Kind::StarNet && n.result.is_none() {
                 state = State::DepthWarn;
             }
+            let no_tool = n.kind == Kind::StarNet && self.starnet_sought && self.starnet.is_none();
             if n.is_merged() {
                 state = State::Merged;
             }
@@ -1192,7 +1261,14 @@ impl App {
                 state = State::Stale;
             }
             let empty = n.kind == Kind::Read && n.path().as_os_str().is_empty(); // it waits for a file
-            if let Some(e) = error(&path).filter(|_| !empty) {
+            if no_tool {
+                state = State::NoTool;
+                if n.result.is_none() {
+                    detail = "the StarNet2 program was not found".into();
+                }
+                tip += "\nStarNet2 was not found. The properties say how to get it.";
+            }
+            if let Some(e) = error(&path).filter(|_| !empty && !no_tool) {
                 tip = format!("{}\n{e}", n.name);
                 (state, detail) = (State::Error, e.clone());
             }
@@ -1375,6 +1451,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.run_bench(&ctx, dt, frame.info().cpu_usage.map(|s| s * 1e3));
         self.run_screenshot(&ctx);
+        self.follow_selection();
         self.request();
         self.follow_data();
         self.look_at_files(&ctx);
@@ -1590,6 +1667,11 @@ impl App {
         self.graph_rect = ui.available_rect_before_wrap();
         let edits = self.graph.ui(ui);
         self.run_edits(ui.ctx(), edits);
+        if let Some(id) = self.graph.flagged.take() {
+            self.toggle_view(id);
+            ui.ctx().request_repaint();
+        }
+        self.follow_selection();
         if let Some((hook, at)) = self.graph.loose.filter(|_| self.search.is_none()) {
             let inside = !self.path.is_empty();
             let fits = |k: Kind| belongs(k, inside) && self.fits(k, hook);

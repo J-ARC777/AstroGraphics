@@ -14,12 +14,15 @@ pub struct Settings {
     pub grid: f32,
     /// The graph is in the middle, and the image at the bottom right.
     pub graph_first: bool,
+    /// A node that gets selected is viewed, too.
+    pub preview_selected: bool,
 }
 
 const STARNET: &str = "starnet_program ";
 const SCALE: &str = "interface_scale ";
 const GRID: &str = "grid_opacity ";
 const LAYOUT: &str = "layout graph";
+const PREVIEW: &str = "preview selected";
 const USUAL_GRID: f32 = 0.15;
 pub const USUAL_SCALE: f32 = 0.87;
 pub const SCALES: [f32; 2] = [0.6, 2.0];
@@ -54,6 +57,7 @@ impl Settings {
             scale,
             grid,
             graph_first: text.lines().any(|l| l.trim() == LAYOUT),
+            preview_selected: text.lines().any(|l| l.trim() == PREVIEW),
         }
     }
 
@@ -75,6 +79,9 @@ impl Settings {
         let mut text = format!("{SCALE}{}\n{GRID}{}\n", self.scale, self.grid);
         if self.graph_first {
             text += &format!("{LAYOUT}\n");
+        }
+        if self.preview_selected {
+            text += &format!("{PREVIEW}\n");
         }
         if let Some(p) = &self.starnet {
             text += &format!("{STARNET}{}\n", p.display());
