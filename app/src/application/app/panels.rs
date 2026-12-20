@@ -16,7 +16,7 @@ impl App {
             for (name, items) in MENUS {
                 ui.menu_button(hotkey(name), |ui| {
                     ui.set_min_width(230.0);
-                    ui.spacing_mut().interact_size.y = 26.0;
+                    ui.spacing_mut().interact_size.y = 24.0;
                     if name == NODES
                         && let Some(kind) = kinds_menu(ui)
                     {
@@ -119,8 +119,9 @@ impl App {
         });
     }
 
-    pub(super) fn process_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
+    /// What runs now. It has a row of its own only while the console is closed.
+    pub(super) fn process(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.label(small("PROCESS").extra_letter_spacing(1.0));
             // Short cooks come and go with every slider move; showing them would only flicker.
@@ -148,7 +149,10 @@ impl App {
     }
 
     pub(super) fn console(&mut self, ui: &mut Ui) {
-        header(ui, "CONSOLE", |_| ());
+        header(ui, "CONSOLE", |ui| {
+            ui.add_space(10.0);
+            self.process(ui);
+        });
         Panel::bottom("prompt")
             .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.prompt(ui));
@@ -291,7 +295,7 @@ impl App {
         header(ui, "PROPERTIES", |_| ());
         let (mut edits, mut ask, mut enter) = (vec![], None, None);
         let body = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.spacing_mut().item_spacing.y = 7.0;
             let Some((id, node)) = self.graph.selected.and_then(|i| Some((i, self.level.nodes.get(&i)?))) else {
                 ui.label(quiet("Select a node"));
                 return;
@@ -552,7 +556,7 @@ impl App {
     pub(super) fn viewer_help(&mut self, ui: &mut Ui, viewer: Rect) {
         let ctx = ui.ctx().clone();
         if self.shown.is_none() {
-            let at = Rect::from_center_size(viewer.center() + vec2(0.0, 40.0), vec2(160.0, 32.0));
+            let at = Rect::from_center_size(viewer.center() + vec2(0.0, 40.0), vec2(130.0, 26.0));
             if self.hint == WELCOME && ui.put(at, egui::Button::new("OPEN IMAGE…")).clicked() {
                 self.run(&ctx, Cmd::Open);
             }
@@ -576,17 +580,18 @@ impl App {
     pub(super) fn small_note(&mut self, ui: &mut Ui, viewer: Rect) {
         let Some((id, zoom)) = self.too_small() else { return };
         let text = format!("{} IS TOO FINE TO SEE AT {:.0}%", self.level.nodes[&id].name, zoom * 100.0);
-        if note(ui, viewer, viewer.bottom() - 48.0, "VIEW AT 100%", &text) {
+        if note(ui, viewer, viewer.bottom() - 42.0, "VIEW AT 100%", &text) {
             self.run(&ui.ctx().clone(), Cmd::Actual);
         }
     }
 
     pub(super) fn stretch_strip(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
             badge(ui, "VIEW STRETCH", WARN);
             let before = self.stretch.mode;
             egui::ComboBox::from_id_salt("mode")
-                .width(150.0)
+                .width(130.0)
                 .selected_text(if before == Mode::Linear { "LINEAR" } else { "AUTOSTRETCH" })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.stretch.mode, Mode::Linear, "LINEAR");
@@ -601,7 +606,7 @@ impl App {
                 changed = true;
             }
             let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
-            let wide = (ui.available_width() - 160.0).max(140.0);
+            let wide = (ui.available_width() - 130.0).max(140.0);
             let defaults = self.stretch.defaults();
             ui.allocate_ui(vec2(wide, 40.0), |ui| {
                 ui.vertical(|ui| {
@@ -750,7 +755,7 @@ fn note(ui: &mut Ui, viewer: Rect, top: f32, button: &str, text: &str) -> bool {
     // In the middle, as wide as it was in the last frame.
     let key = egui::Id::unique(("note", button));
     let width: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(540f32).min(viewer.width());
-    let at = Rect::from_min_size(pos2(viewer.center().x - width / 2.0, top), vec2(width.max(540.0), 40.0));
+    let at = Rect::from_min_size(pos2(viewer.center().x - width / 2.0, top), vec2(width.max(540.0), 34.0));
     let at = at.intersect(viewer);
     let layout = egui::Layout::top_down(egui::Align::Min);
     let frame = Frame::NONE.fill(PANEL).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(8, 4));

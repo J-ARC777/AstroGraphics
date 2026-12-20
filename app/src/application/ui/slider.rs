@@ -93,8 +93,8 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
         let key = key.with("fine");
         let fine_on = s.can_be_fine() && ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
         // Where there is no room for the switch, Shift still works.
-        let switch = s.can_be_fine() && ui.available_width() > 165.0;
-        let width = (ui.available_width() - if switch { 118.0 } else { 80.0 }).max(40.0);
+        let switch = s.can_be_fine() && ui.available_width() > 155.0;
+        let width = (ui.available_width() - if switch { 106.0 } else { 70.0 }).max(40.0);
         change = change.or(rail(ui, width, v, s, fine_on));
         let mut n = v;
         let decimals = s.decimals + fine_on as usize;
@@ -124,7 +124,7 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
 pub fn rail(ui: &mut Ui, width: f32, v: f32, s: Slide, fine: bool) -> Option<Change> {
     let height = ui.spacing().interact_size.y;
     let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
-    let knob = vec2(16.0_f32.min(height - 2.0), 20.0_f32.min(height - 2.0));
+    let knob = vec2(14.0_f32.min(height - 2.0), 18.0_f32.min(height - 2.0));
     let (left, long) = (r.left() + knob.x / 2.0, r.width() - knob.x);
     let state = resp.id.with("held");
     let here = s.place(v);
@@ -169,26 +169,26 @@ pub fn rail(ui: &mut Ui, width: f32, v: f32, s: Slide, fine: bool) -> Option<Cha
     let p = ui.painter();
     let is_fine = sight != [0.0, 1.0];
     let shown = if let Some(Change::To(v)) = change { s.place(v) } else { here };
-    let mid = if is_fine && height > 24.0 { r.center().y - 3.0 } else { r.center().y };
+    let mid = if is_fine && height > 20.0 { r.center().y - 3.0 } else { r.center().y };
     let line = Rect::from_min_max(pos2(r.left(), mid - 4.0), pos2(r.right(), mid + 4.0));
     let x = at(shown, sight);
     p.rect_filled(line, 2.0, RAISED);
     if is_fine {
         // Only a part of the range is in sight, so a bar from its start would say something wrong.
         p.hline(line.x_range(), mid, Stroke::new(2.0, BORDER_STRONG));
-        if height > 24.0 {
+        if height > 20.0 {
             for (place, x, align) in
                 [(sight[0], r.left(), Align2::LEFT_BOTTOM), (sight[1], r.right(), Align2::RIGHT_BOTTOM)]
             {
                 let text = format!("{}", round(s.scale.value(place, s.min, s.max), s.decimals + 1));
-                p.text(pos2(x, r.bottom() + 3.0), align, text, regular(9.5), QUIET);
+                p.text(pos2(x, r.bottom() + 5.0), align, text, regular(9.5), QUIET);
             }
         }
     } else {
         p.rect_filled(line.with_max_x(x), 2.0, TEXT);
     }
     let hot = resp.hovered() || now.is_some();
-    let grip = Rect::from_center_size(pos2(x, mid), vec2(knob.x, if is_fine { knob.y.min(17.0) } else { knob.y }));
+    let grip = Rect::from_center_size(pos2(x, mid), vec2(knob.x, if is_fine { knob.y.min(15.0) } else { knob.y }));
     let edge = Stroke::new(1.0, if hot { TEXT } else { TEXT.gamma_multiply(0.85) });
     p.rect(grip, CornerRadius::same(3), if hot { CHIP } else { RAISED }, edge, StrokeKind::Inside);
     if hot {
@@ -224,8 +224,8 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run_ui(input, |ui| {
-                ui.set_width(216.0);
-                match rail(ui, 216.0, v, s, fine) {
+                ui.set_width(214.0);
+                match rail(ui, 214.0, v, s, fine) {
                     Some(Change::To(n)) => v = n,
                     Some(Change::Reset) => v = s.default,
                     None => {}
@@ -235,9 +235,9 @@ mod tests {
         }
         out
     }
-    /// The middle of the knob at a place. The knob is 16 wide and travels 200.
+    /// The middle of the knob at a place. The knob is 14 wide and travels 200.
     fn x(place: f32) -> f32 {
-        8.0 + 200.0 * place
+        7.0 + 200.0 * place
     }
 
     #[test]

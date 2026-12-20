@@ -69,9 +69,9 @@ pub fn apply(ctx: &egui::Context) {
         ] {
             s.text_styles.insert(style, regular(size));
         }
-        s.spacing.button_padding = vec2(12.0, 5.0);
-        s.spacing.interact_size.y = 30.0;
-        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.spacing.button_padding = vec2(8.0, 2.0);
+        s.spacing.interact_size.y = 24.0;
+        s.spacing.item_spacing = vec2(6.0, 5.0);
         s.animation_time = 0.0;
         let v = &mut s.visuals;
         v.panel_fill = PANEL;
@@ -201,7 +201,7 @@ pub fn badge(ui: &mut Ui, label: &str, fill: Color32) {
 
 /// Panel header: 13 px, letter-spaced, quiet, with a divider under it.
 pub fn header<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let r = egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+    let r = egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.set_min_width(ui.available_width());
             ui.label(small(title).extra_letter_spacing(1.0));

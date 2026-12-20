@@ -1162,8 +1162,8 @@ impl eframe::App for App {
         let plain = |fill| Frame::NONE.fill(fill);
         let window = ui.available_size();
         self.sizes.follow(window);
-        Panel::top("menu").exact_size(28.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
-        Panel::bottom("status").exact_size(26.0).frame(bar(PANEL)).show(ui, |ui| self.status_bar(ui));
+        Panel::top("menu").exact_size(26.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
+        Panel::bottom("status").exact_size(24.0).frame(bar(PANEL)).show(ui, |ui| self.status_bar(ui));
         if self.show[2] {
             Panel::bottom("console").resizable(true).size_range(self.sizes.range(CONSOLE)).frame(plain(BG)).show(
                 ui,
@@ -1173,7 +1173,12 @@ impl eframe::App for App {
                 },
             );
         }
-        Panel::bottom("process").exact_size(40.0).frame(bar(PANEL)).show(ui, |ui| self.process_bar(ui));
+        if !self.show[2] {
+            Panel::bottom("process")
+                .exact_size(28.0)
+                .frame(bar(PANEL))
+                .show(ui, |ui| ui.horizontal_centered(|ui| self.process(ui)));
+        }
         if self.show[0] {
             Panel::left("filmstrip").resizable(true).size_range(self.sizes.range(FILMSTRIP)).frame(plain(PANEL)).show(
                 ui,
@@ -1219,7 +1224,7 @@ impl eframe::App for App {
                 },
             );
             Panel::bottom("stretch")
-                .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 6)))
+                .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 3)))
                 .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
             egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
                 let (names, waiting) = self.names();
