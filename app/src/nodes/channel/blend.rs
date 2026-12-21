@@ -4,7 +4,8 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "LAYER MERGE",
     group: "CHANNEL",
-    about: "Stacks layers on a base image. Each row has a blend mode, opacity and mask.",
+    about: "Stacks layers on a base image: B lies over A, C over both. Each row has a blend mode, opacity and mask. \
+            Color takes the color of the layer and the brightness of what is below it.",
     words: "layer blend merge composite screen add multiply layers",
     inputs: &[Ty::Image],
     channels: Channels::Most,
@@ -15,7 +16,7 @@ pub const NODE: Spec = Spec {
 };
 
 pub const MODES: &[&str] =
-    &["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Lighten", "Darken", "Difference"];
+    &["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Lighten", "Darken", "Difference", "Color"];
 
 fn layers(n: &Node) -> Vec<Layer> {
     let row = |i: usize| Layer {
@@ -29,6 +30,14 @@ fn layers(n: &Node) -> Vec<Layer> {
 }
 
 const CODE: &str = r"
+// The color of `b` with the brightness of `a`. Where that would go below zero, the color gets weaker.
+fn blend_color(a: vec3f, b: vec3f) -> vec3f {
+    let l = luminance(a);
+    let c = b + l - luminance(b);
+    let low = min(c.x, min(c.y, c.z));
+    if (low >= 0.0 || l <= 0.0) { return c; }
+    return l + (c - l) * l / (l - low);
+}
 fn pixel(a: vec3f, p: vec2u) -> vec3f {
     let b = other_image(p);
     switch u32($mode) { // order as in MODES
@@ -40,6 +49,7 @@ fn pixel(a: vec3f, p: vec2u) -> vec3f {
         case 6u: { return max(a, b); }
         case 7u: { return min(a, b); }
         case 8u: { return abs(a - b); }
+        case 9u: { return blend_color(a, b); }
         default: { return b; }
     }
 }

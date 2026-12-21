@@ -1,11 +1,11 @@
-//! Lum Range: selects a range of brightness.
+//! Luminance Mask: selects a range of brightness.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
-    name: "LUM RANGE",
+    name: "LUMINANCE MASK",
     group: "MASK",
     about: "Selects a range of brightness.",
-    words: "luminance luminosity threshold highlights shadows",
+    words: "lum range luma luminosity threshold highlights shadows",
     params: &[
         float("low", 0.0, 1.0, 0.2, 4),
         float("high", 0.0, 1.0, 1.0, 4),

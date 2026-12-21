@@ -200,7 +200,8 @@ fn every_blend_mode_and_mono_layers_work() {
         ],
     );
     let e = engine(1 << 30);
-    for (i, mode) in MODES.iter().enumerate() {
+    // Color mixes the channels, and has a test of its own.
+    for (i, mode) in MODES.iter().enumerate().filter(|m| *m.1 != "Color") {
         let d = if i == 4 { base.clone() } else { with(&base, &[set(4, 0, Value::Choice(i))]) };
         let f = |a: f32, b: f32| match *mode {
             "Normal" => b,
@@ -1836,4 +1837,55 @@ fn the_newer_nodes_do_their_job() {
     let i = at(50, 20);
     assert!((inverted.data[1][i] - (1.0 - img.data[1][i])).abs() < 1e-5);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_bypass_above_levels_gives_the_pixels_of_a_graph_without_that_node() {
+    let (f, _) = image("bypass-levels", [160, 90], 3);
+    let e = engine(1 << 30);
+    let (mut d, exposure) = only(&f, Kind::Exposure, &[("exposure", F(2.0))]);
+    let levels = d.add(Kind::Levels, Default::default());
+    let n = d.node_mut(levels).unwrap();
+    n.inputs[0] = Some(exposure);
+    (n.params[0], n.params[1], n.params[2]) = (F(0.1), F(1.4), F(0.8));
+    let (plain, alone) = only(&f, Kind::Levels, &[("black", F(0.1)), ("gamma", F(1.4)), ("white", F(0.8))]);
+    let want = render(&e, &plain, alone).unwrap().data;
+    let lit = render(&e, &d, levels).unwrap().data;
+    assert!(lit != want);
+    // The same engine, so what it keeps from before is there.
+    d.node_mut(exposure).unwrap().bypass = true;
+    assert_eq!(render(&e, &d, levels).unwrap().data, want);
+    d.node_mut(exposure).unwrap().bypass = false;
+    assert_eq!(render(&e, &d, levels).unwrap().data, lit);
+}
+
+#[test]
+fn the_color_mode_keeps_the_brightness_below_it() {
+    let (f, below) = image("color-below", [64, 40], 3);
+    let (g, _) = image("color-above", [64, 40], 3);
+    let mut d = Doc::default();
+    let mut read = |f: &File| {
+        let id = d.add(Kind::Read, Default::default());
+        d.node_mut(id).unwrap().params[0] = Value::Path(f.0.clone());
+        id
+    };
+    let (a, above) = (read(&f), read(&g));
+    // Other colors than in the base.
+    let b = d.add(Kind::Hsl, Default::default());
+    d.node_mut(b).unwrap().inputs[0] = Some(above);
+    d.node_mut(b).unwrap().params[0] = Value::Float(90.0);
+    let id = d.add(Kind::Blend, Default::default());
+    let n = d.node_mut(id).unwrap();
+    n.params[0] = Value::Choice(MODES.iter().position(|m| *m == "Color").unwrap());
+    (n.inputs[0], n.inputs[1]) = (Some(a), Some(b));
+    let out = render(&engine(1 << 30), &d, id).unwrap();
+    let light = |data: &[Vec<f32>], i: usize| 0.2126 * data[0][i] + 0.7152 * data[1][i] + 0.0722 * data[2][i];
+    let mut other = 0.0f32;
+    for i in 0..64 * 40 {
+        assert!((light(&out.data, i) - light(&below.data, i)).abs() < 1e-4, "pixel {i}");
+        let below_zero = light(&below.data, i) > 0.0 && (0..3).any(|c| out.data[c][i] < -1e-4);
+        assert!(!below_zero, "pixel {i}");
+        other = other.max((out.data[0][i] - below.data[0][i]).abs());
+    }
+    assert!(other > 0.01, "the color is another one");
 }

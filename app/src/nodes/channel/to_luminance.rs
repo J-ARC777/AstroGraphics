@@ -51,9 +51,9 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
     let w = weights(n);
     ui.label(quiet(format!("{:.4} R + {:.4} G + {:.4} B", w[0], w[1], w[2])));
     let sum: f32 = w.iter().sum();
-    if (sum - 1.0).abs() > 5e-4 {
-        ui.label(quiet(format!("The weights add up to {sum:.3}, so the brightness changes.")));
-    }
+    // Always there and always as long, or the sliders below would jump away from the mouse.
+    let same = (sum - 1.0).abs() < 5e-4;
+    ui.label(quiet(format!("sum {sum:.3}: {}", if same { "brightness stays" } else { "brightness changes" })));
     vec![]
 }
 

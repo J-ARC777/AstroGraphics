@@ -420,12 +420,12 @@ Darkens or brightens the edges, also to correct a lens.
 
 ## CROP
 
-Cuts the image to a rectangle.
+Cuts the image to a rectangle, of any shape or with a ratio of width to height.
 
 - Console name: `crop`
 - In: image
 - Out: image, with the channels of its input
-- Search words: geometry frame trim
+- Search words: geometry frame trim aspect ratio square
 
 | Parameter | Values |
 | --- | --- |
@@ -433,6 +433,7 @@ Cuts the image to a rectangle.
 | top | 0.0000 to 1.0000, default 0.0000 |
 | right | 0.0000 to 1.0000, default 1.0000 |
 | bottom | 0.0000 to 1.0000, default 1.0000 |
+| ratio | Free / Original / 1:1 / 5:4 / 4:3 / 3:2 / 16:9 / 21:9 / 4:5 / 3:4 / 2:3 / 9:16; default free |
 
 ## ROTATE
 

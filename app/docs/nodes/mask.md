@@ -2,14 +2,14 @@
 
 [All nodes](README.md)
 
-## LUM RANGE
+## LUMINANCE MASK
 
 Selects a range of brightness.
 
-- Console name: `lum_range`
+- Console name: `luminance_mask`
 - In: image
 - Out: mask, mono
-- Search words: luminance luminosity threshold highlights shadows
+- Search words: lum range luma luminosity threshold highlights shadows
 
 | Parameter | Values |
 | --- | --- |

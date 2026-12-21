@@ -4,7 +4,7 @@
 
 ## LAYER MERGE
 
-Stacks layers on a base image. Each row has a blend mode, opacity and mask.
+Stacks layers on a base image: B lies over A, C over both. Each row has a blend mode, opacity and mask. Color takes the color of the layer and the brightness of what is below it.
 
 - Console name: `layer_merge`
 - In: image, one image and mask more for each row
@@ -14,7 +14,7 @@ Stacks layers on a base image. Each row has a blend mode, opacity and mask.
 
 | Parameter | Values |
 | --- | --- |
-| mode | Normal / Add / Subtract / Multiply / Screen / Overlay / Lighten / Darken / Difference; default normal |
+| mode | Normal / Add / Subtract / Multiply / Screen / Overlay / Lighten / Darken / Difference / Color; default normal |
 | opacity | 0.00 to 1.00, default 1.00 |
 
 ## CHANNEL EXTRACT

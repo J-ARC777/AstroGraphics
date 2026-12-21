@@ -332,6 +332,7 @@ impl Kind {
             "extract_channel" => "channel_extract",
             "mask_merge" => "combine_mask",
             "layer_blend" => "layer_merge",
+            "lum_range" => "luminance_mask",
             id => id,
         };
         KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id)

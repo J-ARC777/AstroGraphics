@@ -15,7 +15,7 @@ use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -363,7 +363,7 @@ mod tests {
         let head = format!("{HEAD} {VERSION}");
         for (from, to) in [
             (head.as_str(), "hello"),
-            (&head, "node-editor project 6"),
+            (&head, "node-editor project 7"),
             ("node 1 exposure", "node 0 exposure"),
             ("node 1 exposure", "node 1 teapot"),
             ("node 1 exposure", "node x exposure"),
