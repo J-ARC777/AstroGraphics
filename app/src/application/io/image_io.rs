@@ -410,13 +410,9 @@ pub fn free(path: &Path) -> PathBuf {
     std::iter::once(path.to_path_buf()).chain(more).find(|p| !p.exists()).unwrap()
 }
 
+/// The images beside a file, for the filmstrip.
 pub fn list_folder(path: &Path) -> Vec<PathBuf> {
-    let Some(dir) = path.parent() else { return vec![] };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect())
-        .unwrap_or_default();
-    v.sort();
+    let mut v = path.parent().map(crate::application::sequence::images).unwrap_or_default();
     v.truncate(5000);
     v
 }

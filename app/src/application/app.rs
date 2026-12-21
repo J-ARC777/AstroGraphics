@@ -44,9 +44,11 @@ mod panels;
 mod prefs;
 mod recipes;
 mod script;
+mod sequences;
 mod sizes;
 mod strip;
 
+use sequences::Sweep;
 use sizes::*;
 use strip::Strip;
 
@@ -117,6 +119,10 @@ pub struct App {
     errors: HashMap<Vec<NodeId>, (String, bool)>,
     /// Key of the pixels each Write node last exported.
     written: HashMap<NodeId, u64>,
+    /// The same for exports of whole sequences.
+    swept: HashMap<NodeId, u64>,
+    /// The images of each sequence, in order.
+    rolls: HashMap<crate::application::sequence::Roll, Vec<PathBuf>>,
     /// The last log line is an edit that the current gesture may still change.
     log_open: bool,
     /// The console scrolls down to a new line.
@@ -243,11 +249,13 @@ fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
 enum Pick {
     /// Into a Read File node, given by its path, or as a subgraph of its own.
     Open(Option<Vec<NodeId>>),
-    /// Where a Write node puts its files; then exports.
+    /// Where a Write node puts its files.
     Folder {
         node: NodeId,
-        export: bool,
+        then: Then,
     },
+    /// The folder of a new sequence.
+    Sequence,
     Project,
     SaveProject,
     /// A color lookup table for the node at this path.
@@ -256,9 +264,22 @@ enum Pick {
     StarNet(Option<Vec<NodeId>>),
 }
 
+/// What follows when a folder was chosen.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Nothing,
+    Export,
+    ExportAll,
+}
+
 /// What other threads report back.
 enum Done {
     Picked(Pick, PathBuf),
+    /// The first image of a new sequence, and its place in the graph.
+    Sequence(PathBuf, Option<egui::Pos2>),
+    /// The images of a sequence.
+    Images(crate::application::sequence::Roll, Vec<PathBuf>),
+    Lists(Sweep),
     Dismissed,
     Listed(Vec<PathBuf>),
     Info(PathBuf, Option<image_io::Info>),
@@ -381,6 +402,8 @@ impl App {
             lower: false,
             errors: HashMap::new(),
             written: HashMap::new(),
+            swept: HashMap::new(),
+            rolls: HashMap::new(),
             log_open: false,
             log_grew: false,
             renaming: None,
@@ -537,7 +560,7 @@ impl App {
 
     /// Reads the headers of files that are new in the graph, on another thread.
     fn look_at_files(&mut self, ctx: &egui::Context) {
-        let reads = self.live.seen.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
+        let reads = self.live.seen.nodes.values().filter(|n| n.kind.reads()).map(|n| n.path().to_path_buf());
         let new = |p: &PathBuf| !p.as_os_str().is_empty() && !self.files.contains_key(p);
         for path in reads.filter(new).collect::<std::collections::HashSet<_>>() {
             self.files.insert(path.clone(), None);
@@ -638,7 +661,7 @@ impl App {
     /// Everything that changes the graph goes through here.
     fn edit_at(&mut self, path: Vec<NodeId>, edit: Edit) -> bool {
         use Edit::*;
-        let path = if matches!(edit, Import(_, None)) { vec![] } else { path };
+        let path = if matches!(edit, Import(_, None) | Sequence(_, None)) { vec![] } else { path };
         let here = path == self.path;
         if matches!(edit, View(_)) {
             self.pin = None; // whoever asks for a node wants to see it
@@ -670,7 +693,8 @@ impl App {
             self.log(format!("error {}", crate::application::ui::graph_view::NO_MASK), ERROR);
             return false;
         }
-        let folds = matches!(edit, Merge { bake: false, .. } | Add { kind: Kind::Group, .. } | Import(..));
+        let folds =
+            matches!(edit, Merge { bake: false, .. } | Add { kind: Kind::Group, .. } | Import(..) | Sequence(..));
         let added = here
             && matches!(
                 edit,
@@ -681,6 +705,7 @@ impl App {
                     | Duplicate(_)
                     | Merge { .. }
                     | Import(..)
+                    | Sequence(..)
                     | Frame { .. }
             );
         // A new node is shown as soon as it has an image.
@@ -772,13 +797,16 @@ impl App {
             Cmd::Syntax => expr::syntax().into_iter().for_each(|l| self.log(l, QUIET)),
             Cmd::Keys => self.keys.open ^= true,
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
-            Cmd::Export => {
+            Cmd::ImportSequence => self.pick_file(ctx, Pick::Sequence),
+            Cmd::Image(by) => self.step_image(ctx, by as i64),
+            Cmd::Export | Cmd::ExportAll => {
                 let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
                 match selected
                     .filter(|_| self.path.is_empty())
                     .filter(write)
                     .or_else(|| self.doc.nodes.keys().copied().find(write))
                 {
+                    Some(id) if cmd == Cmd::ExportAll => self.export_all(ctx, id),
                     Some(id) => self.export(ctx, id),
                     None => self.log("error the graph has no Write node".into(), ERROR),
                 }
@@ -889,6 +917,7 @@ impl App {
             Cmd::Clear => self.log.clear(),
             Cmd::Reload => {
                 self.files.clear();
+                self.look_again(ctx);
                 self.strip.thumbs.forget();
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
@@ -1104,7 +1133,7 @@ impl App {
     fn usual_reference(&self) -> Option<Vec<NodeId>> {
         let (seen, place) = (&self.live.seen, &self.live.places.place);
         let source = self.subject_id().and_then(|v| seen.chain(v).pop());
-        let read = |i: &NodeId| seen.nodes[i].kind == Kind::Read;
+        let read = |i: &NodeId| seen.nodes[i].kind.reads();
         // Something merged can hold its own file. It is as far back as one can look then.
         let ends = source.filter(|i| read(i) || seen.nodes[i].is_merged());
         let first = || place.iter().filter(|(i, _)| seen.nodes.get(i).is_some_and(|_| read(i))).map(|(_, p)| p).min();
@@ -1223,15 +1252,21 @@ impl App {
         self.history.end_gesture();
         let line = cli::parse(&self.level, text, self.middle());
         // Graph commands write their own line.
-        if !matches!(line, Ok(Line::Edit(_) | Line::Cmd(Cmd::Undo | Cmd::Redo) | Line::Export(_) | Line::Run(_))) {
+        if !matches!(
+            line,
+            Ok(Line::Edit(_) | Line::Cmd(Cmd::Undo | Cmd::Redo) | Line::Export(_) | Line::ExportAll(_) | Line::Run(_))
+        ) {
             self.log(format!("> {text}"), TEXT);
         }
         match line {
+            Ok(Line::Edit(Edit::Sequence(path, at))) => self.import_sequence(ctx, path, at),
             Ok(Line::Edit(e)) => self.run_edits(ctx, vec![e]),
             Ok(Line::Cmd(c)) => self.run(ctx, c),
             Ok(Line::Open(p)) => self.open_any(ctx, p),
             Ok(Line::SaveAs(p)) => self.save(ctx, Some(p)),
             Ok(Line::Export(id)) => self.export_node(ctx, id),
+            Ok(Line::ExportAll(id)) => self.export_all(ctx, id),
+            Ok(Line::Image(n)) => self.go_to_image(ctx, n),
             Ok(Line::Run(id)) => self.run_starnet(ctx, id),
             Ok(Line::Recipe(name, after)) => self.recipe_line(ctx, &name, after),
             Ok(Line::SaveRecipe(name)) => self.save_recipe(&name),
@@ -1272,6 +1307,9 @@ impl App {
         }
         // Maybe it was installed in the meantime.
         let back = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
+        if back && !self.args.bench {
+            self.look_again(ctx);
+        }
         if back && self.starnet.is_none() && self.starnet_sought && !self.args.bench {
             self.seek_starnet(ctx);
         }
@@ -1380,6 +1418,22 @@ impl App {
                 self.log(format!("bake {name} · 32F · {} · {seconds:.2} s", path.display()), TEXT);
                 frozen.store(path);
                 self.baking.retain(|f| f.file().is_none());
+            }
+            Msg::Skipped { file, text } => {
+                let file = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.log(format!("error {file}: {text}"), ERROR);
+            }
+            Msg::Swept { node, key, folder, written, count, stopped, seconds } => {
+                let done = format!("{written} of {count} images to {} · {}", folder.display(), duration(seconds));
+                if stopped {
+                    self.log(format!("export stopped after {done}"), WARN);
+                } else if written < count {
+                    self.log(format!("warn  wrote {done}"), WARN);
+                } else {
+                    self.swept.insert(node, key);
+                    let time = duration(seconds);
+                    self.log(format!("write {count} images to {} · {time}", folder.display()), TEXT);
+                }
             }
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
@@ -1520,6 +1574,11 @@ impl App {
             if n.is_merged() {
                 detail = format!("BAKED · {detail}");
             }
+            if (n.kind == Kind::Sequence || n.is_live_group())
+                && let Some(turn) = self.turn_label(&path)
+            {
+                detail = format!("{turn} · {detail}");
+            }
             let quiet = matches!(n.kind, Kind::Dot | Kind::Frame);
             let mut tip = if quiet { String::new() } else { format!("{}\n{detail}", n.name) };
             if let Some(c) = cooked.filter(|_| !quiet && !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
@@ -1528,13 +1587,14 @@ impl App {
             }
             // Only what makes one wait is worth a place on the node.
             let took = self.took.get(&flat).copied().filter(|_| n.result.is_some());
-            let slow = took.or(cooked.filter(|_| n.kind != Kind::Read).map(|c| c.ms / 1e3).filter(|s| *s >= 1.0));
+            let slow = took.or(cooked.filter(|_| !n.kind.reads()).map(|c| c.ms / 1e3).filter(|s| *s >= 1.0));
             if let Some(s) = slow {
                 detail += &format!(" · {}", duration(s));
             }
             let mut state = State::Idle;
             if n.kind == Kind::Write && !n.path().as_os_str().is_empty() {
-                let current = self.written.get(&id) == Some(&Keys::of(&self.live.flat, id));
+                let current = self.written.get(&id) == Some(&Keys::of(&self.live.flat, id))
+                    || self.swept.get(&id).is_some_and(|k| *k == sequences::without_images(&self.live.flat, id));
                 state = if current { State::Idle } else { State::Stale };
             }
             if n.kind == Kind::StarNet && n.result.is_none() {
@@ -1547,7 +1607,7 @@ impl App {
             if self.live.stale.contains(&path) {
                 state = State::Stale;
             }
-            let empty = n.kind == Kind::Read && n.path().as_os_str().is_empty(); // it waits for a file
+            let empty = n.kind.reads() && n.path().as_os_str().is_empty(); // it waits for a file
             if no_tool {
                 state = State::NoTool;
                 if n.result.is_none() {
@@ -1861,6 +1921,7 @@ impl eframe::App for App {
         self.request();
         self.follow_data();
         self.look_at_files(&ctx);
+        self.look_at_folders(&ctx);
         self.fill_canvas();
         if self.memory_at.elapsed().as_secs() >= 2 {
             self.memory = win::memory_gb();
@@ -2188,6 +2249,7 @@ impl App {
             self.changed_at,
             &self.latency,
         );
+        self.pager_in_viewer(ui, room);
         self.small_note(ui, room);
         self.viewer_help(ui, room);
     }
@@ -2327,7 +2389,7 @@ impl App {
                 if kind == Kind::Dot {
                     return socket.is_some_and(|s| s != Ty::Data);
                 }
-                let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels.of_new(kind) == Some(1);
+                let one = (kind.reads() || kind == Kind::Input) || kind.spec().channels.of_new(kind) == Some(1);
                 fits && (socket != Some(Ty::Mask) || one)
             }
         }

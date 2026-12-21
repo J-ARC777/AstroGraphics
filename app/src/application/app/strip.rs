@@ -235,7 +235,7 @@ impl App {
             }
             None => {}
         }
-        if let Some(p) = load {
+        if let Some(p) = load.filter(|p| !self.show_file(ui.ctx(), p)) {
             self.open(ui.ctx(), None, p);
         }
     }
@@ -331,7 +331,7 @@ impl App {
         let Some(path) = self.strip.carry.clone() else { return };
         let Some(at) = ctx.pointer_latest_pos() else { return };
         let on_graph = self.graph_rect.contains(at);
-        let read = |id: &NodeId| self.level.nodes.get(id).is_some_and(|n| n.kind == Kind::Read);
+        let read = |id: &NodeId| self.level.nodes.get(id).is_some_and(|n| n.kind.reads());
         let node = self.graph.node_under(self.graph_rect, at).filter(|_| on_graph).filter(read);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.strip.carry = None;

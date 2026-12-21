@@ -185,7 +185,9 @@ impl App {
             let place = self.live.places.place.get(&job.node).and_then(|p| p.split_last());
             let node = place.and_then(|(id, above)| self.doc.level(above)?.nodes.get(id));
             let name = node.map_or("", |n| &n.name);
-            ui.label(small(format!("{} {name} · RUNNING", job.verb)).color(FOCUS));
+            let part = self.status.sweep.filter(|s| s.0 == job.node);
+            let part = part.map_or(String::new(), |(_, done, count)| format!(" · IMAGE {} OF {count}", done + 1));
+            ui.label(small(format!("{} {name}{part} · RUNNING", job.verb)).color(FOCUS));
             ui.with_layout(rtl(), |ui| {
                 if ui.button("CANCEL").clicked() {
                     self.engine.cancel();
@@ -288,7 +290,7 @@ impl App {
 
     fn properties_of(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
-        let (mut edits, mut ask, mut enter) = (vec![], None, None);
+        let (mut edits, mut ask, mut enter, mut turn) = (vec![], None, None, None);
         let mut view = None;
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
@@ -372,7 +374,13 @@ impl App {
                 ui.label(small(crate::application::ui::graph_view::NO_COLORS).color(WARN));
             }
             ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            if node.kind == Kind::Write && self.sweep_button(ui, id) {
+                ask = Some(Ask::ExportAll(id));
+            }
             self.about_file(ui, id, node);
+            if node.kind == Kind::Sequence {
+                turn = self.about_sequence(ui, id);
+            }
             let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
             // A baked node is an image. All it offers is the way back, and an update when it is out of date.
@@ -462,6 +470,9 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
         let ctx = ui.ctx().clone();
         self.run_edits(&ctx, edits);
+        if let Some((ids, to)) = turn {
+            self.show_image(&ctx, &ids, to);
+        }
         if let Some(id) = view {
             self.toggle_view(id);
         }
@@ -473,8 +484,9 @@ impl App {
                 self.pick_file(&ctx, Pick::Lut(join(&self.path, id)))
             }
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
-            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, export: false }),
+            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, then: Then::Nothing }),
             Some(Ask::Export(id)) => self.export(&ctx, id),
+            Some(Ask::ExportAll(id)) => self.export_all(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
             Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
             None => {}
@@ -596,7 +608,7 @@ impl App {
 
     /// What a file holds, or where one will go.
     fn about_file(&self, ui: &mut Ui, id: NodeId, node: &crate::application::graph::doc::Node) {
-        if let (Kind::Read, Some(Some(f))) = (node.kind, self.files.get(node.path())) {
+        if let (true, Some(Some(f))) = (node.kind.reads(), self.files.get(node.path())) {
             let colors = if f.channels == 1 { "MONO" } else { "RGB" };
             ui.label(quiet(format!("{colors} · {} · {} × {}", f.depth, f.size[0], f.size[1])));
             if node.choice(1) == 0 {

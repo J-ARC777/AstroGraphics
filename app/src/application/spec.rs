@@ -355,6 +355,11 @@ impl Kind {
         self.spec().params
     }
 
+    /// Its image comes from a file.
+    pub fn reads(self) -> bool {
+        matches!(self.spec().work, Work::Read)
+    }
+
     /// The result has another size, or its pixels are in other places.
     pub fn moves_pixels(self) -> bool {
         matches!(self.spec().work, Work::Geometry(_))

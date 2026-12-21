@@ -16,6 +16,8 @@ pub enum Ask {
     /// Choose where a Write node puts its files.
     Folder(NodeId),
     Export(NodeId),
+    /// Export every image of a sequence.
+    ExportAll(NodeId),
     /// Run StarNet.
     Run(NodeId),
     /// Choose the StarNet program.
@@ -196,8 +198,16 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 ui.horizontal(|ui| {
                     ui.label(quiet(format!("{:<10}", p.name)));
                     let mut now = text.clone();
-                    let field = egui::TextEdit::singleline(&mut now).hint_text("after the image");
-                    let tip = "Without an ending it becomes a TIFF. Or end it with .fits, .png or .jpg.";
+                    let (hint, tip) = match n.kind {
+                        Kind::Sequence => (
+                            "all images",
+                            "Only images with this in their name, such as ha or .fits. Of several words each must be in it.",
+                        ),
+                        _ => {
+                            ("after the image", "Without an ending it becomes a TIFF. Or end it with .fits, .png or .jpg.")
+                        }
+                    };
+                    let field = egui::TextEdit::singleline(&mut now).hint_text(hint);
                     ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
                     now.retain(in_name);
                     if now != *text {

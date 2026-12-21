@@ -16,6 +16,21 @@ Loads a TIFF, FITS, PNG or JPG image.
 | file | a file to read |
 | data | Auto / Linear / Normalized; default auto |
 
+## READ SEQUENCE
+
+Loads the images of a folder one at a time. The graph after it works on each: step through them, and EXPORT ALL on a Write node writes one file for every image. Opening one image picks its whole folder.
+
+- Console name: `read_sequence`
+- In: none
+- Out: image, with the channels of its input
+- Search words: open load import files folder frames batch series lights subs
+
+| Parameter | Values |
+| --- | --- |
+| file | a file to read |
+| data | Auto / Linear / Normalized; default auto |
+| only | a part of the file names; empty for all images |
+
 ## INPUT
 
 Inside a subgraph: brings in an image, mask or stars from outside.

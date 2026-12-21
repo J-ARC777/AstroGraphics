@@ -759,6 +759,52 @@ fn exports_are_identical_and_never_overwrite_a_source() {
 }
 
 #[test]
+fn a_sequence_is_exported_image_by_image() {
+    let folder = std::env::temp_dir().join(format!("astrographics-{}-frames", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut files = vec![];
+    for i in 1..=4 {
+        let (f, _) = image(&format!("frame-{i}"), [40 + i, 30], 1);
+        files.push(folder.join(format!("l_{i}.tif")));
+        std::fs::copy(&f.0, files.last().unwrap()).unwrap();
+    }
+    std::fs::write(&files[1], "not an image").unwrap();
+    let e = engine(1 << 30);
+    let start =
+        with(&Doc::starter(), &[Edit::Sequence(files[0].clone(), None), set(5, 0, Value::Path(folder.join("out")))]);
+    let ids = |d: &Doc| crate::application::graph::doc::sequences(&d.flat().0, 5);
+    let id = ids(&start).unwrap()[0];
+    let turns = || files.iter().map(|f| vec![(id, f.clone())]).collect::<Vec<_>>();
+    // Each image is what a Read File node with it gives, and the one that cannot be read stops nothing.
+    e.export_all(Arc::new(start.flat().0), 5, turns(), 7);
+    let Msg::Skipped { file, .. } = next(&e, LONG) else { panic!("expected a file that cannot be read") };
+    assert_eq!(file, files[1]);
+    let Msg::Swept { node: 5, key: 7, written: 3, count: 4, stopped: false, .. } = next(&e, LONG) else {
+        panic!("expected the end")
+    };
+    assert!(e.status().sweep.is_none() && e.status().queue.is_empty());
+    for i in [0, 2, 3] {
+        let one = with(&Doc::starter(), &[set(0, 0, Value::Path(files[i].clone()))]);
+        let want = render(&e, &one, 5).unwrap();
+        let got = image_io::read(&folder.join("out").join(format!("l_{}_edit.tif", i + 1)), &|_| Ok(())).unwrap();
+        assert!(got.size == want.size && got.data == want.data, "image {i}");
+    }
+    // A name of one's own gets numbers.
+    let named = with(&start, &[set(5, 1, Value::Expr("m42.fits".into()))]);
+    e.export_all(Arc::new(named.flat().0), 5, turns()[2..].to_vec(), 7);
+    let Msg::Swept { written: 2, .. } = next(&e, LONG) else { panic!("expected the end") };
+    assert!(folder.join("out/m42_001.fits").exists() && folder.join("out/m42_002.fits").exists());
+    // Finished pixels of one image have no place in the others.
+    let frozen = with(&start, &[Edit::Freeze(1)]);
+    assert!(ids(&frozen).unwrap_err().contains("one image"));
+    let starless = with(&start, &[Edit::Insert { kind: Kind::StarNet, after: 1 }]);
+    assert!(ids(&starless).unwrap_err().contains("one image at a time"));
+    let id = starless.last_added().unwrap();
+    assert_eq!(ids(&with(&starless, &[Edit::Bypass(id)])).unwrap().len(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn stretches_match_the_formulas_and_are_neutral_at_first() {
     let (f, img) = image("stretch", [101, 67], 3);
     let (m, mono) = image("stretch-mono", [64, 64], 1);
@@ -1439,7 +1485,7 @@ fn the_channels_are_as_foretold() {
         let (f, _) = image(&format!("foretold{channels}"), [64, 48], channels);
         let file = |_: &Path| Some(image_io::info(&f.0).unwrap().channels);
         let skip =
-            |k: &Kind| matches!(k, Kind::StarNet | Kind::Write | Kind::Read | Kind::Input | Kind::Output | Kind::Group);
+            |k: &Kind| k.reads() || matches!(k, Kind::StarNet | Kind::Write | Kind::Input | Kind::Output | Kind::Group);
         for kind in KINDS.into_iter().filter(|k| !skip(k) && k.spec().output.is_some_and(|o| o != Ty::Points)) {
             let (mut d, id) = only(&f, kind, &[]);
             let sockets = d.nodes[&id].sockets();

@@ -16,6 +16,10 @@ pub enum Line {
     Open(PathBuf),
     SaveAs(PathBuf),
     Export(NodeId),
+    /// Exports every image of a sequence.
+    ExportAll(NodeId),
+    /// Shows an image of the sequence, counted from 1.
+    Image(usize),
     /// Runs a StarNet node.
     Run(NodeId),
     /// Where the StarNet program is.
@@ -47,10 +51,11 @@ const USAGE: &[&str] = &[
     "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
     "disconnect <node>[:input]     splice <node> <from> <to>[:input]     place_on <type> x y <from> <to>[:input]",
     "import <image>     import \"<image>\" x y     output <node>",
+    "sequence <folder>     sequence \"<folder>\" x y     image <number>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
     "recipe <name> [after <node>]     save_recipe <name>     the selected nodes",
-    "open <file>     save <file>     export [node]",
+    "open <file>     save <file>     export [node]     export_all [node]",
 ];
 
 pub fn help() -> Vec<String> {
@@ -211,17 +216,15 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         }
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
-        "import" if !rest.is_empty() => {
+        "import" | "sequence" if !rest.is_empty() => {
             // A place comes after the quotes.
             let parts = rest.strip_prefix('"').and_then(|r| r.split_once('"'));
             let place = parts.and_then(|(path, after)| {
                 let (x, y) = after.trim().split_once(' ')?;
                 Some((path, pos2(x.parse().ok()?, y.trim().parse().ok()?)))
             });
-            match place {
-                Some((path, at)) => Edit::Import(path.into(), Some(at)),
-                None => Edit::Import(unquote(rest).into(), None),
-            }
+            let (path, at) = place.map_or((unquote(rest), None), |(path, at)| (path, Some(at)));
+            if verb == "import" { Edit::Import(path.into(), at) } else { Edit::Sequence(path.into(), at) }
         }
         "add_row" => Edit::AddRow(one()?),
         "remove_row" => {
@@ -308,6 +311,11 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "open" if !rest.is_empty() => return Ok(Line::Open(unquote(rest).into())),
         "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
         "export" => return one().map(Line::Export),
+        "export_all" => return one().map(Line::ExportAll),
+        "image" => {
+            count(1..=1)?;
+            return words[0].parse().map(Line::Image).map_err(|_| usage());
+        }
         _ => return Err(usage()),
     }))
 }
@@ -393,6 +401,8 @@ mod tests {
             Edit::Output(2),
             Edit::Import(r"D:\my images\m 42.tif".into(), None),
             Edit::Import(r"D:\my images\m 42.tif".into(), Some(pos2(-20.0, 300.0))),
+            Edit::Sequence(r"D:\my images\m 1.tif".into(), None),
+            Edit::Sequence(r"D:\my images\m 1.tif".into(), Some(pos2(-20.0, 300.0))),
             Edit::AddRow(4),
             Edit::RemoveRow { id: 4, row: 1 },
             Edit::DeleteAll(vec![1, 2]),
@@ -439,6 +449,10 @@ mod tests {
         );
         assert_eq!(line("open a b.tif"), Ok(Line::Open("a b.tif".into())));
         assert_eq!(line("export write_1"), Ok(Line::Export(5)));
+        assert_eq!(line("export_all write_1"), Ok(Line::ExportAll(5)));
+        assert_eq!(line("export_all"), Ok(Line::Cmd(Cmd::ExportAll)));
+        assert_eq!(line("image 12"), Ok(Line::Image(12)));
+        assert!(line("image next").is_err());
     }
 
     #[test]

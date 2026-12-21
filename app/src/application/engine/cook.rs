@@ -415,7 +415,7 @@ impl<'a> Cooker<'a> {
     /// The full size of a node's result. Loads the files above it, but cooks nothing.
     pub(super) fn size(&mut self, doc: &Doc, id: NodeId) -> Cook<[u32; 2]> {
         let Some((doc, id, node)) = resolve(doc, id) else { return Ok([1; 2]) };
-        if node.kind == Kind::Read {
+        if node.kind.reads() {
             let key = self.keys.key(doc, id);
             return Ok(self.load(key, node.path(), id)?.full);
         }
@@ -461,7 +461,7 @@ impl<'a> Cooker<'a> {
             return Err(Fail::Node(shown, "an input is not connected".into()));
         };
         let key = self.keys.key(doc, id);
-        if node.kind == Kind::Read {
+        if node.kind.reads() {
             let img = self.load(key, node.path(), id)?;
             return Ok(self.reduced(img));
         }

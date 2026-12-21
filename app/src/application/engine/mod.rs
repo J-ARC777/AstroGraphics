@@ -38,6 +38,7 @@ use crate::application::graph::doc::{Depths, Doc, Frozen, Keys, Kind, Node, Node
 use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Planes, Stats};
 use crate::application::math::{Mtf, median};
+use crate::application::sequence::numbered;
 use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, SAMPLING, Ty, Warp, Work};
 
 use cache::*;
@@ -235,6 +236,22 @@ pub enum Msg {
         export: bool,
     },
     Cancelled(&'static str),
+    /// One image of a sequence that could not be exported. The others go on.
+    Skipped {
+        file: PathBuf,
+        text: String,
+    },
+    /// The end of an export of a sequence.
+    Swept {
+        node: NodeId,
+        /// What was asked for with it.
+        key: u64,
+        folder: PathBuf,
+        written: usize,
+        count: usize,
+        stopped: bool,
+        seconds: f32,
+    },
     /// The answer to [`Engine::plot`], with the key that was asked for.
     Plot {
         key: u64,
@@ -284,6 +301,8 @@ pub struct Status {
     pub jobs: [Option<Job>; 2],
     /// Exports and StarNet runs that are not done, the running one included.
     pub queue: Vec<NodeId>,
+    /// An export of a sequence: the Write node, the images that are done, and all.
+    pub sweep: Option<(NodeId, usize, usize)>,
     /// Each node's last full cook.
     pub cooked: HashMap<NodeId, Cooked>,
     /// What nodes have to say about their last cook.
@@ -329,6 +348,8 @@ struct Mailbox {
 /// What the thread for long jobs does.
 enum Task {
     Export,
+    /// Exports for each image of the sequences: the file of every Read Sequence node. The number comes back.
+    All(Vec<Turn>, u64),
     StarNet(Tool),
     /// Puts the pixels of a baked node into a file in this folder.
     Bake(Frozen, PathBuf),
@@ -337,7 +358,7 @@ enum Task {
 impl Task {
     fn name(&self) -> &'static str {
         match self {
-            Task::Export => "export",
+            Task::Export | Task::All(..) => "export",
             Task::StarNet(_) => "StarNet",
             Task::Bake(..) => "bake",
         }
@@ -356,6 +377,9 @@ fn new_file(folder: &Path, what: &str, key: u64) -> PathBuf {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     image_io::free(&folder.join(format!("{what}-{key:016x}-{now}.tif")))
 }
+
+/// The files that Read Sequence nodes read for one image of the export.
+pub type Turn = Vec<(NodeId, PathBuf)>;
 
 struct ExportJob {
     doc: Arc<Doc>,
@@ -397,7 +421,11 @@ impl Worker {
         if let Some(ms) = ms {
             s.cooked.insert(node, ms);
         }
-        if let Some(progress) = progress {
+        if let Some(mut progress) = progress {
+            let (mut node, mut verb) = (node, verb);
+            if let Some((to, done, count)) = s.sweep.filter(|_| slot == 1) {
+                (node, verb, progress) = (to, "export", done as f32 / count.max(1) as f32);
+            }
             let started = s.jobs[slot].as_ref().map_or_else(Instant::now, |j| j.started);
             s.jobs[slot] = Some(Job { node, verb, progress, started });
         }
@@ -596,7 +624,8 @@ impl Worker {
                     cut,
                     seconds: seconds(),
                 }),
-                Task::Export => (self.export(&job, &stop)).map(|(key, path)| Msg::Exported {
+                Task::All(turns, key) => Ok(self.sweep(&job, turns, *key, &stop)),
+                Task::Export => (self.export(&job, None, &stop)).map(|(key, path)| Msg::Exported {
                     node: job.node,
                     key,
                     path,
@@ -611,6 +640,41 @@ impl Worker {
                 Err(Fail::Node(node, text)) => Msg::Failed { node, text, export: true },
             });
         }
+    }
+
+    /// Exports the graph for one image after the other.
+    fn sweep(&self, job: &ExportJob, turns: &[Turn], key: u64, stop: &dyn Fn() -> bool) -> Msg {
+        let started = Instant::now();
+        let count = turns.len();
+        let made = |turn: &Turn| target(&job.doc.with_files(turn), job.node);
+        // Names after the images are different. Others get numbers.
+        let alike = matches!(turns, [a, b, ..] if made(a) == made(b));
+        let (mut written, mut stopped) = (0, false);
+        for (i, turn) in turns.iter().enumerate() {
+            self.status.lock().unwrap().sweep = Some((job.node, i, count));
+            let doc = Arc::new(job.doc.with_files(turn));
+            let one = ExportJob { doc, node: job.node, task: Task::Export };
+            match self.export(&one, alike.then_some((i + 1, count)), stop) {
+                Ok(_) => written += 1,
+                Err(Fail::Cancelled) => {
+                    stopped = true;
+                    break;
+                }
+                Err(Fail::Node(_, text)) => {
+                    let file = turn.first().map(|t| t.1.clone()).unwrap_or_default();
+                    self.post(Msg::Skipped { file, text });
+                    // Then it is not about the images.
+                    if written == 0 && i == 2 {
+                        stopped = count > 3;
+                        break;
+                    }
+                }
+            }
+        }
+        self.status.lock().unwrap().sweep = None;
+        let folder = made(&vec![]).and_then(|p| Some(p.parent()?.to_path_buf())).unwrap_or_default();
+        let seconds = started.elapsed().as_secs_f32();
+        Msg::Swept { node: job.node, key, folder, written, count, stopped, seconds }
     }
 
     /// Runs StarNet on the node's input. Returns the key of what it worked on, and the file it made.
@@ -674,13 +738,15 @@ impl Worker {
         }
     }
 
-    fn export(&self, job: &ExportJob, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf)> {
+    /// `number` is the place of the image and the number of images, for names that would all be the same.
+    fn export(&self, job: &ExportJob, number: Option<(usize, usize)>, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf)> {
         if stop() {
             return Err(Fail::Cancelled);
         }
         let fail = |text: &str| Err(Fail::Node(job.node, text.into()));
         let Some(node) = job.doc.nodes.get(&job.node) else { return fail("that node no longer exists") };
         let Some(path) = target(&job.doc, job.node) else { return fail("no folder chosen") };
+        let path = number.map_or(path.clone(), |(i, count)| numbered(&path, i, count));
         let report = |n, p, _ms| self.report(1, "cook", n, p, None);
         let load = |_: &Path| stop();
         let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &report);
@@ -786,6 +852,11 @@ impl Engine {
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
         self.queue(ExportJob { doc, node, task: Task::Export });
+    }
+
+    /// Exports a node once for each of these. The answer is [`Msg::Swept`], with this key.
+    pub fn export_all(&self, doc: Arc<Doc>, node: NodeId, turns: Vec<Turn>, key: u64) {
+        self.queue(ExportJob { doc, node, task: Task::All(turns, key) });
     }
 
     /// Runs StarNet on a node's input. The answer is [`Msg::Ran`].

@@ -402,8 +402,8 @@ const ROWS: [&[(Cap, f32)]; 6] = [
         k(Key::Semicolon), k(Key::Quote), (Cap::Key(Key::Enter), 2.25)],
     &[(Cap::Mod("Shift", Modifiers::SHIFT), 2.25), k(Key::Z), k(Key::X), k(Key::C), k(Key::V), k(Key::B), k(Key::N), k(Key::M),
         k(Key::Comma), k(Key::Period), k(Key::Slash), (Cap::Mod("Shift", Modifiers::SHIFT), 2.75)],
-    &[(Cap::Mod("Ctrl", Modifiers::CTRL), 1.5), (Cap::Mod("Alt", Modifiers::ALT), 1.5), (Cap::Key(Key::Space), 6.0),
-        (Cap::Key(Key::Delete), 2.0), k(Key::ArrowLeft), k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowRight)],
+    &[(Cap::Mod("Ctrl", Modifiers::CTRL), 1.5), (Cap::Mod("Alt", Modifiers::ALT), 1.5), (Cap::Key(Key::Space), 4.5),
+        (Cap::Key(Key::Delete), 1.5), k(Key::PageUp), k(Key::PageDown), k(Key::ArrowLeft), k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowRight)],
 ];
 
 #[cfg(test)]

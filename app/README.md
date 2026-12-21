@@ -189,6 +189,26 @@ The pictures are always stretched, except normalized images and masks, and they 
 
 The pictures are kept in the `thumbs` folder next to the results. When the app starts it deletes the oldest ones above 200 MB.
 
+## Image sequences
+
+File > Import sequence… (Ctrl+Shift+O) takes a folder, and so does dropping one on the window. The folder becomes one
+node in the main graph, a subgraph with a Read Sequence node in it. Open it like any subgraph: the graph inside, and what
+follows in the main graph, works on every image of the folder.
+
+- PgDn and PgUp go to the next and the previous image, and so do the buttons in the viewer and a click in the filmstrip.
+  Going through the images is no step to undo.
+- Images sort by the numbers in their names. ONLY on the Read Sequence node picks those with something in their name,
+  such as `ha`.
+- EXPORT ALL on the Write node (Ctrl+Shift+E) writes one file for every image, named after it, or with numbers after a
+  name of your own. EXPORT still writes only the image that shows. CANCEL keeps what is written. A file that cannot be
+  read is reported and left out.
+- The export has to go to another folder than the images are in.
+- Two sequences in one graph go through their images together, so they need the same number of them.
+- Baked and frozen nodes and StarNet results hold the pixels of one image. After a sequence they stop EXPORT ALL, which
+  says which node it is.
+
+There is no stacking: every image stays an image of its own.
+
 ## StarNet
 
 The app contains no StarNet. Install the command-line version of StarNet2 from <https://starnetastro.com/>. The app
@@ -224,6 +244,7 @@ The ` key moves to it. The console shows every edit as a command, and each can b
     set write_1.folder "D:\edits"
     merge exposure_1 curves_1
     import "D:\images\m42.tif"
+    sequence "D:\images\lights"
     into
     up
     clear
@@ -246,6 +267,7 @@ its own controls if it has any. `src/application` is the app around them, and kn
 | `engine/kernels.rs`, `*.wgsl` | Puts the nodes' code into shaders, and the passes that several nodes use |
 | `engine/stars.rs`, `starnet.rs` | Star detection and star masks on the CPU; runs the user's StarNet |
 | `io/image_io.rs` | TIFF, FITS, PNG and JPG |
+| `sequence.rs`, `app/sequences.rs` | Which files make a sequence; going through them and exporting all |
 | `thumbs.rs`, `app/strip.rs` | Pictures for the filmstrip, and the filmstrip |
 | `ui/graph_view.rs`, `canvas.rs` | Node canvas |
 | `ui/viewer.rs` | Image view, A/B and AOI |

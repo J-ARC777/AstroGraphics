@@ -8,6 +8,7 @@ pub mod io {
     pub mod input;
     pub mod output;
     pub mod read;
+    pub mod sequence;
     pub mod switch;
     pub mod write;
 }
@@ -127,6 +128,7 @@ macro_rules! nodes {
 // The order here is the order in the menus.
 nodes! {
     Read = io::read,
+    Sequence = io::sequence,
     Input = io::input,
     Output = io::output,
     Write = io::write,

@@ -77,6 +77,14 @@ The nodes and their parameters are in [nodes/README.md](nodes/README.md).
 | `rerun <node>` | Bakes a baked node again from its nodes. |
 | `import <image>` or `import "<image>" x y` | Puts an image into the graph as a subgraph of its own. |
 
+## Sequences
+
+| Command | What it does |
+| --- | --- |
+| `sequence <folder>` or `sequence "<folder>" x y` | Puts the images of a folder into the graph as a sequence, a subgraph with a Read Sequence node. An image picks the folder that it is in, and shows first. |
+| `image <number>` | Shows an image of the sequence, counted from 1. `next_image` and `previous_image` go one further. |
+| `export_all [node]` | Exports a Write node once for every image of its sequence. |
+
 ## Recipes
 
 | Command | What it does |
@@ -109,6 +117,7 @@ These do what the menu item or key of the same name does, often on the selected 
 | Group | Commands |
 | --- | --- |
 | Files | `new` `open_project` `open` `save` `save_as` `export` `reload` `exit` |
+| Sequences | `import_sequence` `next_image` `previous_image` `export_all` |
 | Editing | `undo` `redo` `copy` `cut` `paste` `duplicate` `delete` `bake` `cook` `merge_selection` `make_subgraph` `rerun_stale` `clear` `cancel` |
 | Selecting | `select_all` `select_upstream` `select_downstream` |
 | Recipes | `save_recipe` `recipes` `recipe_folder` |

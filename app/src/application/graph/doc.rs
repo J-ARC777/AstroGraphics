@@ -149,7 +149,7 @@ impl Node {
     /// Bypass passes the first input on, so that must be what the node puts out.
     pub fn can_bypass(&self) -> bool {
         let first = self.sockets().first().copied();
-        !matches!(self.kind, Kind::Read | Kind::Write | Kind::Output | Kind::Dot)
+        !matches!(self.kind, Kind::Read | Kind::Sequence | Kind::Write | Kind::Output | Kind::Dot)
             && first.is_some()
             && first == self.output()
     }
@@ -387,6 +387,8 @@ pub enum Edit {
     Output(NodeId),
     /// Puts an image into the main graph as a subgraph of its own. With a place, into the graph that is open.
     Import(PathBuf, Option<Pos2>),
+    /// The same with a Read Sequence node, for the folder that this image is in.
+    Sequence(PathBuf, Option<Pos2>),
     /// Lets a data node drive a parameter.
     Bind {
         from: NodeId,
@@ -536,6 +538,8 @@ impl Edit {
                 format!("{} {}", if on { "unfreeze" } else { "freeze" }, name(id))
             }
             Edit::Output(id) => format!("output {}", name(id)),
+            Edit::Sequence(path, None) => format!("sequence \"{}\"", path.display()),
+            Edit::Sequence(path, Some(p)) => format!("sequence \"{}\" {:.0} {:.0}", path.display(), p.x, p.y),
             Edit::Import(path, None) => format!("import \"{}\"", path.display()),
             Edit::Import(path, Some(p)) => format!("import \"{}\" {:.0} {:.0}", path.display(), p.x, p.y),
             Edit::Bind { from, part, to, param } => {
@@ -802,10 +806,21 @@ impl Doc {
         false
     }
 
+    /// The same graph on other files.
+    pub fn with_files(&self, files: &[(NodeId, PathBuf)]) -> Doc {
+        let mut d = self.clone();
+        for (id, file) in files {
+            if let Ok(n) = d.node_mut(*id) {
+                n.params[0] = Value::Path(file.clone());
+            }
+        }
+        d
+    }
+
     /// Whether a node has what it needs to show an image: a chain of first inputs up to a file.
     pub fn has_image(&self, id: NodeId) -> bool {
         self.chain(id).last().and_then(|i| self.nodes.get(i)).is_some_and(|n| match n.kind {
-            Kind::Read => !n.path().as_os_str().is_empty(),
+            k if k.reads() => !n.path().as_os_str().is_empty(),
             Kind::Input => true,
             _ if n.is_data() => false,
             _ => n.inputs.is_empty(),
@@ -970,15 +985,21 @@ impl Doc {
                     return Err(format!("{} puts nothing out", n.name));
                 }
             }
-            Edit::Import(path, at) => {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_uppercase();
+            Edit::Import(path, at) | Edit::Sequence(path, at) => {
+                let one = matches!(edit, Edit::Import(..));
+                let named = if one { path.file_stem() } else { path.parent().and_then(|p| p.file_name()) };
+                let stem = named.unwrap_or_default().to_string_lossy().to_uppercase();
                 // Only what commands can name.
                 let clean: String =
                     stem.chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { ' ' }).collect();
                 let name: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(24).collect();
-                let name = self.free_name(if name.trim().is_empty() { "IMAGE" } else { name.trim() });
+                let name = self.free_name(if name.trim().is_empty() {
+                    ["SEQUENCE", "IMAGE"][one as usize]
+                } else {
+                    name.trim()
+                });
                 let mut inner = Doc::default();
-                let out = inner.add(Kind::Read, pos2(24.0, 80.0));
+                let out = inner.add(if one { Kind::Read } else { Kind::Sequence }, pos2(24.0, 80.0));
                 inner.node_mut(out)?.params[0] = Value::Path(path.clone());
                 // One that nobody touched waits for an image.
                 let fresh = |n: &Node| n.kind == Kind::Read && *n == Node::new(n.kind, n.name.clone(), n.pos);
@@ -1528,7 +1549,7 @@ pub fn is_linear(doc: &Doc, id: NodeId, file: &dyn Fn(&Node) -> Option<bool>) ->
     loop {
         let (d, _, n) = origin(doc, id)?;
         match n.kind {
-            Kind::Read => return file(n),
+            k if k.reads() => return file(n),
             k if k.group() == "STRETCH" => return Some(false),
             _ => (doc, id) = (d, n.inputs.first().copied().flatten()?),
         }
@@ -1546,18 +1567,58 @@ pub fn loads(doc: &Doc, id: NodeId) -> Vec<PathBuf> {
 }
 
 fn files(doc: &Doc, id: NodeId, stored: bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for n in reads(doc, id, stored) {
+        if !out.iter().any(|p| p == n.path()) {
+            out.push(n.path().to_path_buf());
+        }
+    }
+    out
+}
+
+/// The nodes that read the files a node's image is made from, the nearest first.
+fn reads(doc: &Doc, id: NodeId, stored: bool) -> Vec<&Node> {
     let (mut out, mut seen, mut todo) = (vec![], std::collections::HashSet::new(), vec![(doc, id)]);
     while let Some((doc, id)) = todo.pop() {
         let Some((doc, id, n)) = follow(doc, id, stored) else { continue };
         if !seen.insert((std::ptr::from_ref(doc), id)) {
             continue;
         }
-        if n.kind == Kind::Read && !out.contains(&n.path().to_path_buf()) {
-            out.push(n.path().to_path_buf());
+        if n.kind.reads() {
+            out.push(n);
         }
         todo.extend(n.inputs.iter().flatten().map(|i| (doc, *i)));
     }
     out
+}
+
+/// The Read Sequence nodes of a flat graph that a node's image is made from. An error if a node on the way
+/// holds finished pixels of one of the images, as those would be in the result of every other image, too.
+pub fn sequences(doc: &Doc, id: NodeId) -> Result<Vec<NodeId>, String> {
+    let (mut out, mut seen, mut todo) = (vec![], std::collections::HashSet::new(), vec![id]);
+    while let Some(id) = todo.pop() {
+        let Some(n) = doc.nodes.get(&id).filter(|_| seen.insert(id)) else { continue };
+        let ways: Vec<NodeId> = if n.frozen.is_some() && (n.group.is_none() || !n.bypass) {
+            if reads(doc, id, false).iter().any(|n| n.kind == Kind::Sequence) {
+                return Err(format!("{} holds the result of one image, so it cannot be in the others", n.name));
+            }
+            vec![]
+        } else if n.kind == Kind::Switch && !n.bypass {
+            n.inputs.get(n.choice(0)).copied().flatten().into_iter().collect()
+        } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output | Kind::Dot) {
+            n.inputs.first().copied().flatten().into_iter().collect()
+        } else {
+            n.inputs.iter().flatten().copied().collect()
+        };
+        if n.kind == Kind::Sequence {
+            out.push(id);
+        } else if n.kind == Kind::StarNet && !n.bypass && ways.iter().any(|i| sequences(doc, *i) != Ok(vec![])) {
+            return Err(format!("{} runs for one image at a time", n.name));
+        }
+        todo.extend(ways);
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// How many channels each node's image will have, without cooking it. Where that is not known, nothing.
@@ -1636,7 +1697,7 @@ impl<'a> Depths<'a> {
         if let Some(d) = self.memo.get(&at) {
             return *d;
         }
-        let d = if n.kind == Kind::Read {
+        let d = if n.kind.reads() {
             (self.file)(n.path())
         } else {
             let images = n.sockets().into_iter().zip(&n.inputs).filter(|(ty, _)| *ty == Ty::Image);
@@ -1680,9 +1741,9 @@ impl<'a> Keys<'a> {
             return *k;
         }
         let mut h = DefaultHasher::new();
-        n.kind.hash(&mut h);
-        // Only the file of a Read node makes a difference.
-        let count = if n.kind == Kind::Read { 1 } else { n.params.len() };
+        // Only the file of a node that reads one makes a difference.
+        let (kind, count) = if n.kind.reads() { (Kind::Read, 1) } else { (n.kind, n.params.len()) };
+        kind.hash(&mut h);
         for p in &n.params[..count] {
             match p {
                 Value::Float(v) => v.to_bits().hash(&mut h),
@@ -1828,7 +1889,9 @@ impl History {
                 let Edit::Paste { from, .. } = &mut edit else { unreachable!() };
                 *from = Arc::new(some);
             }
-            (Edit::Import(_, None), [_, ..]) => return Err("images are imported into the main graph".into()),
+            (Edit::Import(_, None) | Edit::Sequence(_, None), [_, ..]) => {
+                return Err("images are imported into the main graph".into());
+            }
             _ => {}
         }
         let gone = || "that subgraph no longer exists".to_owned();
@@ -1896,6 +1959,16 @@ impl History {
         }
         self.joining = true;
         Ok(Ran::New(text))
+    }
+
+    /// Puts another image of a sequence in sight without a step to undo.
+    pub fn turn(&self, doc: &mut Doc, path: &[NodeId], id: NodeId, file: PathBuf) -> Result<(), String> {
+        let mut level = doc.level(path).ok_or("that subgraph no longer exists")?.clone();
+        level.apply(&Edit::Set { id, param: 0, value: Value::Path(file) })?;
+        let mut next = doc.clone();
+        next.put(path, level, None)?;
+        *doc = next;
+        Ok(())
     }
 
     /// Views a node without a step to undo.
@@ -2213,6 +2286,28 @@ mod tests {
         let taken = d.nodes[&2].name.to_lowercase();
         assert!(d.apply(&Edit::Rename { id: 1, name: taken }).is_err());
         assert_eq!(d.find("first_light"), Ok(1));
+    }
+
+    #[test]
+    fn another_image_is_no_step_and_shares_its_cache_with_read_file() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Sequence("D:/night/lights/l_1.tif".into(), None)).unwrap();
+        let box_id = d.last_added().unwrap();
+        assert_eq!(d.nodes[&box_id].name, "LIGHTS");
+        let inner = d.group_at(&[box_id]).unwrap().out;
+        let steps = h.undo.len();
+        h.turn(&mut d, &[box_id], inner, "D:/night/lights/l_2.tif".into()).unwrap();
+        assert_eq!(h.undo.len(), steps);
+        let (flat, places) = d.flat();
+        let flat_id = places.at[&vec![box_id, inner]];
+        assert_eq!(sequences(&flat, 5), Ok(vec![flat_id]));
+        assert_eq!(sources(&flat, 5), [Path::new("D:/night/lights/l_2.tif")]);
+        let mut one = Doc::default();
+        let read = one.add(Kind::Read, Pos2::ZERO);
+        one.node_mut(read).unwrap().params[0] = Value::Path("D:/night/lights/l_2.tif".into());
+        assert_eq!(Keys::of(&flat, flat_id), Keys::of(&one, read));
+        h.undo(&mut d).unwrap();
+        assert!(!d.nodes.contains_key(&box_id));
     }
 
     #[test]

@@ -70,6 +70,7 @@ pub fn values(p: &Param) -> String {
         ParamKind::Choice(o) => format!("{}; default {}", o.join(" / "), p.show(&p.default())),
         ParamKind::Open => "a file to read".into(),
         ParamKind::Folder => "a folder".into(),
+        ParamKind::Name if p.name == "only" => "a part of the file names; empty for all images".into(),
         ParamKind::Name => "a file name".into(),
         ParamKind::Curve => "a curve: points x,y from 0 to 1".into(),
         ParamKind::Hue => "a curve over the hue circle".into(),
