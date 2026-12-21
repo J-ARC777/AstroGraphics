@@ -19,6 +19,8 @@ pub struct Search {
     /// The mouse is not over the graph, so there is no cursor to add at.
     away: bool,
     opened: bool,
+    /// The node that is to become another kind, and its name.
+    pub swap: Option<(crate::application::graph::doc::NodeId, String)>,
 }
 
 pub enum Did {
@@ -47,7 +49,7 @@ fn find(text: &str, offer: &[Kind]) -> Vec<Kind> {
 impl Search {
     pub fn new(at: Pos2, away: bool, fits: impl Fn(Kind) -> bool) -> Self {
         let offer = KINDS.into_iter().filter(|k| fits(*k)).collect();
-        Self { text: String::new(), pick: 0, group: None, in_groups: false, offer, at, away, opened: false }
+        Self { text: String::new(), pick: 0, group: None, in_groups: false, offer, at, away, opened: false, swap: None }
     }
 
     /// Puts some nodes before the others.
@@ -59,6 +61,7 @@ impl Search {
     /// `selected` is the name of the node to add after, if any. `wire` says that a wire waits for the node.
     pub fn ui(&mut self, ctx: &egui::Context, graph: Rect, selected: Option<&str>, wire: bool) -> Did {
         let all = find(&self.text, &self.offer);
+        let selected = selected.filter(|_| self.swap.is_none());
         let mut did = Did::Nothing;
         let (up, down, left, right, after, add, close) = ctx.input_mut(|i| {
             let mut key = |m, k| i.consume_key(m, k);
@@ -121,7 +124,12 @@ impl Search {
                 Frame::NONE.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        badge(ui, if wire { "CONNECT TO" } else { "ADD NODE" }, TEXT);
+                        let title = match &self.swap {
+                            Some((_, name)) => format!("SWAP {name} FOR"),
+                            None if wire => "CONNECT TO".into(),
+                            None => "ADD NODE".into(),
+                        };
+                        badge(ui, &title, TEXT);
                         ui.label(quiet(">"));
                         let edit = egui::TextEdit::singleline(&mut self.text)
                             .hint_text("Search nodes")
@@ -201,6 +209,7 @@ impl Search {
                         let after = selected.filter(|_| !wire).map(|s| format!("PLACE AFTER {s}"));
                         let (enter, shift) = match after {
                             _ if self.in_groups => ("OPEN".into(), None),
+                            _ if self.swap.is_some() => ("SWAP".into(), None),
                             _ if wire => ("CONNECT".into(), None),
                             Some(a) if self.away => (a, None),
                             a => ("PLACE".into(), a),

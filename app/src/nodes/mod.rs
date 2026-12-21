@@ -2,6 +2,8 @@
 pub mod prelude;
 
 pub mod io {
+    pub mod dot;
+    pub mod frame;
     pub mod group;
     pub mod input;
     pub mod output;
@@ -129,6 +131,8 @@ nodes! {
     Output = io::output,
     Write = io::write,
     Switch = io::switch,
+    Dot = io::dot,
+    Frame = io::frame,
     Exposure = adjust::exposure,
     Curves = adjust::curves,
     Math = adjust::math,

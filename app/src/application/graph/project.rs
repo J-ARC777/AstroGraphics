@@ -240,6 +240,16 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
     Ok(Arc::unwrap_or_clone(doc))
 }
 
+/// Some nodes as text, for the clipboard. Files have their whole paths.
+pub fn copy(doc: &Doc, ids: &[NodeId]) -> String {
+    to_text(&doc.part(|i, _| ids.contains(&i)), Path::new(""))
+}
+
+/// The nodes in such a text. `None` when it is something else.
+pub fn read_copy(text: &str) -> Option<Result<Doc, String>> {
+    text.trim_start().starts_with(HEAD).then(|| from_text(text.trim_start(), Path::new("")))
+}
+
 /// Writes beside the old file first, so a failure cannot destroy it.
 pub fn save(doc: &Doc, path: &Path) -> Result<(), String> {
     let text = to_text(doc, path.parent().unwrap_or(Path::new("")));

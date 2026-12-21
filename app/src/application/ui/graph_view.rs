@@ -78,9 +78,38 @@ impl Ty {
     }
 }
 
+/// How a node is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shape {
+    Node,
+    /// A point on a wire.
+    Dot,
+    /// Around other nodes, with a title that holds it.
+    Frame(Color32),
+}
+
+impl Shape {
+    pub fn of(n: &crate::application::graph::doc::Node) -> Self {
+        match n.kind {
+            Kind::Dot => Shape::Dot,
+            Kind::Frame => Shape::Frame(FRAMES[n.choice(2) % FRAMES.len()]),
+            _ => Shape::Node,
+        }
+    }
+}
+
+/// Grey, blue, green, amber, red, purple.
+const FRAMES: [Color32; 6] = [hex(0x8a8f98), hex(0x4f8fd0), hex(0x5aa86a), hex(0xc89a3c), hex(0xc8605a), hex(0x9a78c8)];
+/// The title of a frame, which holds it.
+const TITLE: f32 = 36.0;
+/// The corner of a frame that changes its size.
+const CORNER: f32 = 24.0;
+
 pub struct Node {
     pub id: NodeId,
     pub pos: Pos2,
+    pub size: Vec2,
+    pub shape: Shape,
     pub name: String,
     pub detail: String,
     pub depth: &'static str,
@@ -108,8 +137,19 @@ pub struct Node {
 
 impl Node {
     fn rect(&self) -> Rect {
-        // Taller only when the sockets need it.
-        Rect::from_min_size(self.pos, vec2(W, H.max(52.0 + 28.0 * self.inputs.len() as f32)))
+        Rect::from_min_size(self.pos, self.size)
+    }
+    fn is_frame(&self) -> bool {
+        matches!(self.shape, Shape::Frame(_))
+    }
+    /// The place that changes the size of a frame.
+    fn corner(&self) -> Rect {
+        Rect::from_min_max(self.rect().max - Vec2::splat(CORNER), self.rect().max)
+    }
+    /// Whether the mouse takes hold of it here. Through a frame one reaches the canvas.
+    fn hit(&self, p: Pos2) -> bool {
+        let title = Rect::from_min_size(self.pos, vec2(self.size.x, TITLE));
+        if self.is_frame() { title.contains(p) || self.corner().contains(p) } else { self.rect().contains(p) }
     }
     /// The letter of an image input, when the images are layers.
     fn letter(&self, input: usize) -> Option<&'static str> {
@@ -118,7 +158,7 @@ impl Node {
         LETTERS.get(nth).copied().filter(|_| layer)
     }
     fn input(&self, i: usize) -> Pos2 {
-        self.pos + vec2(0.0, 53.0 + 28.0 * i as f32)
+        self.pos + if self.shape == Shape::Dot { vec2(0.0, 17.0) } else { vec2(0.0, 53.0 + 28.0 * i as f32) }
     }
     /// Where the wires of data nodes end.
     fn slot(&self) -> Pos2 {
@@ -128,7 +168,7 @@ impl Node {
         self.class == Class::Data
     }
     fn out(&self) -> Pos2 {
-        self.pos + vec2(W, 53.0)
+        self.pos + vec2(self.size.x, if self.shape == Shape::Dot { 17.0 } else { 53.0 })
     }
     pub fn glyph(&self) -> (Glyph, Color32) {
         match (self.class, self.state) {
@@ -183,6 +223,10 @@ pub struct Graph {
     pub picked: bool,
     /// A node to give another name. The app takes it.
     pub rename: Option<NodeId>,
+    /// A node to make another kind of. The app takes it.
+    pub swap: Option<NodeId>,
+    /// The nodes that are being dragged together.
+    moving: Vec<NodeId>,
     pub ghost: Option<Ghost>,
     /// A wire that was let go over an empty place: where it comes from or goes to, and where its end is.
     /// It stays until the app takes it away.
@@ -217,8 +261,10 @@ enum Lit {
 enum Drag {
     /// The node, and where in it the pointer holds.
     Node(NodeId, Vec2),
-    /// All selected nodes, and where the pointer was last.
+    /// Several nodes, and where the pointer was last.
     Many(Pos2),
+    /// The corner of a frame, and where in it the pointer holds.
+    Size(NodeId, Vec2),
     /// Selects what is inside. The corner where it began.
     Box(Pos2),
     /// From an output. `was` is the input the wire was pulled off.
@@ -247,6 +293,8 @@ impl Graph {
             flagged: None,
             picked: false,
             rename: None,
+            swap: None,
+            moving: vec![],
             carried: false,
             ghost: None,
             loose: None,
@@ -274,6 +322,8 @@ impl Graph {
         let mut g = Self { viewed: Some(8), fit: false, zoom: 0.55, ..Self::new(Some(8)) };
         let mut add = |col: usize, y: f32, name: &str, detail: &str, depth, class, state, inputs: &[Ty], output| {
             g.nodes.push(Node {
+                size: vec2(W, H.max(52.0 + 28.0 * inputs.len() as f32)),
+                shape: Shape::Node,
                 id: g.nodes.len() as NodeId,
                 pos: pos2(24.0 + 360.0 * col as f32, y),
                 name: name.into(),
@@ -420,7 +470,9 @@ impl Graph {
     fn lead(&mut self, p: Pos2) {
         let all = self.selection();
         let far = |n: &&Node| (n.rect().distance_to_pos(p), n.rect().center().distance(p));
-        let near = self.nodes.iter().filter(|n| all.contains(&n.id)).min_by(|a, b| {
+        // A frame has the others in it, so it is close to everything.
+        let some = |n: &&Node| all.contains(&n.id) && (!n.is_frame() || all.len() == 1);
+        let near = self.nodes.iter().filter(some).min_by(|a, b| {
             let (a, b) = (far(a), far(b));
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
@@ -443,7 +495,12 @@ impl Graph {
             let ahead = d.dot(dir);
             (ahead > 1.0).then(|| ahead + 3.0 * d.dot(dir.rot90()).abs())
         };
-        let next = self.nodes.iter().filter_map(|n| Some((cost(n)?, n.id))).min_by(|a, b| a.0.total_cmp(&b.0));
+        let next = self
+            .nodes
+            .iter()
+            .filter(|n| !n.is_frame())
+            .filter_map(|n| Some((cost(n)?, n.id)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, id)) = next {
             self.select(Some(id));
         }
@@ -493,7 +550,9 @@ impl Graph {
     }
 
     fn node_at(&self, p: Pos2) -> Option<&Node> {
-        self.nodes.iter().rev().find(|n| n.rect().contains(p))
+        // Frames lie below everything else.
+        let top = |frame: bool| self.nodes.iter().rev().find(move |n| n.is_frame() == frame && n.hit(p));
+        top(false).or_else(|| top(true))
     }
 
     fn output_at(&self, p: Pos2) -> Option<NodeId> {
@@ -519,7 +578,10 @@ impl Graph {
         if let Some(from) = self.output_at(p) {
             return Some(Drag::Wire { from, was: None });
         }
-        self.node_at(p).map(|n| Drag::Node(n.id, p - n.pos))
+        self.node_at(p).map(|n| match n.is_frame() && n.corner().contains(p) {
+            true => Drag::Size(n.id, p - n.rect().max),
+            false => Drag::Node(n.id, p - n.pos),
+        })
     }
 
     /// Drops the wire that follows the mouse, without a change.
@@ -538,6 +600,9 @@ impl Graph {
     /// Whether a wire can go from one node to an input of another.
     fn can_feed(&self, from: usize, to: usize, input: usize) -> bool {
         let (a, b) = (&self.nodes[from], &self.nodes[to]);
+        if b.shape == Shape::Dot {
+            return a.output.is_some_and(|o| o != Ty::Data) && !self.feeds(to, from);
+        }
         let fits = a.output.is_some_and(|o| accepts(o, b.inputs[input]));
         let color = b.inputs[input] == Ty::Mask && a.channels.is_some_and(|c| c > 1);
         fits && !color && !self.feeds(to, from)
@@ -595,7 +660,7 @@ impl Graph {
     /// The command for letting go of a wire at a point.
     fn drop_wire(&self, drag: Drag, p: Pos2) -> Vec<Edit> {
         match drag {
-            Drag::Node(..) | Drag::Many(_) | Drag::Box(_) => vec![],
+            Drag::Node(..) | Drag::Many(_) | Drag::Size(..) | Drag::Box(_) => vec![],
             Drag::Back { to, input } => {
                 let from = self.output_at(p).or_else(|| self.node_at(p).filter(|n| n.output.is_some()).map(|n| n.id));
                 from.filter(|f| *f != to).map(|from| Edit::Connect { from, to, input }).into_iter().collect()
@@ -641,7 +706,57 @@ impl Graph {
     /// Where a node must be for the socket that the loose wire needs to be at its end.
     pub fn at_end(kind: Kind, hook: Hook, output: Option<Ty>, end: Pos2) -> Pos2 {
         let input = output.and_then(|o| kind.takes(o)).unwrap_or(0) as f32;
-        end - if matches!(hook, Hook::Into(..)) { vec2(W, 53.0) } else { vec2(0.0, 53.0 + 28.0 * input) }
+        end - match (kind == Kind::Dot, matches!(hook, Hook::Into(..))) {
+            (true, true) => vec2(54.0, 17.0),
+            (true, false) => vec2(0.0, 17.0),
+            (_, true) => vec2(W, 53.0),
+            _ => vec2(0.0, 53.0 + 28.0 * input),
+        }
+    }
+
+    /// The wire at a place: where it comes from, the input it goes to, and where a dot on it goes.
+    pub fn wire_at(&self, p: Pos2) -> Option<(NodeId, NodeId, usize, Pos2)> {
+        let runs = |w: &Wire| {
+            let pts = self.path(w, self.nodes[w.from].output.unwrap_or(Ty::Image));
+            pts.windows(2).map(|q| Rect::from_two_pos(q[0], q[1])).collect::<Vec<_>>()
+        };
+        let all = self.wires.iter().flat_map(|w| runs(w).into_iter().map(move |r| (r.distance_to_pos(p), r, w)));
+        let (_, run, w) = all.filter(|r| r.0 < GRAB).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        // On the wire, so that it stays straight, and between the nodes where there is room.
+        let mut at = run.clamp(p);
+        if run.width() > 54.0 {
+            at.x = at.x.clamp(run.left() + 27.0, run.right() - 27.0);
+        }
+        Some((self.nodes[w.from].id, self.nodes[w.to].id, w.input, at - vec2(27.0, 17.0)))
+    }
+
+    /// A dot that is almost level with a node it is wired to is put right on that level.
+    fn level_dot(&self, id: NodeId, at: Pos2) -> Pos2 {
+        let Some(i) = self.index(id).filter(|i| self.nodes[*i].shape == Shape::Dot) else { return at };
+        let ends = self.wires.iter().filter_map(|w| match (w.from == i, w.to == i) {
+            (true, _) => Some(self.nodes[w.to].input(w.input).y),
+            (_, true) => Some(self.nodes[w.from].out().y),
+            _ => None,
+        });
+        let near = ends.map(|y| y - 17.0).min_by(|a, b| (a - at.y).abs().total_cmp(&(b - at.y).abs()));
+        pos2(at.x, near.filter(|y| (y - at.y).abs() <= GRID * 0.5).unwrap_or(at.y))
+    }
+
+    /// The nearest place on the grid.
+    pub fn on_grid(p: Pos2) -> Pos2 {
+        snap(p, false)
+    }
+
+    /// The selected nodes, and what lies in the frames among them.
+    fn with_contents(&self) -> Vec<NodeId> {
+        let mut all: BTreeSet<NodeId> = self.selection().into_iter().collect();
+        for f in self.nodes.iter().filter(|n| n.is_frame() && all.contains(&n.id)).map(|n| n.rect()).collect::<Vec<_>>()
+        {
+            let inside =
+                |n: &&Node| if n.is_frame() { f.contains_rect(n.rect()) } else { f.contains(n.rect().center()) };
+            all.extend(self.nodes.iter().filter(inside).map(|n| n.id));
+        }
+        all.into_iter().collect()
     }
 
     /// The graph position under a point on the screen.
@@ -681,7 +796,8 @@ impl Graph {
         if let Some(g) = &mut self.ghost {
             let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)).map(to_graph);
             if let Some(p) = at {
-                g.node.pos = snap(p - vec2(W * 0.5, 41.0), ui.input(|i| i.modifiers.alt));
+                let hold = vec2(g.node.size.x * 0.5, 41.0f32.min(g.node.size.y * 0.5));
+                g.node.pos = snap(p - hold, ui.input(|i| i.modifiers.alt));
             }
             let g = self.ghost.as_ref().unwrap();
             self.splice = at.and_then(|p| self.wire_under(&g.node, Vec2::ZERO, p));
@@ -737,7 +853,9 @@ impl Graph {
             if let (Some(Drag::Node(id, _)), Some(p)) = (self.drag, press.map(to_graph)) {
                 if !self.selection().contains(&id) {
                     self.select(Some(id));
-                } else if !self.others.is_empty() {
+                }
+                self.moving = self.with_contents();
+                if self.moving.len() > 1 {
                     self.drag = Some(Drag::Many(p));
                 }
             }
@@ -759,7 +877,8 @@ impl Graph {
                 _ => self.select(hit),
             }
             self.picked = hit.is_some() && !more;
-            if let Some(n) = self.node_at(p).filter(|n| !more && !n.is_data() && p.y < n.pos.y + FLAG_H) {
+            let flags = |n: &&Node| n.shape == Shape::Node && !n.is_data() && p.y < n.pos.y + FLAG_H;
+            if let Some(n) = self.node_at(p).filter(|n| !more && flags(n)) {
                 match flag_at(p.x - n.pos.x) {
                     0 => self.flagged = Some(n.id),
                     _ => edits.push(Edit::Bypass(n.id)),
@@ -771,6 +890,10 @@ impl Graph {
             && let Some(n) = self.node_at(p).filter(|n| n.group && n.class != Class::Buffer && p.y >= n.pos.y + FLAG_H)
         {
             self.open = Some(n.id);
+        } else if resp.double_clicked()
+            && let Some(n) = pointer.and_then(|p| self.node_at(p)).filter(|n| n.is_frame())
+        {
+            self.rename = Some(n.id);
         }
         // Alt moves nodes freely, off the grid.
         let free = ui.input(|i| i.modifiers.alt);
@@ -778,7 +901,8 @@ impl Graph {
             match (self.drag, pointer) {
                 (Some(Drag::Node(id, hold)), Some(p)) => {
                     self.fit = false; // or the canvas would move under the pointer
-                    edits.push(Edit::Move { id, pos: snap(p - hold, free) });
+                    let at = snap(p - hold, free);
+                    edits.push(Edit::Move { id, pos: if free { at } else { self.level_dot(id, at) } });
                 }
                 (Some(Drag::Many(last)), Some(p)) => {
                     self.fit = false;
@@ -786,7 +910,16 @@ impl Graph {
                     let (now, before) = (snap(p, free), snap(last, free));
                     if now != before {
                         self.drag = Some(Drag::Many(p));
-                        edits.push(Edit::Shift { ids: self.selection(), by: now - before });
+                        edits.push(Edit::Shift { ids: self.moving.clone(), by: now - before });
+                    }
+                }
+                (Some(Drag::Size(id, hold)), Some(p)) => {
+                    self.fit = false;
+                    if let Some(n) = self.index(id).map(|i| &self.nodes[i]) {
+                        let size = (snap(p - hold, free) - n.pos).max(vec2(180.0, H)).min(Vec2::splat(20000.0));
+                        if size != n.size {
+                            edits.push(Edit::SetAll { id, values: vec![(0, size.x), (1, size.y)] });
+                        }
                     }
                 }
                 (None, _) => {
@@ -817,7 +950,10 @@ impl Graph {
         {
             if let Drag::Box(from) = drag {
                 let area = Rect::from_two_pos(from, p);
-                let inside = self.nodes.iter().filter(|n| area.intersects(n.rect())).map(|n| n.id);
+                // A box among the nodes of a frame is not about the frame.
+                let hit =
+                    |n: &&Node| if n.is_frame() { area.contains_rect(n.rect()) } else { area.intersects(n.rect()) };
+                let inside = self.nodes.iter().filter(hit).map(|n| n.id);
                 let inside: Vec<_> = inside.collect();
                 let ask = std::mem::take(&mut self.ask);
                 let some = !inside.is_empty();
@@ -873,6 +1009,13 @@ impl Graph {
                 let baked = baked(&id);
                 if ui.button("Rename…").clicked() {
                     self.rename = Some(id);
+                }
+                let here = self.nodes.iter().find(|n| n.id == id);
+                if here.is_some_and(|n| !n.is_frame() && !n.is_data()) && ui.button("Swap for…").clicked() {
+                    self.swap = Some(id);
+                }
+                if ui.button("Frame").on_hover_text("Puts a frame around the selected nodes.").clicked() {
+                    edits.push(Edit::Frame { ids: all.clone(), pos });
                 }
                 if !baked && self.nodes.iter().any(|n| n.id == id && n.group) && ui.button("Open").clicked() {
                     self.open = Some(id);
@@ -946,12 +1089,15 @@ impl Graph {
         let c = Canvas::new(p, origin, self.zoom);
         let readable = self.zoom >= 0.3;
 
+        for n in self.nodes.iter().filter(|n| n.is_frame() && c.sees(n.rect().expand(12.0))) {
+            self.paint_node(&c, n, readable);
+        }
         self.paint_wires(&c);
         if readable {
             self.paint_depth_tags(&c);
         }
         for (i, n) in self.nodes.iter().enumerate() {
-            if c.sees(n.rect().expand(12.0)) {
+            if !n.is_frame() && c.sees(n.rect().expand(12.0)) {
                 self.paint_node(&c, n, readable);
                 self.paint_sockets(&c, i);
             }
@@ -1035,7 +1181,50 @@ impl Graph {
         }
     }
 
+    fn paint_frame(&self, c: &Canvas, n: &Node, color: Color32, readable: bool) {
+        let r = n.rect();
+        c.fill(r.shrink(0.5), [5.5; 4], color.gamma_multiply(0.10));
+        let title = Rect::from_min_size(r.min, vec2(r.width(), TITLE)).shrink(1.0);
+        c.fill(title, [5.0, 5.0, 0.0, 0.0], color.gamma_multiply(0.30));
+        let size = if readable { 18.0 } else { 32.0 };
+        c.within(title.shrink2(vec2(12.0, 0.0))).text(
+            title.left_center() + vec2(12.0, 0.0),
+            Align2::LEFT_CENTER,
+            &n.name,
+            semibold(size),
+            TEXT,
+        );
+        c.frame(r.shrink(0.5), [5.5; 4], 1.0, color.gamma_multiply(0.8));
+        for d in [8.0, 14.0] {
+            let at = r.max - vec2(4.0, 4.0);
+            c.line(&[at - vec2(d, 0.0), at - vec2(0.0, d)], 1.0, color);
+        }
+        self.paint_selection(c, n);
+    }
+
+    fn paint_dot(&self, c: &Canvas, n: &Node) {
+        let bar = Rect::from_center_size(n.rect().center(), vec2(30.0, 14.0));
+        c.line(&[n.input(0), n.out()], 1.25, BORDER_STRONG);
+        c.fill(bar, [7.0; 4], if self.viewed == Some(n.id) { TEXT } else { RAISED });
+        c.frame(bar, [7.0; 4], 1.0, if self.template == Some(n.id) { FOCUS } else { BORDER_STRONG });
+        self.paint_selection(c, n);
+    }
+
+    fn paint_selection(&self, c: &Canvas, n: &Node) {
+        let r = n.rect();
+        if self.selected == Some(n.id) {
+            c.frame(r.expand(4.0), [10.0; 4], 2.0, TEXT);
+        } else if self.others.contains(&n.id) {
+            c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
+        }
+    }
+
     fn paint_node(&self, c: &Canvas, n: &Node, readable: bool) {
+        match n.shape {
+            Shape::Dot => return self.paint_dot(c, n),
+            Shape::Frame(color) => return self.paint_frame(c, n, color, readable),
+            Shape::Node => {}
+        }
         let r = n.rect();
         // A node is either viewed or bypassed, and bypass is what counts.
         let viewed = self.viewed == Some(n.id) && !n.bypass;
@@ -1172,11 +1361,7 @@ impl Graph {
         if n.state == State::Merged {
             c.frame(r.shrink(2.5), [3.5; 4], 1.0, border);
         }
-        if self.selected == Some(n.id) {
-            c.frame(r.expand(4.0), [10.0; 4], 2.0, TEXT);
-        } else if self.others.contains(&n.id) {
-            c.frame(r.expand(3.5), [9.5; 4], 1.0, TEXT);
-        }
+        self.paint_selection(c, n);
     }
 
     fn paint_sockets(&self, c: &Canvas, node: usize) {
@@ -1196,7 +1381,7 @@ impl Graph {
         if let Some(ty) = n.output {
             paint_socket(c, ty.socket(n.channels), n.out(), self.lit(node, None));
         }
-        let wanted = self.drag.and_then(|d| self.data_wire(d)).is_some() && !n.is_data();
+        let wanted = self.drag.and_then(|d| self.data_wire(d)).is_some() && !n.is_data() && n.shape == Shape::Node;
         if n.bound > 0 || wanted {
             paint_socket(c, (Diamond, ANALYSIS), n.slot(), if wanted { Lit::Fits } else { Lit::Plain });
         }
@@ -1222,7 +1407,7 @@ impl Graph {
             let out = self.nodes[w.from].output.unwrap_or(Ty::Image);
             let takes = n.inputs.iter().any(|s| accepts(out, *s));
             let gives = n.output.zip(self.nodes[w.to].inputs.get(w.input)).is_some_and(|(o, s)| accepts(o, *s));
-            takes && gives && self.nodes[w.from].id != n.id && self.nodes[w.to].id != n.id
+            (takes && gives || n.shape == Shape::Dot) && self.nodes[w.from].id != n.id && self.nodes[w.to].id != n.id
         };
         let mut best = None;
         for (i, w) in self.wires.iter().enumerate().filter(|(_, w)| fits(w)) {
@@ -1255,8 +1440,12 @@ impl Graph {
     fn path(&self, w: &Wire, ty: Ty) -> Vec<Pos2> {
         const MORE: f32 = 50.0;
         let (a, b, lane) = (self.nodes[w.from].out(), self.nodes[w.to].input(w.input), ty.lane());
+        // Dots can be close together. The wire turns halfway then.
+        if [w.from, w.to].iter().any(|i| self.nodes[*i].shape == Shape::Dot) && b.x > a.x {
+            return route(a, b, lane.min((b.x - a.x) * 0.5));
+        }
         let turn = Rect::from_two_pos(a, pos2(a.x + lane + MORE, b.y)).expand(10.0);
-        let blocked = |(i, n): (usize, &Node)| i != w.from && turn.intersects(n.rect());
+        let blocked = |(i, n): (usize, &Node)| i != w.from && !n.is_frame() && turn.intersects(n.rect());
         let free = b.x > a.x + lane + MORE + 40.0 && !self.nodes.iter().enumerate().any(blocked);
         route(a, b, if free { lane + MORE } else { lane })
     }
@@ -1419,6 +1608,17 @@ fn split_at_crossings(pts: &[Pos2], from: usize, verticals: &[(usize, f32, f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dot_goes_onto_its_wire() {
+        let g = Graph::demo();
+        let (w, p) = g.wires.iter().map(|w| (w, g.path(w, Ty::Image))).find(|(_, p)| p.len() == 2).unwrap();
+        let mid = p[0].lerp(p[1], 0.5) + vec2(0.0, 5.0);
+        let (from, to, input, at) = g.wire_at(mid).unwrap();
+        assert_eq!((from, to, input), (g.nodes[w.from].id, g.nodes[w.to].id, w.input));
+        assert_eq!(at.y + 17.0, p[0].y, "it does not bend the wire");
+        assert!(g.wire_at(pos2(-900.0, -900.0)).is_none());
+    }
 
     #[test]
     fn demo_graph_is_valid() {

@@ -30,7 +30,7 @@ const USAGE: &[&str] = &[
     "insert <kind> <node>",
     "place <kind> <x> <y> after | from | into <node>[:input]",
     "duplicate | view | bypass | unbypass | freeze | unfreeze <node>     delete <node>…",
-    "rename <node> <name>",
+    "rename <node> <name>     swap <node> <kind>     frame <node>…",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
     "merge <node>…     subgraph <node>…",
     "stretch <node> <shadows> <midtones> <highlights>",
@@ -122,7 +122,7 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
                 [] => {
                     // Not over another node.
                     let mut p = middle;
-                    while doc.nodes.values().any(|n| (n.pos.x - p.x).abs() < 320.0 && (n.pos.y - p.y).abs() < 130.0) {
+                    while doc.nodes.values().any(|n| n.crowds(p)) {
                         p.y += 150.0;
                     }
                     p
@@ -193,6 +193,11 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (node, name) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
             Edit::Rename { id: doc.find(node)?, name: unquote(name.trim()).into() }
         }
+        "swap" => {
+            count(2..=2)?;
+            Edit::Swap { id: doc.find(words[0])?, kind: kind(words[1])? }
+        }
+        "frame" => Edit::Frame { ids: many(&words)?, pos: middle },
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
         "import" if !rest.is_empty() => {
@@ -377,6 +382,8 @@ mod tests {
             Edit::Shift { ids: vec![1, 2], by: egui::vec2(-5.0, 8.0) },
             Edit::Merge { ids: vec![1, 2], bake: true },
             Edit::Merge { ids: vec![3], bake: false },
+            Edit::Swap { id: 1, kind: Kind::Levels },
+            Edit::Frame { ids: vec![1, 2], pos: pos2(7.0, 2000.0) },
             Edit::Unpack(1),
             Edit::Thaw(1),
             Edit::Rerun(1),

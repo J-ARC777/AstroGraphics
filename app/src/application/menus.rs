@@ -15,8 +15,18 @@ pub enum Cmd {
     Export,
     Undo,
     Redo,
+    Copy,
+    Cut,
+    Paste,
     Duplicate,
     Delete,
+    /// Makes another kind of node out of the selected one.
+    Swap,
+    /// Puts a dot into the wire under the mouse.
+    Dot,
+    /// Puts a frame around the selected nodes.
+    Frame,
+    Preferences,
     Add(Kind),
     /// Looks at the files on disk again.
     Reload,
@@ -96,6 +106,13 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("export", Cmd::Export),
     ("undo", Cmd::Undo),
     ("redo", Cmd::Redo),
+    ("copy", Cmd::Copy),
+    ("cut", Cmd::Cut),
+    ("paste", Cmd::Paste),
+    ("swap_node", Cmd::Swap),
+    ("insert_dot", Cmd::Dot),
+    ("add_frame", Cmd::Frame),
+    ("preferences", Cmd::Preferences),
     ("duplicate", Cmd::Duplicate),
     ("delete", Cmd::Delete),
     ("bake", Cmd::Merge),
@@ -171,16 +188,18 @@ const fn c(label: &'static str, key: &'static str, cmd: Cmd) -> Item {
 }
 
 pub const NODES: &str = "Nodes";
+/// The app lists the projects under it.
+pub const RECENT: &str = "Open recent";
 
 #[rustfmt::skip]
 pub const MENUS: [(&str, &[Item]); 8] = [
-    ("File", &[c("New project", "Ctrl+N", Cmd::New), c("Open project…", "", Cmd::OpenProject), i("Open recent", ""), SEP, c("Save", "Ctrl+S", Cmd::Save),
+    ("File", &[c("New project", "Ctrl+N", Cmd::New), c("Open project…", "", Cmd::OpenProject), i(RECENT, ""), SEP, c("Save", "Ctrl+S", Cmd::Save),
         c("Save as…", "Ctrl+Shift+S", Cmd::SaveAs), SEP, c("Import image…", "Ctrl+O", Cmd::Open), i("Import sequence…", "Ctrl+Shift+I"),
         c("Export", "Ctrl+E", Cmd::Export), c("Reload files", "", Cmd::Reload), i("Send to new file…", ""), SEP, i("Project settings…", ""), c("Exit", "Alt+F4", Cmd::Exit)]),
-    ("Edit", &[c("Undo", "Ctrl+Z", Cmd::Undo), c("Redo", "Ctrl+Y", Cmd::Redo), SEP, i("Cut", "Ctrl+X"), i("Copy", "Ctrl+C"), i("Paste", "Ctrl+V"),
+    ("Edit", &[c("Undo", "Ctrl+Z", Cmd::Undo), c("Redo", "Ctrl+Y", Cmd::Redo), SEP, c("Cut", "Ctrl+X", Cmd::Cut), c("Copy", "Ctrl+C", Cmd::Copy), c("Paste", "Ctrl+V", Cmd::Paste),
         c("Duplicate", "Ctrl+D", Cmd::Duplicate), c("Delete", "Del", Cmd::Delete), SEP, c("Select all", "Ctrl+A", Cmd::SelectAll), c("Select upstream", "Shift+U", Cmd::SelectUp),
-        c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), c("Clear console", "", Cmd::Clear), i("Preferences…", "Ctrl+,")]),
-    ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
+        c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), c("Clear console", "", Cmd::Clear), c("Preferences…", "Ctrl+,", Cmd::Preferences)]),
+    ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), c("Swap node…", "Shift+S", Cmd::Swap), c("Insert dot", ".", Cmd::Dot), c("Add frame", "Shift+F", Cmd::Frame), SEP,
         c("Bake to Image", "F5", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Combine into Subgraph", "Ctrl+G", Cmd::Subgraph),
         i("Save as recipe…", ""), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
         c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "", Cmd::Freeze), c("Rename node…", "F2", Cmd::Rename), SEP,
@@ -211,6 +230,13 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(CTRL, Key::S, Cmd::Save),
     k(CTRL.plus(Modifiers::SHIFT), Key::A, Cmd::ApplyView),
     k(CTRL, Key::A, Cmd::SelectAll),
+    k(CTRL, Key::C, Cmd::Copy),
+    k(CTRL, Key::X, Cmd::Cut),
+    k(CTRL, Key::V, Cmd::Paste),
+    k(CTRL, Key::Comma, Cmd::Preferences),
+    k(Modifiers::SHIFT, Key::S, Cmd::Swap),
+    k(Modifiers::SHIFT, Key::F, Cmd::Frame),
+    k(NONE, Key::Period, Cmd::Dot),
     k(CTRL, Key::G, Cmd::Subgraph),
     k(Modifiers::SHIFT, Key::U, Cmd::SelectUp),
     k(Modifiers::SHIFT, Key::D, Cmd::SelectDown),

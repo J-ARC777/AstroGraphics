@@ -136,6 +136,10 @@ pub enum Work {
     Write,
     Input,
     Output,
+    /// Passes its input on, whatever that is.
+    Dot,
+    /// Only something to look at in the graph.
+    Frame,
     Group,
     Math,
     StarNet(Pixel),

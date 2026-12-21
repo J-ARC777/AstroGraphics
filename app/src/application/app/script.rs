@@ -107,6 +107,7 @@ impl App {
         self.reset_layout(ctx);
         (self.full, self.space_down, self.peek) = (None, None, false);
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
+        (self.prefs, self.clip) = (false, Default::default());
         self.log.clear();
         self.set_doc(ctx, Doc::default(), None);
         if let Some(f) = self.args.file.clone() {

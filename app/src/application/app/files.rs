@@ -30,6 +30,13 @@ impl App {
         }
     }
 
+    /// For Open recent.
+    fn remember(&mut self, project: &std::path::Path) {
+        if let Err(e) = self.settings.remember(project) {
+            self.log(format!("error {e}"), ERROR);
+        }
+    }
+
     pub(super) fn dirty(&self) -> bool {
         !self.doc.same_nodes(&self.saved) || unstored(&self.doc) < self.unlinked
     }
@@ -284,12 +291,16 @@ impl App {
             Done::Saved(path, doc) => {
                 self.log(format!("saved {}", path.display()), TEXT);
                 self.unlinked = unstored(&doc);
+                self.remember(&path);
                 (self.project, self.saved) = (Some(path), doc);
                 if let Some(to) = self.after_save.take() {
                     self.leave(ctx, to);
                 }
             }
-            Done::Loaded(path, doc) => self.set_doc(ctx, doc, Some(path)),
+            Done::Loaded(path, doc) => {
+                self.remember(&path);
+                self.set_doc(ctx, doc, Some(path));
+            }
             Done::Failed(e) => {
                 self.after_save = None;
                 self.log(format!("error {e}"), ERROR);

@@ -53,7 +53,8 @@ impl Group {
 
     /// Number of operations, those in inner subgraphs included.
     pub fn ops(&self) -> usize {
-        let real = self.doc.nodes.values().filter(|n| !matches!(n.kind, Kind::Input | Kind::Output));
+        let real =
+            self.doc.nodes.values().filter(|n| !matches!(n.kind, Kind::Input | Kind::Output | Kind::Dot | Kind::Frame));
         real.map(|n| n.group.as_ref().map_or(1, |g| g.ops())).sum()
     }
 

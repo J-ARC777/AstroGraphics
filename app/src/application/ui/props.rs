@@ -55,7 +55,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     }
     let shown = n.kind.spec().panel.and_then(|p| p.sliders).map(|f| f(ui, n));
     for (i, value) in n.params.iter().enumerate() {
-        if shown.as_ref().is_some_and(|s| !s.contains(&i)) {
+        // A dot takes what it gets, and a frame has its size from its corner.
+        let own = n.kind == Kind::Dot || n.kind == Kind::Frame && i < 2;
+        if own || shown.as_ref().is_some_and(|s| !s.contains(&i)) {
             continue;
         }
         let p = n.param(i);

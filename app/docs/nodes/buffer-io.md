@@ -69,3 +69,31 @@ Passes on one of its four inputs. Wire versions in and choose, or let an Int or 
 | Parameter | Values |
 | --- | --- |
 | input | 1 / 2 / 3 / 4; default 1 |
+
+## DOT
+
+A point that a wire goes through. Drag it to lead the wire around other nodes.
+
+- Console name: `dot`
+- In: none
+- Out: image, with the channels of its input
+- Search words: wire route reroute elbow point
+
+| Parameter | Values |
+| --- | --- |
+| type | Image / Mask / Stars; default image |
+
+## FRAME
+
+A titled frame around nodes. Drag its title to move what is inside, and its corner to change the size.
+
+- Console name: `frame`
+- In: none
+- Out: none
+- Search words: backdrop group box comment note color title
+
+| Parameter | Values |
+| --- | --- |
+| width | 180 to 20000, default 720 |
+| height | 108 to 20000, default 360 |
+| color | Grey / Blue / Green / Amber / Red / Purple; default grey |

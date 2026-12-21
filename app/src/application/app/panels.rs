@@ -29,7 +29,12 @@ impl App {
                             ui.separator();
                             continue;
                         }
+                        if label == RECENT {
+                            self.recent_menu(ui);
+                            continue;
+                        }
                         let on = match cmd {
+                            Some(Cmd::Preferences) if self.prefs => Some(true),
                             Some(Cmd::PreviewSelected) => Some(self.settings.preview_selected),
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
@@ -62,6 +67,9 @@ impl App {
                             Some(Cmd::ApplyView) => self.shown.is_some(),
                             Some(
                                 Cmd::Delete
+                                | Cmd::Copy
+                                | Cmd::Cut
+                                | Cmd::Swap
                                 | Cmd::Duplicate
                                 | Cmd::Merge
                                 | Cmd::Subgraph
@@ -92,6 +100,24 @@ impl App {
                     .on_hover_text("The project. * means unsaved changes.");
             });
         });
+    }
+
+    fn recent_menu(&mut self, ui: &mut Ui) {
+        let mut open = None;
+        ui.add_enabled_ui(!self.settings.recent.is_empty(), |ui| {
+            ui.menu_button(RECENT, |ui| {
+                for p in &self.settings.recent {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                    if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
+                        open = Some(p.clone());
+                    }
+                }
+            });
+        });
+        if let Some(path) = open {
+            ui.close();
+            self.open_any(&ui.ctx().clone(), path);
+        }
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
@@ -284,7 +310,12 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let flags = [
-                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), !node.is_data()),
+                    (
+                        self.level.viewed == Some(id),
+                        "VIEW",
+                        Edit::View(id),
+                        !node.is_data() && node.kind != Kind::Frame,
+                    ),
                     (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
                 ];
                 for (on, label, edit, possible) in flags {

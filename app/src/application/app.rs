@@ -23,21 +23,23 @@ use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
-use crate::application::menus::{Cmd, MENUS, NODES, POPS};
+use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
 use crate::application::spec::{Behind, Class, Ty};
-use crate::application::ui::graph_view::{Ghost, Graph, Node, State, Wire, kinds_menu};
+use crate::application::ui::graph_view::{Ghost, Graph, Node, Shape, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
 use crate::application::ui::search::{Did, Search};
 use crate::application::ui::theme::{self, *};
 use crate::application::ui::viewer::{self, Compare, Layout, Mode, Stretch, View};
 use crate::application::win;
 
+mod clipboard;
 mod files;
 mod keys_window;
 mod panels;
+mod prefs;
 mod script;
 mod sizes;
 mod strip;
@@ -128,6 +130,9 @@ pub struct App {
     baking: Vec<Frozen>,
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
+    /// Whether the preferences are open.
+    prefs: bool,
+    clip: clipboard::Clip,
     /// The keyboard shortcuts window.
     keys: keys_window::KeysWindow,
     /// Goes on once the project is saved.
@@ -323,6 +328,8 @@ impl App {
             level: Doc::default(),
             live: Live::default(),
             settings,
+            prefs: false,
+            clip: Default::default(),
             keys: Default::default(),
             sizes: if graph_first { Sizes::graph_first() } else { Sizes::default() },
             history: History::default(),
@@ -638,13 +645,20 @@ impl App {
         let added = here
             && matches!(
                 edit,
-                Add { .. } | Insert { .. } | Place { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(..)
+                Add { .. }
+                    | Insert { .. }
+                    | Place { .. }
+                    | Stretch { .. }
+                    | Duplicate(_)
+                    | Merge { .. }
+                    | Import(..)
+                    | Frame { .. }
             );
         // A new node is shown as soon as it has an image.
         let new = here && matches!(edit, Add { .. } | Insert { .. } | Place { .. });
         let fed = if let Connect { to, .. } = edit { self.fresh.filter(|f| here && *f == to) } else { None };
-        // The contents of a subgraph are selected when they come out.
-        let unpack = here && matches!(edit, Unpack(_));
+        // The contents of a subgraph are selected when they come out, and so is what was pasted.
+        let unpack = here && matches!(edit, Unpack(_) | Paste { .. });
         let before: Option<Vec<NodeId>> = unpack.then(|| self.level.nodes.keys().copied().collect());
         match self.history.run_at(&mut self.doc, &path, edit) {
             Ok(Ran::New(text)) => {
@@ -738,6 +752,33 @@ impl App {
                     self.log(format!("> redo ({text})"), TEXT);
                 }
             }
+            Cmd::Copy => _ = self.copy(ctx),
+            Cmd::Cut => {
+                if self.copy(ctx) {
+                    self.run(ctx, Cmd::Delete);
+                }
+            }
+            Cmd::Paste => self.paste(ctx),
+            Cmd::Swap => selected.into_iter().for_each(|id| self.swap_dialog(id)),
+            Cmd::Dot => {
+                self.close_menu();
+                let at = self.graph_pointer(ctx);
+                match at.and_then(|p| self.graph.wire_at(p)) {
+                    Some((from, to, input, pos)) => {
+                        self.edit(Edit::PlaceOn { kind: Kind::Dot, pos, from, to, input });
+                    }
+                    None => self.graph.ghost = Some(ghost(Kind::Dot, at.unwrap_or(self.middle()), None, vec![])),
+                }
+            }
+            Cmd::Frame => {
+                self.close_menu();
+                let pos = Graph::on_grid(self.graph_pointer(ctx).unwrap_or(self.middle()));
+                if self.edit(Edit::Frame { ids: self.graph.selection(), pos }) {
+                    // Its title is what one wants to write next.
+                    self.renaming = self.level.last_added().map(|id| (self.path.clone(), id, None));
+                }
+            }
+            Cmd::Preferences => self.prefs ^= true,
             Cmd::Duplicate => {
                 let new = self.graph.selection().into_iter().filter(|id| self.edit(Edit::Duplicate(*id)));
                 let new: Vec<_> = new.collect();
@@ -863,6 +904,26 @@ impl App {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Where the mouse is in the graph.
+    fn graph_pointer(&self, ctx: &egui::Context) -> Option<egui::Pos2> {
+        let p = ctx.pointer_latest_pos().filter(|p| self.graph_rect.contains(*p))?;
+        Some(self.graph.under(self.graph_rect, p))
+    }
+
+    /// Asks what kind a node is to become.
+    fn swap_dialog(&mut self, id: NodeId) {
+        self.close_menu();
+        let Some(n) = self.level.nodes.get(&id) else { return };
+        let (name, at, inside) = (n.name.clone(), self.middle(), !self.path.is_empty());
+        let fits = |k: Kind| belongs(k, inside) && self.level.can_swap(id, k);
+        if !crate::application::graph::doc::KINDS.into_iter().any(fits) {
+            return self.log(format!("error {name} cannot become another node"), ERROR);
+        }
+        let mut search = Search::new(at, false, fits);
+        search.swap = Some((id, name));
+        self.search = Some(search);
     }
 
     /// The panels of the chosen layout, in their usual sizes.
@@ -1323,8 +1384,9 @@ impl App {
             if n.is_merged() {
                 detail = format!("BAKED · {detail}");
             }
-            let mut tip = format!("{}\n{detail}", n.name);
-            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
+            let quiet = matches!(n.kind, Kind::Dot | Kind::Frame);
+            let mut tip = if quiet { String::new() } else { format!("{}\n{detail}", n.name) };
+            if let Some(c) = cooked.filter(|_| !quiet && !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
                 let about = if c.shared { "about " } else { "" };
                 tip += &format!("\nlast took {about}{:.0} ms", c.ms);
             }
@@ -1372,6 +1434,8 @@ impl App {
             Node {
                 id,
                 pos: n.pos,
+                size: n.size(),
+                shape: Shape::of(n),
                 name: n.name.clone(),
                 detail,
                 depth: match n.kind {
@@ -1379,6 +1443,7 @@ impl App {
                         Some(p) => image_io::holds(&p, n.depth(self.depths.get(&flat).copied())),
                         None => n.depth(self.depths.get(&flat).copied()),
                     },
+                    Kind::Dot => "", // it would be there twice
                     _ if n.output() == Some(Ty::Image) => self.depths.get(&flat).copied().unwrap_or(""),
                     _ => "",
                 },
@@ -1488,6 +1553,9 @@ impl App {
         if self.search.is_some() || self.asking.is_some() || self.keys.listening() || ctx.egui_wants_keyboard_input() {
             return;
         }
+        if self.clip.arrived() {
+            self.run(ctx, Cmd::Paste);
+        }
         if let Some(ghost) = &mut self.graph.ghost {
             ghost.now = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1523,6 +1591,7 @@ impl eframe::App for App {
         // Take Tab before egui uses it to move between buttons.
         let is_tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Tab, modifiers: Modifiers::NONE, .. });
         // The shortcuts window has to see it, to say that it is taken.
+        self.clip.translate(ctx.egui_wants_keyboard_input() || clipboard::text_selected(ctx), &mut raw.events);
         let mine = !self.keys.listening();
         if mine && (self.search.is_some() || self.asking.is_none() && !ctx.egui_wants_keyboard_input()) {
             let first = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
@@ -1606,6 +1675,7 @@ impl eframe::App for App {
             self.around_image(ui)
         }
         self.windows(&ctx);
+        self.prefs_window(&ctx);
         self.keys_window(&ctx);
         self.rename_field(&ctx);
         self.carry(&ctx);
@@ -1756,6 +1826,8 @@ impl App {
                 if own {
                     self.tab |=
                         !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+                    let busy = ctx.egui_wants_keyboard_input() || clipboard::text_selected(&ctx);
+                    ctx.input_mut(|i| self.clip.translate(busy, &mut i.events));
                     self.shortcuts(&ctx);
                 }
                 let fill = if i == 1 { BG } else { PANEL };
@@ -1798,6 +1870,9 @@ impl App {
         self.run_edits(ui.ctx(), edits);
         if let Some(id) = self.graph.rename.take() {
             self.renaming = Some((self.path.clone(), id, None));
+        }
+        if let Some(id) = self.graph.swap.take() {
+            self.swap_dialog(id);
         }
         if let Some(id) = self.graph.flagged.take() {
             self.toggle_view(id);
@@ -1885,8 +1960,12 @@ impl App {
             Did::Add(kind, after) => {
                 let at = search.at;
                 let after = self.graph.selected.filter(|_| after);
+                let swap = search.swap.take();
                 self.close_menu();
                 self.history.end_gesture();
+                if let Some((id, _)) = swap {
+                    return self.run_edits(ctx, vec![Edit::Swap { id, kind }]);
+                }
                 if let Some((hook, end)) = loose {
                     self.graph.fit = false; // keep the view still around the cursor
                     let output = match hook {
@@ -1920,7 +1999,9 @@ impl App {
             }
             _ => return false,
         };
-        socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
+        let dot = matches!(edit, Edit::Connect { to, .. }
+            if self.level.nodes.get(to).is_some_and(|n| n.kind == Kind::Dot));
+        !dot && socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
     }
 
     /// Asks which parameter a data node is to drive, after its wire was let go on a node.
@@ -1966,6 +2047,9 @@ impl App {
                 let new = crate::application::graph::doc::Node::new(kind, String::new(), egui::Pos2::ZERO);
                 let fits = new.output().zip(socket).is_some_and(|(o, s)| crate::application::graph::doc::accepts(o, s));
                 // Of the nodes that make images, only those whose result can do as a mask.
+                if kind == Kind::Dot {
+                    return socket.is_some_and(|s| s != Ty::Data);
+                }
                 let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels.of_new(kind) == Some(1);
                 fits && (socket != Some(Ty::Mask) || one)
             }
@@ -2000,6 +2084,8 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
     let node = Node {
         id: NodeId::MAX,
         pos,
+        size: n.size(),
+        shape: Shape::of(&n),
         detail: n.summary(),
         depth: "",
         class: kind.class(),

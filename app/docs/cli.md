@@ -58,6 +58,8 @@ The nodes and their parameters are in [nodes/README.md](nodes/README.md).
 | `freeze <node>` | Keeps the node's result as it is while what is above it changes. On a frozen node it does the same as `unfreeze`. |
 | `unfreeze <node>` | Lets a frozen node follow what is above it again. |
 | `rename <node> <name>` | Gives a node another name. `rename exposure_1 First Exposure` |
+| `swap <node> <type>` | Makes another type of node out of one. Its wires and the parameters that both have stay. `swap gauss_blur_1 box_blur` |
+| `frame <node>…` | Puts a frame around nodes. |
 | `output <node>` | Inside a subgraph: makes the node its output. |
 
 ## Subgraphs and baking
@@ -94,12 +96,12 @@ These do what the menu item or key of the same name does, often on the selected 
 | Group | Commands |
 | --- | --- |
 | Files | `new` `open_project` `open` `save` `save_as` `export` `reload` `exit` |
-| Editing | `undo` `redo` `duplicate` `delete` `bake` `cook` `merge_selection` `make_subgraph` `rerun_stale` `clear` `cancel` |
+| Editing | `undo` `redo` `copy` `cut` `paste` `duplicate` `delete` `bake` `cook` `merge_selection` `make_subgraph` `rerun_stale` `clear` `cancel` |
 | Selecting | `select_all` `select_upstream` `select_downstream` |
-| Nodes | `view` `bypass` `freeze` `template` `apply_view` `into` `up` `new_graph` |
+| Nodes | `swap_node` `insert_dot` `add_frame` `view` `bypass` `freeze` `template` `apply_view` `into` `up` `new_graph` |
 | Viewer | `preview_selected` `zoom_in` `zoom_out` `fit` `actual` `compare` `compare_halves` `aoi` `step_back` `step_forward` `next_channel` `previous_channel` |
 | Layout | `full_image` `full_graph` `fit_graph` `image_layout` `graph_layout` `filmstrip` `properties` `console` `reset_layout` `pop_viewer` `pop_graph` `pop_properties` `pop_filmstrip` `pop_console` |
-| Interface | `larger_interface` `smaller_interface` `usual_interface` |
+| Interface | `preferences` `larger_interface` `smaller_interface` `usual_interface` |
 | Help | `help` `syntax` `keyboard_shortcuts` |
 
 `template` makes the selected node the A/B reference. `cook` and `bake` both bake the selection.

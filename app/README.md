@@ -2,8 +2,8 @@
 
     cargo run --release -- image.tif
 
-A node-based image editor for TIFF, FITS, PNG and JPG, at milestone M5: the nodes for single images, and controls to
-grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
+A node-based image editor for TIFF, FITS, PNG and JPG, at milestone M6, which is about the way of working: copying,
+swapping and framing nodes so far. M5 brought the nodes for single images, with controls to grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
 
 Every node, with its inputs, outputs and parameter ranges, is in [docs/nodes](docs/nodes/README.md), and the console
 commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? next to a node's name.
@@ -82,6 +82,13 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
   never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.
 - H fits the image. The arrow keys select the next node, except Left and Right during A/B.
 - Click with Shift, or drag with Shift over empty graph, to select several nodes.
+- Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or
+  another window of the app. On the clipboard they are text.
+- Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.
+- . puts a dot into the wire under the mouse, to lead the wire around other nodes. Drag the dot in its middle.
+- Shift+F puts a frame around the selected nodes and asks for its title. Drag the title to move what is inside, and
+  the corner to change the size. A double-click on the title changes it, and the properties have the color.
+- Ctrl+, opens the preferences. File > Open recent has the last ten projects.
 - APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.
 
 ## Controls in the properties
@@ -328,6 +335,4 @@ These nodes of the design do not exist yet:
 - for a later astro pass: SPCC, plate solving, align to a reference node. Stacking is not planned.
 - more of the design's menus: for example Orton, halation, smart sharpen, selective color, color wheels. Ask for them.
 
-The disabled items arrive with their milestones. The app finds StarNet2 2.6.2, but runs were
-tested only with a stand-in program so far.
-Compressed FITS does not load.
+The disabled items arrive with their milestones. Compressed FITS does not load.

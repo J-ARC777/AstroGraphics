@@ -54,7 +54,7 @@ impl Node {
     /// Those that data nodes may drive.
     fn slots(&self) -> Vec<usize> {
         // A subgraph's sockets hang on the type of these.
-        if self.is_data() || matches!(self.kind, Kind::Input | Kind::Output) {
+        if self.is_data() || matches!(self.kind, Kind::Input | Kind::Output | Kind::Dot | Kind::Frame) {
             return vec![];
         }
         (0..self.params.len()).chain(self.kind.has_strip().then_some(MIX)).collect()
