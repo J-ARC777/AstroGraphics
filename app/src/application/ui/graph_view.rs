@@ -1298,9 +1298,9 @@ impl Graph {
             origin = origin.round(); // whole pixels at 1:1, so lines and text are crisp
         }
         if self.grid > 0.0 {
-            // The lines stay this far apart on the screen, whatever the zoom.
+            // The dots stay at least this far apart on the screen, whatever the zoom.
             let mut step = GRID * self.zoom;
-            while step < 18.0 {
+            while step < 24.0 {
                 step *= 2.0;
             }
             let ink = Color32::WHITE.gamma_multiply(self.grid);
