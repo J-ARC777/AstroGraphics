@@ -16,7 +16,7 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 | NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |
 | CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert |
-| MASK | Star Mask, Lum Range, Combine Mask, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
+| MASK | Star Mask, Luminance Mask, Combine Mask, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
 | ANALYSIS | Star Detect |
 | DATA | Float, Int, Bool, Enum, Vector, Color, Curve, Path |
 
@@ -45,12 +45,16 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
   After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the
   selected node. The viewer moves to a new node as soon as it has an image.
-- V, B and F view, bypass and freeze the selected node. The V and B flags on a node do the same, and a frozen node has
-  a FREEZE tag; F again, or Freeze node in its menu, unfreezes it. A light flag is on and a dark one is off.
-  The viewed node is light. V on it goes back to the node that was viewed before.
+- V and B view and bypass the selected node, and the V and B flags on a node do the same. A light bar under the flags
+  marks the viewed node, and an orange one a bypassed node. V on the viewed node goes back to the node that was viewed
+  before. A node is never both: a bypass moves the view to what feeds the node, and back when it is turned on again.
+- Graph › Freeze node freezes the selected node, which gets a FREEZE tag, and unfreezes it again.
+- F2, or Rename in a node's menu, gives a node another name. C brings the whole graph into sight.
+- A click on an output, or on an empty input, picks up a wire. The next click puts it down; Esc or a right-click drops
+  it. Dragging works, too.
 - With PREVIEW SELECTED over the image, a node is viewed as soon as you select it. Otherwise only V changes the view.
-- With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V,
-  B and F work on it.
+- With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V
+  and B work on it.
 - A frozen node keeps its result while you change things above it, for example to compare with it or to try
   something upstream without moving what is below. It does not make cooking faster: unchanged results are kept anyway.
 - Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else
@@ -67,26 +71,26 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - ] and [ step through the channels of the viewed image: RGB, red, green, blue. The box at the top left of the viewer
   says which one you see, or MONO or MASK.
 - AUTOSTRETCH stretches all channels with one black point and one curve, which keeps the colors.
-- Hold F to see the image on the whole window; a short tap freezes the selected node. G does the same for the graph,
-  until you press it again.
+- F shows the image on the whole window until you press it again, and Space while you hold it. G does the same as F
+  for the graph.
 - GRID above the graph sets how strong the dots behind the nodes are, from 0 to 100. Nodes snap to the dots when
   you drag or place them; hold Alt to move them freely.
-- The Window menu has two layouts, one with the image in the middle and one with the graph. In the second one the image
+- The Window menu has two layouts (Shift+1 and Shift+2), one with the image in the middle and one with the graph. In the second one the image
   never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.
-- H fits the image and the graph. The arrow keys select the next node, except Left and Right during A/B.
+- H fits the image. The arrow keys select the next node, except Left and Right during A/B.
 - Click with Shift, or drag with Shift over empty graph, to select several nodes.
 - APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.
 
 ## Controls in the properties
 
-- Double-click a slider, a name or a handle to get its default back. ÷10 next to a slider, or Shift while you drag,
+- Double-click a slider, a name or a handle to get its default back. F (fine) next to a slider, or Shift while you drag,
   makes it ten times finer.
 - Curves has four curves: RGB for all channels, then one each for R, G and B. The buttons only choose which one you edit.
 - Levels has the same four sets: black, gamma, white and the range to put out.
 - HSL shifts hue, saturation and lightness for all colors, and for eight regions of hue. Drag a region's handles to
   change where it begins and ends.
 - Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.
-- The stretches, Levels and Lum Range show their curve over the histogram of the node's input. Drag its handles.
+- The stretches, Levels and Luminance Mask show their curve over the histogram of the node's input. Drag its handles.
   DARK END spreads out the dark values, where linear data is.
 - Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
 - Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest

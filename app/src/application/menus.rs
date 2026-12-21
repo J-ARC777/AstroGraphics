@@ -46,6 +46,10 @@ pub enum Cmd {
     Channel(i8),
     /// The image fills the window, until it is called again or Esc is pressed.
     FullImage,
+    /// The whole graph in sight again.
+    FitGraph,
+    /// Another name for the selected node.
+    Rename,
     /// Only the graph, or everything again.
     FullGraph,
     /// Adds a graph, and opens it in a tab.
@@ -143,6 +147,7 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("bypass", Cmd::Bypass),
     ("freeze", Cmd::Freeze),
     ("template", Cmd::Template),
+    ("fit_graph", Cmd::FitGraph),
     ("into", Cmd::Into),
     ("up", Cmd::Up),
 ];
@@ -178,19 +183,19 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
         c("Bake to Image", "F5", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Combine into Subgraph", "Ctrl+G", Cmd::Subgraph),
         i("Save as recipe…", ""), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
-        c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "F", Cmd::Freeze), SEP,
+        c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "", Cmd::Freeze), c("Rename node…", "F2", Cmd::Rename), SEP,
         i("Work-item graph", "Ctrl+1"), i("Image graph", "Ctrl+2"), c("Open subgraph", "I", Cmd::Into), c("Up one level", "U", Cmd::Up)]),
     // The node groups come first; the app adds them.
     (NODES, &[SEP, i("Recipes", "")]),
     ("View", &[i("View stretch", ""), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
-        c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit),
+        c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit), c("Fit graph", "C", Cmd::FitGraph),
         c("Actual pixels 1:1", "1", Cmd::Actual), SEP, c("Next channel", "]", Cmd::Channel(1)), c("Previous channel", "[", Cmd::Channel(-1)), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),
     ("Preview", &[c("Preview Selected", "", Cmd::PreviewSelected), SEP, c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Move REF to node", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
         c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
-        i("Scopes", ""), SEP, c("Image on full window", "Hold F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
+        i("Scopes", ""), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
         c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
-        c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "", Cmd::Layout(false)), c("Graph layout", "", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
+        c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "Shift+1", Cmd::Layout(false)), c("Graph layout", "Shift+2", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
     ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
 ];
 
@@ -210,6 +215,11 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(Modifiers::SHIFT, Key::U, Cmd::SelectUp),
     k(Modifiers::SHIFT, Key::D, Cmd::SelectDown),
     k(Modifiers::SHIFT, Key::F5, Cmd::RerunStale),
+    k(Modifiers::SHIFT, Key::Num1, Cmd::Layout(false)),
+    k(Modifiers::SHIFT, Key::Num2, Cmd::Layout(true)),
+    k(NONE, Key::F, Cmd::FullImage),
+    k(NONE, Key::C, Cmd::FitGraph),
+    k(NONE, Key::F2, Cmd::Rename),
     k(NONE, Key::F9, Cmd::Merge),
     k(CTRL, Key::N, Cmd::New),
     k(NONE, Key::Backtick, Cmd::CommandLine),

@@ -15,6 +15,8 @@ use crate::application::ui::theme::{
 const W: f32 = 300.0;
 const H: f32 = 108.0;
 const FLAG_H: f32 = 22.0;
+/// Names of layers, from the lowest up.
+pub const LETTERS: [&str; 12] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
 const GRID: f32 = 36.0; // from dot to dot
 const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
@@ -100,12 +102,20 @@ pub struct Node {
     pub bound: usize,
     /// Works on colors, so it leaves a mono image alone.
     pub colors: bool,
+    /// Its images lie on top of each other, so they have letters: A below, B above it, and so on.
+    pub letters: bool,
 }
 
 impl Node {
     fn rect(&self) -> Rect {
         // Taller only when the sockets need it.
         Rect::from_min_size(self.pos, vec2(W, H.max(52.0 + 28.0 * self.inputs.len() as f32)))
+    }
+    /// The letter of an image input, when the images are layers.
+    fn letter(&self, input: usize) -> Option<&'static str> {
+        let nth = self.inputs[..input].iter().filter(|t| **t == Ty::Image).count();
+        let layer = self.letters && self.inputs[input] == Ty::Image;
+        LETTERS.get(nth).copied().filter(|_| layer)
     }
     fn input(&self, i: usize) -> Pos2 {
         self.pos + vec2(0.0, 53.0 + 28.0 * i as f32)
@@ -171,6 +181,8 @@ pub struct Graph {
     pub flagged: Option<NodeId>,
     /// A node was clicked, maybe the one that was selected already.
     pub picked: bool,
+    /// A node to give another name. The app takes it.
+    pub rename: Option<NodeId>,
     pub ghost: Option<Ghost>,
     /// A wire that was let go over an empty place: where it comes from or goes to, and where its end is.
     /// It stays until the app takes it away.
@@ -185,6 +197,8 @@ pub struct Graph {
     /// The wire that a node held over it goes into when it is let go.
     splice: Option<usize>,
     drag: Option<Drag>,
+    /// The wire in `drag` was picked up with a click and follows the mouse until the next one.
+    pub carried: bool,
     /// Where the context menu was opened, and on which node.
     menu: (Pos2, Option<NodeId>),
     /// The box is drawn with the right button, and its menu comes when that is let go.
@@ -232,6 +246,8 @@ impl Graph {
             open: None,
             flagged: None,
             picked: false,
+            rename: None,
+            carried: false,
             ghost: None,
             loose: None,
             zoom: 0.8,
@@ -275,6 +291,7 @@ impl Graph {
                 group: false,
                 bound: 0,
                 colors: false,
+                letters: false,
             });
         };
         // The graph from the Main window artboard.
@@ -505,6 +522,19 @@ impl Graph {
         self.node_at(p).map(|n| Drag::Node(n.id, p - n.pos))
     }
 
+    /// Drops the wire that follows the mouse, without a change.
+    pub fn let_go(&mut self) {
+        (self.carried, self.drag) = (false, None);
+    }
+
+    /// The wire that a click picks up: from an output, or from an input that has none.
+    fn wire_from(&self, p: Pos2) -> Option<Drag> {
+        match self.begin_drag(p)? {
+            w @ (Drag::Wire { was: None, .. } | Drag::Back { .. }) => Some(w),
+            _ => None,
+        }
+    }
+
     /// Whether a wire can go from one node to an input of another.
     fn can_feed(&self, from: usize, to: usize, input: usize) -> bool {
         let (a, b) = (&self.nodes[from], &self.nodes[to]);
@@ -678,7 +708,22 @@ impl Graph {
                 return edits;
             }
         }
-        if resp.drag_started() && self.ghost.is_none() {
+        // A wire picked up with a click follows the mouse, and the next click puts it down.
+        let carried = self.carried;
+        let pointer = if carried {
+            ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)).map(to_graph)
+        } else {
+            pointer
+        };
+        if carried {
+            ui.ctx().request_repaint();
+            if resp.secondary_clicked() {
+                self.let_go();
+                self.paint(ui, rect, pointer);
+                return edits;
+            }
+        }
+        if resp.drag_started() && self.ghost.is_none() && !carried {
             let press = ui.input(|i| i.pointer.press_origin());
             self.ask = resp.drag_started_by(PointerButton::Secondary);
             if self.ask {
@@ -698,6 +743,12 @@ impl Graph {
             }
         }
         if resp.clicked()
+            && !carried
+            && let Some(wire) = pointer.and_then(|p| self.wire_from(p))
+        {
+            (self.carried, self.drag) = (true, Some(wire));
+        } else if resp.clicked()
+            && !carried
             && let Some(p) = pointer
         {
             let hit = self.node_at(p).map(|n| n.id);
@@ -717,7 +768,7 @@ impl Graph {
         }
         if resp.double_clicked()
             && let Some(p) = pointer
-            && let Some(n) = self.node_at(p).filter(|n| n.group && p.y >= n.pos.y + FLAG_H)
+            && let Some(n) = self.node_at(p).filter(|n| n.group && n.class != Class::Buffer && p.y >= n.pos.y + FLAG_H)
         {
             self.open = Some(n.id);
         }
@@ -759,7 +810,9 @@ impl Graph {
             }
         }
         let mut boxed = false;
-        if resp.drag_stopped()
+        let put_down = carried && resp.clicked();
+        self.carried &= !(put_down || resp.drag_stopped());
+        if (resp.drag_stopped() || put_down)
             && let (Some(drag), Some(p)) = (self.drag.take(), pointer)
         {
             if let Drag::Box(from) = drag {
@@ -809,13 +862,19 @@ impl Graph {
                 }
                 ui.separator();
             };
-            if node.is_some() || !all.is_empty() {
+            // One baked image is neither baked again nor put into a subgraph.
+            let baked = |id: &NodeId| self.nodes.iter().any(|n| n.id == *id && n.group && n.class == Class::Buffer);
+            if (node.is_some() || !all.is_empty()) && !matches!(all[..], [id] if baked(&id)) {
                 combine(ui);
             }
             if let Some(id) = node {
                 let all = self.selection();
                 let delete = if all.len() > 1 { Edit::DeleteAll(all.clone()) } else { Edit::Delete(id) };
-                if self.nodes.iter().any(|n| n.id == id && n.group) && ui.button("Open").clicked() {
+                let baked = baked(&id);
+                if ui.button("Rename…").clicked() {
+                    self.rename = Some(id);
+                }
+                if !baked && self.nodes.iter().any(|n| n.id == id && n.group) && ui.button("Open").clicked() {
                     self.open = Some(id);
                 }
                 let mut items = vec![("Duplicate", Edit::Duplicate(id)), ("Delete", delete)];
@@ -823,9 +882,8 @@ impl Graph {
                     items.push(("Set as output", Edit::Output(id)));
                 }
                 if let Some(n) = self.nodes.iter().find(|n| n.id == id && n.holds) {
-                    if matches!(n.state, State::Merged | State::Stale) && !n.inputs.is_empty() && n.freeze {
-                        items.push(("Unpack as subgraph", Edit::Thaw(id)));
-                        items.push(("Re-run", Edit::Rerun(id)));
+                    if baked && n.state == State::Stale {
+                        items.push(("Update", Edit::Rerun(id)));
                     }
                     items.push(("Unpack into graph", Edit::Unpack(id)));
                 }
@@ -979,22 +1037,22 @@ impl Graph {
 
     fn paint_node(&self, c: &Canvas, n: &Node, readable: bool) {
         let r = n.rect();
-        let viewed = self.viewed == Some(n.id);
-        let (fill, border) = match (viewed, n.class, n.state) {
-            (true, ..) => (TEXT, TEXT),
-            (_, _, State::Error) => (RAISED, ERROR),
-            (_, _, State::Running(_) | State::Queued) => (RAISED, FOCUS),
-            (_, Class::Buffer, _) => (BUFFER_FILL, BUFFER),
-            (_, Class::Analysis | Class::Data, _) => (RAISED, ANALYSIS),
-            (_, Class::Mask, _) => (RAISED, theme::MASK),
+        // A node is either viewed or bypassed, and bypass is what counts.
+        let viewed = self.viewed == Some(n.id) && !n.bypass;
+        // A baked one is an image, not a subgraph.
+        let subgraph = n.group && n.class != Class::Buffer;
+        let (fill, border) = match (n.class, n.state) {
+            (_, State::Error) => (RAISED, ERROR),
+            (_, State::Running(_) | State::Queued) => (RAISED, FOCUS),
+            _ if subgraph => (SUBGRAPH_FILL, SUBGRAPH),
+            (Class::Buffer, _) => (BUFFER_FILL, BUFFER),
+            (Class::Analysis | Class::Data, _) => (RAISED, ANALYSIS),
+            (Class::Mask, _) => (RAISED, theme::MASK),
             _ => (RAISED, if n.freeze { QUIET } else { BORDER_STRONG }),
         };
-        let (ink, sub) = match (viewed, n.bypass) {
-            (true, true) => (WIRE, WIRE),
-            (true, _) => (BG, Color32::from_gray(0x33)),
-            (_, true) => (WIRE, WIRE),
-            _ => (TEXT, QUIET),
-        };
+        let (ink, sub) = if n.bypass { (WIRE, WIRE) } else { (TEXT, QUIET) };
+        // The bar below the flags: light on the viewed node, orange on a bypassed one.
+        let light = if n.bypass { Some(BUFFER) } else { viewed.then_some(TEXT) };
 
         c.fill(r.shrink(0.5), [5.5; 4], fill);
         if let State::Running(f) = n.state {
@@ -1009,16 +1067,12 @@ impl Graph {
                 c.text(at, Align2::LEFT_CENTER, "DATA", semibold(13.0), QUIET);
             }
             // The flags look the same on every node: light is on, dark is off.
-            if viewed {
-                let top = Rect::from_min_max(r.min, pos2(r.right(), bar)).shrink(1.0);
-                c.fill(top, [5.0, 5.0, 0.0, 0.0], RAISED);
-            }
             let flags = [("V", viewed), ("B", n.bypass)];
             for (k, (label, on)) in flags.into_iter().enumerate().filter(|_| !n.is_data()) {
                 let cell = Rect::from_min_size(r.min + vec2(W / 2.0 * k as f32, 0.0), vec2(W / 2.0, FLAG_H));
                 if on {
                     let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 1 { 5.0 } else { 0.0 }, 0.0, 0.0];
-                    c.fill(cell.shrink(1.0), radii, TEXT);
+                    c.fill(cell.shrink(1.0), radii, if k == 1 { BUFFER } else { TEXT });
                 }
                 if k > 0 {
                     let x = cell.left() - 0.5;
@@ -1028,14 +1082,20 @@ impl Graph {
                 c.text(cell.center(), Align2::CENTER_CENTER, label, semibold(13.0), color);
             }
             c.line(&[pos2(r.left(), bar + 0.5), pos2(r.right(), bar + 0.5)], 1.0, BORDER_STRONG);
+            if let Some(color) = light {
+                c.fill(
+                    Rect::from_min_max(pos2(r.left() + 1.0, bar), pos2(r.right() - 1.0, bar + 5.0)),
+                    [0.0; 4],
+                    color,
+                );
+            }
 
             let mut x = r.left() + 14.0;
             let y = r.top() + 41.0;
-            if !viewed {
-                let (g, color) = n.glyph();
-                c.glyph(g, pos2(x + 5.0, y), if n.bypass { WIRE } else { color });
-                x += 18.0;
-            }
+            let (g, color) = n.glyph();
+            let color = if subgraph { SUBGRAPH } else { color };
+            c.glyph(g, pos2(x + 5.0, y), if n.bypass { WIRE } else { color });
+            x += 18.0;
             let mark = match n.state {
                 State::Stale => Some(("STALE", WARN, true)),
                 State::DepthWarn => Some(("32F→16", WARN, false)),
@@ -1063,15 +1123,27 @@ impl Graph {
                 if solid {
                     c.fill(b, [2.0; 4], color);
                 } else {
-                    c.frame(b.shrink(0.5), [2.0; 4], 1.0, if viewed { BG } else { color });
+                    c.frame(b.shrink(0.5), [2.0; 4], 1.0, color);
                 }
-                let ink = if solid || viewed { BG } else { color };
+                let ink = if solid { BG } else { color };
                 c.text(b.center(), Align2::CENTER_CENTER, label, semibold(13.0), ink);
             }
             let line = c.within(r.shrink2(vec2(14.0, 0.0)));
-            line.text(r.min + vec2(14.0, 72.0), Align2::LEFT_CENTER, &n.detail, regular(13.0), sub);
+            // Beside the letters of the inputs.
+            let mut from = if n.letters { 30.0 } else { 14.0 };
+            if subgraph {
+                let tag = Rect::from_min_size(r.min + vec2(14.0, 63.0), vec2(72.0, 18.0));
+                c.fill(tag, [2.0; 4], if n.bypass { WIRE } else { SUBGRAPH });
+                c.text(tag.center(), Align2::CENTER_CENTER, "SUBGRAPH", semibold(13.0), BG);
+                from = 94.0;
+            }
+            line.text(r.min + vec2(from, 72.0), Align2::LEFT_CENTER, &n.detail, regular(13.0), sub);
             c.text(pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, n.depth, regular(13.0), sub);
         } else {
+            if let Some(color) = light {
+                let top = Rect::from_min_size(r.min + vec2(1.0, 1.0), vec2(r.width() - 2.0, 12.0));
+                c.fill(top, [5.0, 5.0, 0.0, 0.0], color);
+            }
             // 36 px Roboto Mono is 21.6 units wide per character.
             let room = r.shrink2(vec2(14.0, 0.0));
             let long = n.name.chars().count() as f32 * 21.7 > room.width();
@@ -1116,6 +1188,10 @@ impl Graph {
                 color = ERROR;
             }
             paint_socket(c, (g, color), n.input(k), self.lit(node, Some(k)));
+            if let Some(letter) = n.letter(k).filter(|_| self.zoom >= 0.3) {
+                let at = n.input(k) + vec2(10.0, 0.0);
+                c.text(at, Align2::LEFT_CENTER, letter, semibold(13.0), TEXT);
+            }
         }
         if let Some(ty) = n.output {
             paint_socket(c, ty.socket(n.channels), n.out(), self.lit(node, None));
@@ -1151,7 +1227,7 @@ impl Graph {
         let mut best = None;
         for (i, w) in self.wires.iter().enumerate().filter(|(_, w)| fits(w)) {
             let ty = self.nodes[w.from].output.unwrap_or(Ty::Image);
-            let pts = route(self.nodes[w.from].out(), self.nodes[w.to].input(w.input), ty.lane());
+            let pts = self.path(w, ty);
             for q in pts.windows(2) {
                 let seg = Rect::from_two_pos(q[0], q[1]);
                 if !seg.intersects(area) {
@@ -1175,6 +1251,16 @@ impl Graph {
         }
     }
 
+    /// The way of a wire. It runs straight for longer after the output where no node is in the way.
+    fn path(&self, w: &Wire, ty: Ty) -> Vec<Pos2> {
+        const MORE: f32 = 50.0;
+        let (a, b, lane) = (self.nodes[w.from].out(), self.nodes[w.to].input(w.input), ty.lane());
+        let turn = Rect::from_two_pos(a, pos2(a.x + lane + MORE, b.y)).expand(10.0);
+        let blocked = |(i, n): (usize, &Node)| i != w.from && turn.intersects(n.rect());
+        let free = b.x > a.x + lane + MORE + 40.0 && !self.nodes.iter().enumerate().any(blocked);
+        route(a, b, if free { lane + MORE } else { lane })
+    }
+
     fn paint_wires(&self, c: &Canvas) {
         for (from, to) in &self.links {
             let (a, b) = (&self.nodes[*from], &self.nodes[*to]);
@@ -1186,7 +1272,7 @@ impl Graph {
             .iter()
             .map(|w| {
                 let ty = self.nodes[w.from].output.unwrap_or(Ty::Image);
-                (ty, route(self.nodes[w.from].out(), self.nodes[w.to].input(w.input), ty.lane()))
+                (ty, self.path(w, ty))
             })
             .collect();
         // Vertical runs, for the gap where another wire crosses.
@@ -1247,7 +1333,7 @@ fn fade(c: &Canvas, line: &[Pos2], whole: &[Pos2]) {
 }
 
 /// Why a wire from a color image to a mask is refused.
-pub const NO_MASK: &str = "A mask has one channel. Put CHANNEL EXTRACT or LUM RANGE in between.";
+pub const NO_MASK: &str = "A mask has one channel. Put CHANNEL EXTRACT or LUMINANCE MASK in between.";
 
 fn paint_socket(c: &Canvas, (g, color): (Glyph, Color32), at: Pos2, lit: Lit) {
     let color = if lit == Lit::Dim { color.lerp_to_gamma(BG, 0.75) } else { color };

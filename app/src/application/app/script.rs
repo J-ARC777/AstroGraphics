@@ -105,7 +105,7 @@ impl App {
         (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
         (self.settings.graph_first, self.pops) = (false, Default::default());
         self.reset_layout(ctx);
-        (self.full, self.f_down, self.peek) = (None, None, false);
+        (self.full, self.space_down, self.peek) = (None, None, false);
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
         self.log.clear();
         self.set_doc(ctx, Doc::default(), None);

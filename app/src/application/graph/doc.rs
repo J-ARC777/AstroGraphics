@@ -333,6 +333,10 @@ pub enum Edit {
         input: usize,
     },
     View(NodeId),
+    Rename {
+        id: NodeId,
+        name: String,
+    },
     Bypass(NodeId),
     Freeze(NodeId),
     /// Inside a subgraph: makes this node its output. Again: back to the last node of the stack.
@@ -448,8 +452,16 @@ impl Edit {
                 format!("place_on {} {:.0} {:.0} {} {}:{}", kind.id(), pos.x, pos.y, name(from), name(to), input + 1)
             }
             Edit::View(id) => format!("view {}", name(id)),
-            Edit::Bypass(id) => format!("bypass {}", name(id)),
-            Edit::Freeze(id) => format!("freeze {}", name(id)),
+            Edit::Rename { id, name: new } => format!("rename {} {}", name(id), new.trim()),
+            // `doc` is the graph before, so this says which way the switch goes.
+            Edit::Bypass(id) => {
+                let on = doc.nodes.get(id).is_some_and(|n| n.bypass);
+                format!("{} {}", if on { "unbypass" } else { "bypass" }, name(id))
+            }
+            Edit::Freeze(id) => {
+                let on = doc.nodes.get(id).is_some_and(|n| n.frozen.is_some());
+                format!("{} {}", if on { "unfreeze" } else { "freeze" }, name(id))
+            }
             Edit::Output(id) => format!("output {}", name(id)),
             Edit::Import(path, None) => format!("import \"{}\"", path.display()),
             Edit::Import(path, Some(p)) => format!("import \"{}\" {:.0} {:.0}", path.display(), p.x, p.y),
@@ -499,6 +511,16 @@ impl Doc {
     }
 
     /// A name like this one that no node has yet.
+    /// The first node above another one that is not bypassed.
+    pub fn behind(&self, id: NodeId) -> Option<NodeId> {
+        let first = |id: NodeId| self.nodes.get(&id)?.inputs.first().copied().flatten();
+        let mut at = first(id)?;
+        while self.nodes.get(&at)?.bypass {
+            at = first(at)?;
+        }
+        Some(at)
+    }
+
     fn free_name(&self, base: &str) -> String {
         let taken = |s: &String| self.nodes.values().any(|n| plain(&n.name) == plain(s));
         let more = (2..).map(|i| format!("{base} {i}"));
@@ -965,6 +987,20 @@ impl Doc {
                     return Err(format!("{} holds no image", n.name));
                 }
                 self.viewed = Some(*id);
+                // What one views is on.
+                if self.nodes[id].bypass {
+                    self.node_mut(*id)?.bypass = false;
+                }
+            }
+            Edit::Rename { id, name } => {
+                let name = name.trim();
+                if name.is_empty() || name.chars().any(|c| c.is_control() || ".:\"".contains(c)) {
+                    return Err("a name needs letters, and has no . : or quotes".into());
+                }
+                if self.nodes.iter().any(|(i, n)| i != id && plain(&n.name) == plain(name)) {
+                    return Err(format!("another node is called \"{name}\""));
+                }
+                self.node_mut(*id)?.name = name.into();
             }
             Edit::Bypass(id) => {
                 let n = self.node_mut(*id)?;
@@ -972,6 +1008,15 @@ impl Doc {
                     return Err(format!("{} has nothing to bypass", n.name));
                 }
                 n.bypass ^= true;
+                // A bypassed node shows what feeds it, so the view goes there. The pixels are the same.
+                // Turned on again, the node takes the view back.
+                let off = n.bypass;
+                let from = self.behind(*id);
+                if off && self.viewed == Some(*id) && from.is_some() {
+                    self.viewed = from;
+                } else if !off && from.is_some() && self.viewed == from {
+                    self.viewed = Some(*id);
+                }
             }
             Edit::Freeze(id) => {
                 let n = self.node_mut(*id)?;
@@ -1591,6 +1636,33 @@ mod tests {
         assert_eq!(d.nodes[&1].float(0), 4.9);
         h.undo(&mut d);
         assert_eq!(d.nodes, before.nodes);
+    }
+
+    #[test]
+    fn a_node_is_viewed_or_bypassed_but_not_both() {
+        let mut d = Doc::starter();
+        let mut run = |e: Edit| (d.apply(&e), d.viewed, d.nodes[&1].bypass, d.nodes[&2].bypass);
+        run(Edit::View(2)).0.unwrap();
+        assert_eq!(run(Edit::Bypass(2)).1, Some(1), "the view goes to what shows now");
+        assert_eq!(run(Edit::Bypass(2)).1, Some(2), "and comes back");
+        run(Edit::Bypass(1)).0.unwrap();
+        assert_eq!(run(Edit::Bypass(2)).1, Some(0), "past other bypassed nodes");
+        let (_, viewed, first, second) = run(Edit::View(1));
+        assert_eq!((viewed, first, second), (Some(1), false, true), "a viewed node is on");
+    }
+
+    #[test]
+    fn a_node_gets_another_name() {
+        let mut d = Doc::starter();
+        let mut name =
+            |name: &str| d.apply(&Edit::Rename { id: 1, name: name.into() }).map(|_| d.nodes[&1].name.clone());
+        assert_eq!(name(" First Light ").unwrap(), "First Light");
+        for bad in ["", "a.b", "a:b", "two\nlines"] {
+            assert!(name(bad).is_err(), "{bad:?}");
+        }
+        let taken = d.nodes[&2].name.to_lowercase();
+        assert!(d.apply(&Edit::Rename { id: 1, name: taken }).is_err());
+        assert_eq!(d.find("first_light"), Ok(1));
     }
 
     #[test]

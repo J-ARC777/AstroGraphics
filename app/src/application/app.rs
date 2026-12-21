@@ -99,12 +99,19 @@ pub struct App {
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
+    /// The bypassed nodes at the last cook. When they change, HI may have to come down again.
+    skipped: Vec<NodeId>,
+    lower: bool,
     /// What went wrong, and whether it was in an export or a StarNet run. Those stay until the next try.
     errors: HashMap<Vec<NodeId>, (String, bool)>,
     /// Key of the pixels each Write node last exported.
     written: HashMap<NodeId, u64>,
     /// The last log line is an edit that the current gesture may still change.
     log_open: bool,
+    /// The console scrolls down to a new line.
+    log_grew: bool,
+    /// The node that gets another name, and what is typed so far. None before the first frame.
+    renaming: Option<(Vec<NodeId>, NodeId, Option<String>)>,
     /// Results of dialogs and file work on other threads, and how many are open.
     done: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
     busy: usize,
@@ -165,7 +172,8 @@ pub struct App {
     /// The image fills the window. The view that comes back after that.
     full: Option<View>,
     /// When F went down, in the time of egui. Held long enough, it fills the window with the image.
-    f_down: Option<(f64, ViewportId)>,
+    /// The window in which Space is held.
+    space_down: Option<ViewportId>,
     peek: bool,
     /// Which panels have a copy in a window of its own, see `POPS`. The image and the graph are moved and
     /// zoomed there on their own.
@@ -336,9 +344,13 @@ impl App {
             looked: None,
             subject: Default::default(),
             restretch: true,
+            skipped: vec![],
+            lower: false,
             errors: HashMap::new(),
             written: HashMap::new(),
             log_open: false,
+            log_grew: false,
+            renaming: None,
             folder: Default::default(),
             project: None,
             saved: Doc::default(),
@@ -378,7 +390,7 @@ impl App {
             show: [true; 3],
             graph_only: None,
             full: None,
-            f_down: None,
+            space_down: None,
             peek: false,
             pops: [false; POPS.len()],
             pop_view: View { copy: true, ..View::start() },
@@ -413,6 +425,7 @@ impl App {
 
     fn log(&mut self, text: String, color: Color32) {
         self.log_open = false;
+        self.log_grew = true;
         self.log.push((win::clock(), text, color));
         if self.log.len() > 2000 {
             self.log.drain(..500);
@@ -556,11 +569,22 @@ impl App {
 
     /// Opens a subgraph on the canvas.
     fn enter(&mut self, id: NodeId) {
-        if self.level.nodes.get(&id).is_some_and(|n| n.group.is_some()) {
-            self.go(join(&self.path, id), None);
+        if self.is_baked(id) {
+            self.log("error a baked image has no graph to open; unpack it first".into(), ERROR);
+        } else if self.level.nodes.get(&id).is_some_and(|n| n.group.is_some()) {
+            let path = join(&self.path, id);
+            // What the subgraph makes shows first, whatever was viewed in it before.
+            if let Some(end) = self.doc.group_at(&path).map(|g| g.out) {
+                self.history.look(&mut self.doc, &path, end);
+            }
+            self.go(path, None);
         } else {
             self.log("error select a subgraph to open it".into(), ERROR);
         }
+    }
+
+    fn is_baked(&self, id: NodeId) -> bool {
+        self.level.nodes.get(&id).is_some_and(|n| n.group.is_some() && n.is_merged())
     }
 
     /// Goes back out of a subgraph.
@@ -583,6 +607,10 @@ impl App {
         let edit = match edit {
             // Where several outputs leave the nodes, the last one named counts: what one sees, or else the
             // node that was selected last. Write nodes stay outside.
+            Merge { ids, bake: true } if here && matches!(ids[..], [id] if self.is_baked(id)) => {
+                self.log("error this node is a baked image already".into(), ERROR);
+                return false;
+            }
             Merge { mut ids, bake } if here => {
                 let write = |i: &NodeId| self.level.nodes.get(i).is_some_and(|n| n.kind == Kind::Write);
                 if !ids.iter().all(write) {
@@ -791,7 +819,10 @@ impl App {
                     self.log(format!("error {e}"), ERROR);
                 }
                 self.reset_layout(ctx);
+                (self.view.fit, self.graph.fit) = (true, true);
             }
+            Cmd::FitGraph => self.graph.fit = true,
+            Cmd::Rename => self.renaming = selected.map(|id| (self.path.clone(), id, None)),
             Cmd::Pop(i) => self.pops[i] ^= true,
             Cmd::FullImage => self.fill_window(self.full.is_none()),
             Cmd::FullGraph => match self.graph_only.take() {
@@ -884,7 +915,7 @@ impl App {
         past.pop();
         let mut before = None;
         while let Some(last) = past.pop() {
-            if last != id && self.level.nodes.get(&last).is_some_and(|n| n.output().is_some()) {
+            if last != id && self.level.nodes.get(&last).is_some_and(|n| n.output().is_some() && !n.bypass) {
                 before = Some(last);
                 break;
             }
@@ -892,7 +923,8 @@ impl App {
         // With no view before it, V goes to what feeds the node, so that it always turns the view off.
         let feeds = || {
             let n = self.level.nodes.get(&id)?;
-            n.inputs.iter().flatten().copied().find(|i| self.level.nodes.get(i).is_some_and(|f| f.output().is_some()))
+            let shows = |i: &NodeId| self.level.nodes.get(i).is_some_and(|f| f.output().is_some() && !f.bypass);
+            self.level.behind(id).filter(shows).or_else(|| n.inputs.iter().flatten().copied().find(shows))
         };
         match before.or_else(feeds) {
             Some(other) => _ = self.edit(Edit::View(other)),
@@ -912,7 +944,9 @@ impl App {
         self.followed = self.graph.selected;
         let shows = |id: &NodeId| {
             let image = matches!(self.level.nodes.get(id).and_then(|n| n.output()), Some(Ty::Image | Ty::Mask));
-            image && self.level.has_image(*id) && self.level.viewed != Some(*id)
+            // Viewing a bypassed node would turn it on again, and a click must not do that.
+            let on = self.level.nodes.get(id).is_some_and(|n| !n.bypass);
+            image && on && self.level.has_image(*id) && self.level.viewed != Some(*id)
         };
         if let Some(id) = self.followed.filter(|_| self.settings.preview_selected).filter(shows) {
             self.history.look(&mut self.doc, &self.path, id);
@@ -1101,6 +1135,8 @@ impl App {
                 // A mask says nothing about the stretch of the images around it.
                 if std::mem::take(&mut self.restretch) && !self.stretch.masks[0] {
                     self.stretch.reset(&s.stats);
+                } else if std::mem::take(&mut self.lower) && !self.stretch.masks[0] {
+                    self.stretch.lower(&s.stats);
                 }
                 self.summary = Some(s);
             }
@@ -1239,6 +1275,9 @@ impl App {
         let subject = (Some(id), files);
         let fresh = self.shown.is_none() || self.subject != subject;
         self.restretch |= self.subject != subject;
+        let skipped: Vec<NodeId> = flat.nodes.iter().filter(|n| n.1.bypass).map(|n| *n.0).collect();
+        self.lower |= skipped != self.skipped;
+        self.skipped = skipped;
         self.subject = subject;
         // Opening a file or another node is no slider move.
         let at = (!fresh).then_some(self.frame_start);
@@ -1352,6 +1391,7 @@ impl App {
                 group: n.group.is_some(),
                 bound: n.binds.len(),
                 colors: n.kind.spec().only_color,
+                letters: n.kind == Kind::Blend,
             }
         };
         let nodes = self.level.nodes.iter().map(node).collect();
@@ -1392,29 +1432,49 @@ impl App {
         }
     }
 
-    /// A short press on F freezes the node. While it is held, the image fills the window.
-    fn hold_f(&mut self, ctx: &egui::Context) {
-        const LONG: f64 = 0.25;
-        let (time, pressed, down, focused) =
-            ctx.input(|i| (i.time, i.key_pressed(Key::F) && i.modifiers.is_none(), i.key_down(Key::F), i.focused));
-        if pressed && self.f_down.is_none() {
-            self.f_down = Some((time, ctx.viewport_id()));
+    /// While Space is held, the image fills the window.
+    fn hold_space(&mut self, ctx: &egui::Context) {
+        let pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
+        if pressed && self.space_down.is_none() {
+            self.space_down = Some(ctx.viewport_id());
+            self.peek = self.full.is_none();
+            self.fill_window(true);
         }
-        let Some((since, _)) = self.f_down.filter(|f| f.1 == ctx.viewport_id()) else { return };
-        if !down {
-            self.f_down = None;
+        if self.space_down == Some(ctx.viewport_id()) && !ctx.input(|i| i.key_down(Key::Space)) {
+            self.space_down = None;
             if std::mem::take(&mut self.peek) {
                 self.fill_window(false);
-            } else if focused {
-                self.run(ctx, Cmd::Freeze);
             }
-        } else if time - since >= LONG {
-            if self.full.is_none() {
-                self.peek = true;
-                self.fill_window(true);
+        }
+    }
+
+    /// The field for a node's new name, over the node. Enter takes it, and Esc or a click elsewhere does not.
+    fn rename_field(&mut self, ctx: &egui::Context) {
+        let Some((path, id, typed)) = self.renaming.take() else { return };
+        let Some(node) = self.level.nodes.get(&id).filter(|_| path == self.path) else { return };
+        let (first, mut text) = (typed.is_none(), typed.unwrap_or_else(|| node.name.clone()));
+        let at = self.graph_rect.min + self.graph.pan + node.pos.to_vec2() * self.graph.zoom;
+        let at = self.graph_rect.shrink(20.0).clamp(at);
+        let field = egui::Id::unique("rename node");
+        let frame = Frame::NONE.fill(theme::CHIP).stroke(egui::Stroke::new(1.0, theme::FOCUS)).inner_margin(6);
+        let area = egui::Area::new(field.with("area")).order(egui::Order::Foreground).fixed_pos(at);
+        let done = area.show(ctx, |ui| {
+            let edit = |ui: &mut Ui| ui.add(egui::TextEdit::singleline(&mut text).id(field).desired_width(260.0));
+            let r = frame.show(ui, edit).inner;
+            if first {
+                r.request_focus();
+                let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+                let [from, to] = [0, text.chars().count()].map(egui::text::CCursor::new);
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(from, to)));
+                state.store(ctx, field);
             }
-        } else {
-            ctx.request_repaint_after_secs((LONG - (time - since)) as f32);
+            !first && !r.has_focus()
+        });
+        if !done.inner {
+            self.renaming = Some((path, id, Some(text)));
+        } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            self.history.end_gesture();
+            self.edit(Edit::Rename { id, name: text });
         }
     }
 
@@ -1431,13 +1491,16 @@ impl App {
                 self.graph.ghost = None;
             }
         }
+        if self.graph.carried && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.graph.let_go();
+        }
         if self.strip.carry.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.strip.carry = None;
         }
         if egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             egui::Popup::close_all(ctx);
         }
-        self.hold_f(ctx);
+        self.hold_space(ctx);
         for (m, k, cmd) in self.settings.keys.ordered() {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
                 self.run(ctx, cmd);
@@ -1457,6 +1520,15 @@ impl eframe::App for App {
             let first = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
             self.tab |= raw.events.iter().any(|e| is_tab(e) && first(e));
             raw.events.retain(|e| !is_tab(e));
+        }
+        // With Shift, a digit key arrives as the sign that it types, which differs from country to country.
+        for e in &mut raw.events {
+            if let egui::Event::Key { key, physical_key: Some(p), modifiers, .. } = e
+                && modifiers.shift
+                && matches!(p, Key::Num1 | Key::Num2)
+            {
+                *key = *p;
+            }
         }
         self.frame_start = Instant::now();
         // The frame before this one is out, so its size is safe for the engine.
@@ -1527,6 +1599,7 @@ impl eframe::App for App {
         }
         self.windows(&ctx);
         self.keys_window(&ctx);
+        self.rename_field(&ctx);
         self.carry(&ctx);
         if self.search_in == ViewportId::ROOT {
             self.add_dialog(&ctx);
@@ -1715,6 +1788,9 @@ impl App {
         self.graph_rect = ui.available_rect_before_wrap();
         let edits = self.graph.ui(ui);
         self.run_edits(ui.ctx(), edits);
+        if let Some(id) = self.graph.rename.take() {
+            self.renaming = Some((self.path.clone(), id, None));
+        }
         if let Some(id) = self.graph.flagged.take() {
             self.toggle_view(id);
             ui.ctx().request_repaint();
@@ -1930,6 +2006,7 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         group: false,
         bound: 0,
         colors: false,
+        letters: kind == Kind::Blend,
         name: n.name,
     };
     Ghost { kind, node, after, feeds, now: false }

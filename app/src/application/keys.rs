@@ -72,8 +72,6 @@ pub struct Action {
 pub fn fixed(cmd: Cmd) -> Option<&'static str> {
     match cmd {
         Cmd::AddNode => Some("Tab"),
-        Cmd::Freeze => Some("F"),
-        Cmd::FullImage => Some("Hold F"),
         Cmd::Exit => Some("Alt+F4"),
         _ => None,
     }
@@ -211,7 +209,7 @@ mod tests {
     fn changes_are_kept_and_a_taken_key_moves() {
         let mut map = Keymap::default();
         assert!(map.lines().is_empty());
-        let f2 = Combo::new(Modifiers::NONE, Key::F2);
+        let f2 = Combo::new(Modifiers::NONE, Key::F8);
         let ctrl_s = Combo::read("Ctrl+S").unwrap();
         assert_eq!(map.bind(f2, Cmd::Save, None), None);
         // Ctrl+S goes from Save to Export, so Save keeps F2 only.
@@ -220,7 +218,7 @@ mod tests {
         let read = Keymap::read(&map.lines().join("\n"));
         assert_eq!((read.of(Cmd::Save), read.who(ctrl_s)), (vec![f2], Some(Cmd::Export)));
         map.reset(Cmd::Save);
-        assert!(map.of(Cmd::Save).is_empty(), "Ctrl+S is taken, and F2 was not Save's at first");
+        assert!(map.of(Cmd::Save).is_empty(), "Ctrl+S is taken, and F8 was not Save's at first");
         // A key with Shift is checked before the same key without.
         let order = Keymap::default().ordered();
         let at = |cmd| order.iter().position(|o| o.2 == cmd).unwrap();

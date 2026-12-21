@@ -64,7 +64,8 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             ui.separator();
             ui.horizontal(|ui| {
                 let from = n.inputs[row * 2 + 1].and_then(|f| doc.nodes.get(&f));
-                ui.label(small(format!("ROW {}", row + 1)));
+                // The base is A, as on the node.
+                ui.label(small(format!("LAYER {}", crate::application::ui::graph_view::LETTERS[row + 1])));
                 ui.label(quiet(from.map_or("not connected", |f| &f.name)));
                 if ui.add_enabled(n.rows() > 1, egui::Button::new("REMOVE")).clicked() {
                     edits.push(Edit::RemoveRow { id, row });
@@ -355,11 +356,11 @@ fn expression(ui: &mut Ui, key: (NodeId, usize), text: &str) -> Option<String> {
 }
 
 pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
     let Some(bins) = bins else {
-        ui.label(quiet("No image"));
+        ui.painter().text(r.left_top(), egui::Align2::LEFT_TOP, "No image", regular(13.0), QUIET);
         return;
     };
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
     // Logarithmic height: linear astro data has nearly every pixel in the first few bins.
     let log = |v: u32| (v as f32 + 1.0).ln();
     let top = log(*bins.iter().max().unwrap_or(&1)).max(1.0);

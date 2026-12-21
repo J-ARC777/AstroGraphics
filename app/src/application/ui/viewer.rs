@@ -76,6 +76,15 @@ impl Stretch {
         [self.lo, self.hi] = self.defaults();
     }
 
+    /// Brings HI down to an image that has become darker, unless somebody has set LO or HI by hand.
+    pub fn lower(&mut self, stats: &[Stats]) {
+        let untouched = [self.lo, self.hi] == self.defaults();
+        let new = Self { stats: stats.to_vec(), ..*self };
+        if untouched && new.defaults()[1] < self.hi {
+            self.reset(stats);
+        }
+    }
+
     /// What LO and HI start with.
     pub fn defaults(&self) -> [f32; 2] {
         if self.stats.is_empty() {
@@ -471,6 +480,10 @@ pub fn ui(
     p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
     p.rect_filled(Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0)), 0.0, color);
     p.galley(chip.min + vec2(21.0, 2.0), text, color);
+    if img.channels > 1 && !stretch.masks[0] && rect.width() > 800.0 {
+        let at = pos2(chip.right() + 8.0, chip.center().y);
+        p.text(at, Align2::LEFT_CENTER, "Use [ ] to toggle channels", regular(11.0), QUIET.gamma_multiply(0.8));
+    }
     match compare {
         Compare::Off => {}
         Compare::Region => {
@@ -673,6 +686,21 @@ mod tests {
             let shown = mtf(mid[ch], (0.012 - lo[ch]) / (hi[ch] - lo[ch]));
             assert!((shown - TARGET).abs() < 1e-3, "channel {ch}: {shown}");
         }
+    }
+
+    #[test]
+    fn the_range_comes_down_after_a_bypass_unless_it_was_set_by_hand() {
+        let up_to = |max| [Stats { median: 0.2, madn: 0.1, max }];
+        let mut s = Stretch::start();
+        s.reset(&up_to(4.0));
+        s.lower(&up_to(6.0));
+        assert_eq!(s.hi, 4.0, "a brighter image shows as brighter");
+        s.lower(&up_to(1.0));
+        assert_eq!(s.hi, 1.0);
+        s.reset(&up_to(4.0));
+        s.hi = 3.0;
+        s.lower(&up_to(1.0));
+        assert_eq!(s.hi, 3.0);
     }
 
     #[test]

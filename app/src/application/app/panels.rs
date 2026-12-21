@@ -13,9 +13,8 @@ impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().interact_size.y = 22.0;
-            badge(ui, crate::NAME, TEXT);
             for (name, items) in MENUS {
-                ui.menu_button(hotkey(name), |ui| {
+                ui.menu_button(name, |ui| {
                     ui.set_min_width(230.0);
                     ui.spacing_mut().interact_size.y = 24.0;
                     if name == NODES
@@ -177,6 +176,11 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(text).color(*color)).wrap());
                         });
                     }
+                    // Room between what ran and what is typed.
+                    ui.add_space(28.0);
+                    if std::mem::take(&mut self.log_grew) {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    }
                 },
             );
         });
@@ -301,7 +305,7 @@ impl App {
                 let text = match &path {
                     Some(p) => format!("Finished pixels, 32F: {p}"),
                     None if self.status.queue.contains(&self.flat_id(id)) => "Writing the pixels…".into(),
-                    None => "No file. It is cooked from what it holds; RE-RUN makes the file.".into(),
+                    None => "No file. It is cooked from what it holds.".into(),
                 };
                 ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
             }
@@ -313,7 +317,19 @@ impl App {
             self.about_file(ui, id, node);
             let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
-            if let Some(g) = &node.group {
+            // A baked node is an image. All it offers is the way back, and an update when it is out of date.
+            if node.group.is_some() && node.is_merged() {
+                ui.horizontal_wrapped(|ui| {
+                    if self.live.stale.contains(&path) && ui.button("UPDATE").clicked() {
+                        edits.push(Edit::Rerun(id));
+                    }
+                    let tip = "Brings back the nodes that it was made from.";
+                    if ui.button("UNPACK INTO GRAPH").on_hover_text(tip).clicked() {
+                        edits.push(Edit::Unpack(id));
+                    }
+                });
+            }
+            if let Some(g) = node.group.as_ref().filter(|_| !node.is_merged()) {
                 ui.label(quiet(format!("CONTENTS · {}", node.summary())));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -325,12 +341,7 @@ impl App {
                     if ui.button("OPEN").on_hover_text("Shows the graph inside (I). U goes back out.").clicked() {
                         enter = Some(id);
                     }
-                    let buttons = if node.is_merged() {
-                        vec![("RE-RUN", Edit::Rerun(id)), ("UNPACK AS SUBGRAPH", Edit::Thaw(id))]
-                    } else {
-                        vec![("BAKE", Edit::Freeze(id))]
-                    };
-                    for (label, edit) in buttons.into_iter().chain([("UNPACK INTO GRAPH", Edit::Unpack(id))]) {
+                    for (label, edit) in [("BAKE", Edit::Freeze(id)), ("UNPACK INTO GRAPH", Edit::Unpack(id))] {
                         if ui.button(label).clicked() {
                             edits.push(edit);
                         }
@@ -765,16 +776,6 @@ impl App {
             self.go(path, inside);
         }
     }
-}
-
-/// Label with its first letter underlined, DOS style.
-pub(super) fn hotkey(name: &str) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let format = egui::TextFormat { font_id: regular(14.0), color: TEXT, ..Default::default() };
-    let first = egui::TextFormat { underline: Stroke::new(1.0, TEXT), ..format.clone() };
-    job.append(&name[..1], 0.0, first);
-    job.append(&name[1..], 0.0, format);
-    job
 }
 
 /// A line of text over the viewer with a button that helps. True when that is pressed.

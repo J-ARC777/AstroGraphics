@@ -82,7 +82,9 @@ impl App {
             return;
         }
         let name = |c: Cmd| actions().into_iter().find(|a| a.cmd == c).map_or("?", |a| a.label);
-        if let Some(f) = actions().iter().filter_map(|a| a.fixed).find(|f| *f == combo.text()) {
+        // Space shows the image on the whole window while it is held.
+        let own = actions().iter().filter_map(|a| a.fixed).chain(["Space"]).find(|f| *f == combo.text());
+        if let Some(f) = own {
             self.keys.note = Some((format!("{f} is part of how the app works and cannot be given to a command"), true));
             return;
         }

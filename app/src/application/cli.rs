@@ -29,7 +29,8 @@ const USAGE: &[&str] = &[
     "add <kind> [x y]",
     "insert <kind> <node>",
     "place <kind> <x> <y> after | from | into <node>[:input]",
-    "duplicate | view | bypass | freeze <node>     delete <node>…",
+    "duplicate | view | bypass | unbypass | freeze | unfreeze <node>     delete <node>…",
+    "rename <node> <name>",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
     "merge <node>…     subgraph <node>…",
     "stretch <node> <shadows> <midtones> <highlights>",
@@ -173,6 +174,25 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "duplicate" => Edit::Duplicate(one()?),
         "view" => Edit::View(one()?),
         "bypass" => Edit::Bypass(one()?),
+        "unbypass" | "unfreeze" => {
+            let id = one()?;
+            let n = &doc.nodes[&id];
+            match (verb.as_str(), n.bypass, n.frozen.is_some()) {
+                ("unbypass", true, _) => Edit::Bypass(id),
+                ("unfreeze", _, true) => Edit::Freeze(id),
+                _ => {
+                    return Err(format!(
+                        "{} is not {}",
+                        n.name,
+                        if verb == "unbypass" { "bypassed" } else { "frozen" }
+                    ));
+                }
+            }
+        }
+        "rename" if words.len() > 1 => {
+            let (node, name) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
+            Edit::Rename { id: doc.find(node)?, name: unquote(name.trim()).into() }
+        }
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
         "import" if !rest.is_empty() => {

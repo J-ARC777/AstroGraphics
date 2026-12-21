@@ -53,8 +53,11 @@ The nodes and their parameters are in [nodes/README.md](nodes/README.md).
 | Command | What it does |
 | --- | --- |
 | `view <node>` | Shows a node's result in the viewer. |
-| `bypass <node>` | Lets the image pass through the node unchanged, or not any more. |
-| `freeze <node>` | Keeps the node's result as it is while what is above it changes, or not any more. |
+| `bypass <node>` | Lets the image pass through the node unchanged. If the node is viewed, the view goes to what feeds it. On a bypassed node it does the same as `unbypass`. |
+| `unbypass <node>` | Turns a bypassed node on again. |
+| `freeze <node>` | Keeps the node's result as it is while what is above it changes. On a frozen node it does the same as `unfreeze`. |
+| `unfreeze <node>` | Lets a frozen node follow what is above it again. |
+| `rename <node> <name>` | Gives a node another name. `rename exposure_1 First Exposure` |
 | `output <node>` | Inside a subgraph: makes the node its output. |
 
 ## Subgraphs and baking
@@ -95,7 +98,7 @@ These do what the menu item or key of the same name does, often on the selected 
 | Selecting | `select_all` `select_upstream` `select_downstream` |
 | Nodes | `view` `bypass` `freeze` `template` `apply_view` `into` `up` `new_graph` |
 | Viewer | `preview_selected` `zoom_in` `zoom_out` `fit` `actual` `compare` `compare_halves` `aoi` `step_back` `step_forward` `next_channel` `previous_channel` |
-| Layout | `full_image` `full_graph` `image_layout` `graph_layout` `filmstrip` `properties` `console` `reset_layout` `pop_viewer` `pop_graph` `pop_properties` `pop_filmstrip` `pop_console` |
+| Layout | `full_image` `full_graph` `fit_graph` `image_layout` `graph_layout` `filmstrip` `properties` `console` `reset_layout` `pop_viewer` `pop_graph` `pop_properties` `pop_filmstrip` `pop_console` |
 | Interface | `larger_interface` `smaller_interface` `usual_interface` |
 | Help | `help` `syntax` `keyboard_shortcuts` |
 
