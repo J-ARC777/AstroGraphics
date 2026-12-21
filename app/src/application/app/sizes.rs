@@ -27,8 +27,8 @@ impl Default for Sizes {
 impl Sizes {
     /// For the layout with the graph in the middle. There, GRAPH is the height of the image.
     pub(super) fn graph_first() -> Self {
-        let limits = [([180.0, 700.0], 0.3), ([300.0, 1400.0], 0.5), ([128.0, 1000.0], 0.7), ([180.0, 1200.0], 0.7)];
-        Self { limits, shares: [0.17, 0.3, 0.35, 0.5], ..Self::default() }
+        let limits = [([180.0, 700.0], 0.3), ([300.0, 1400.0], 0.5), ([128.0, 500.0], 0.35), ([180.0, 1200.0], 0.7)];
+        Self { limits, shares: [0.17, 0.3, 0.16, 0.5], ..Self::default() }
     }
 }
 

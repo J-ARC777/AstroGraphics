@@ -85,7 +85,12 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or
   another window of the app. On the clipboard they are text.
 - Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.
-- . puts a dot into the wire under the mouse, to lead the wire around other nodes. Drag the dot in its middle.
+- Alt+click on a wire, or . with the mouse over it, puts a dot into it, to lead the wire around other nodes. Its
+  sockets show when the mouse is near.
+- Drag any part of a wire sideways to move it, and double-click that wire to let the app choose its way again.
+- Double-click a node to show only its name and sockets, and again to show everything. A subgraph opens instead;
+  its right-click menu makes it small, and does so for all selected nodes too.
+- ` opens the console and puts the cursor there, so that every key types a command. ` again closes it.
 - Shift+F puts a frame around the selected nodes and asks for its title. Drag the title to move what is inside, and
   the corner to change the size. A double-click on the title changes it, and the properties have the color.
 - Ctrl+, opens the preferences. File > Open recent has the last ten projects.
@@ -145,7 +150,7 @@ Every level has its own viewed node. From outside, a subgraph shows only its out
 node of the stack, marked OUT. SUBGRAPH OUTPUT on a node inside chooses another one, and the same again returns to
 that. What comes in from outside arrives at Input nodes. Write nodes exist in the main graph only.
 
-Ctrl+G makes a subgraph of the selected nodes. If several of them have an output, it shows the one you selected last, and
+Ctrl+G makes a subgraph of the selected nodes, in the middle of where they were. If several of them have an output, it shows the one you selected last, and
 you connect its Output node as you like.
 
 ## Baking

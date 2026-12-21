@@ -96,6 +96,14 @@ pub enum Cmd {
     Arrow(i8, i8),
 }
 
+impl Cmd {
+    /// Whether it runs again and again while its key is held down.
+    pub fn repeats(self) -> bool {
+        use Cmd::*;
+        matches!(self, Undo | Redo | Arrow(..) | StepBack | StepForward | ZoomIn | ZoomOut | Scale(_) | Channel(_))
+    }
+}
+
 /// The commands by name, for the command line.
 pub const NAMES: &[(&str, Cmd)] = &[
     ("new", Cmd::New),

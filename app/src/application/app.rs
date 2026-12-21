@@ -174,6 +174,8 @@ pub struct App {
     show: [bool; 3], // filmstrip, properties, console
     /// Only the graph shows. These panels come back after that.
     graph_only: Option<[bool; 3]>,
+    /// The edits that run now come from the mouse on the graph.
+    by_mouse: bool,
     /// The image fills the window. The view that comes back after that.
     full: Option<View>,
     /// When F went down, in the time of egui. Held long enough, it fills the window with the image.
@@ -399,6 +401,7 @@ impl App {
             log: vec![],
             show: [true; 3],
             graph_only: None,
+            by_mouse: false,
             full: None,
             space_down: None,
             peek: false,
@@ -660,7 +663,10 @@ impl App {
         // The contents of a subgraph are selected when they come out, and so is what was pasted.
         let unpack = here && matches!(edit, Unpack(_) | Paste { .. });
         let before: Option<Vec<NodeId>> = unpack.then(|| self.level.nodes.keys().copied().collect());
+        // Nobody wants to read about each node that was moved around.
+        let quiet = self.by_mouse && matches!(edit, Move { .. } | Shift { .. } | Route { .. });
         match self.history.run_at(&mut self.doc, &path, edit) {
+            Ok(Ran::New(_) | Ran::Joined(_)) if quiet => self.log_open = false,
             Ok(Ran::New(text)) => {
                 self.log(format!("> {text}"), TEXT);
                 self.log_open = true;
@@ -711,7 +717,14 @@ impl App {
             Cmd::OpenProject => self.leave(ctx, Leave::Open(None)),
             Cmd::Save => self.save(ctx, self.project.clone()),
             Cmd::SaveAs => self.save(ctx, None),
-            Cmd::CommandLine => (self.show[2], self.cli.focus) = (true, true),
+            Cmd::CommandLine => {
+                // Nothing else may cover the console or keep the keyboard.
+                self.fill_window(false);
+                self.close_menu();
+                self.renaming = None;
+                egui::Popup::close_all(ctx);
+                (self.show[2], self.cli.focus) = (true, true);
+            }
             Cmd::AddNode => {
                 if self.search.is_some() {
                     return self.close_menu();
@@ -1459,6 +1472,7 @@ impl App {
                 group: n.group.is_some(),
                 bound: n.binds.len(),
                 colors: n.kind.spec().only_color,
+                small: n.small,
                 letters: n.kind == Kind::Blend,
             }
         };
@@ -1466,7 +1480,10 @@ impl App {
         let wires = self.level.nodes.iter().flat_map(|(id, n)| {
             let to = index[id];
             let from = n.inputs.iter().enumerate().filter_map(|(k, f)| Some((k, *index.get(&(*f)?)?)));
-            from.map(move |(input, from)| Wire { from, to, input })
+            from.map(move |(input, from)| {
+                let turns = n.routes.get(&input).filter(|r| n.inputs[input] == Some(r.0));
+                Wire { from, to, input, turns: turns.map_or(vec![], |r| r.1.clone()) }
+            })
         });
         let binds = self.level.nodes.iter().flat_map(|(id, n)| n.binds.iter().map(|b| (b.from, *id)));
         let mut links: Vec<(usize, usize)> = binds.filter_map(|(a, b)| Some((*index.get(&a)?, index[&b]))).collect();
@@ -1546,7 +1563,31 @@ impl App {
         }
     }
 
+    /// The key of the command line closes it again while one types there. Whether it is being typed in.
+    fn typing_commands(&mut self, ctx: &egui::Context) -> bool {
+        if !ctx.memory(|m| m.has_focus(prompt_id())) {
+            return false;
+        }
+        for (m, k, cmd) in self.settings.keys.ordered() {
+            // A key that commands need stays a letter.
+            let types = k.name().len() == 1 && !(m.ctrl || m.alt || m.command);
+            if cmd == Cmd::CommandLine && !types && strike(ctx, m, k) == Some(true) {
+                if ctx.viewport_id() == egui::ViewportId::ROOT {
+                    self.show[2] = false;
+                } else {
+                    self.pops[4] = false;
+                }
+                ctx.memory_mut(|m| m.surrender_focus(prompt_id()));
+                ctx.request_repaint();
+            }
+        }
+        true
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.typing_commands(ctx) {
+            return self.tab = false;
+        }
         if std::mem::take(&mut self.tab) {
             self.run(ctx, Cmd::AddNode);
         }
@@ -1574,15 +1615,50 @@ impl App {
         if egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             egui::Popup::close_all(ctx);
         }
+        let keys = self.settings.keys.ordered();
+        // First of all, because everything typed after it is for the command line.
+        for (m, k, cmd) in &keys {
+            if *cmd == Cmd::CommandLine && strike(ctx, *m, *k) == Some(true) {
+                return self.run(ctx, *cmd);
+            }
+        }
         self.hold_space(ctx);
-        for (m, k, cmd) in self.settings.keys.ordered() {
-            if ctx.input_mut(|i| i.consume_key(m, k)) {
+        for (m, k, cmd) in keys {
+            // A key that is held down strikes again and again, which would turn a switch on and off.
+            if strike(ctx, m, k).is_some_and(|first| first || cmd.repeats()) {
                 self.run(ctx, cmd);
                 // The key must not also be typed into a field that just got the keyboard.
                 ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
             }
         }
     }
+}
+
+/// The field that commands are typed in.
+fn prompt_id() -> egui::Id {
+    egui::Id::unique("prompt")
+}
+
+/// Takes a key out of the input, with the text that it types. Whether it was pressed anew, or is only held down.
+fn strike(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> Option<bool> {
+    let (mut struck, mut typed) = (None, false);
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: k, modifiers: m, pressed: true, repeat, .. }
+                if *k == key && m.matches_logically(modifiers) =>
+            {
+                struck = Some(struck == Some(true) || !repeat);
+                typed = true;
+                false
+            }
+            egui::Event::Text(_) if typed => {
+                typed = false;
+                false
+            }
+            _ => true,
+        })
+    });
+    struck
 }
 
 impl eframe::App for App {
@@ -1596,6 +1672,10 @@ impl eframe::App for App {
         if mine && (self.search.is_some() || self.asking.is_none() && !ctx.egui_wants_keyboard_input()) {
             let first = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
             self.tab |= raw.events.iter().any(|e| is_tab(e) && first(e));
+            raw.events.retain(|e| !is_tab(e));
+        }
+        // In the command line it would move on to the next button.
+        if mine && ctx.memory(|m| m.has_focus(prompt_id())) {
             raw.events.retain(|e| !is_tab(e));
         }
         // With Shift, a digit key arrives as the sign that it types, which differs from country to country.
@@ -1726,25 +1806,21 @@ impl App {
         });
     }
 
-    /// The layout with the graph in the middle: filmstrip and console at the left, properties and image at the
-    /// right.
+    /// The layout with the graph in the middle: filmstrip at the left, properties and image at the right.
     fn around_graph(&mut self, ui: &mut Ui) {
         let plain = |fill| Frame::NONE.fill(fill);
+        if self.show[2] {
+            let range = self.sizes.range(CONSOLE);
+            Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                self.console(ui);
+            });
+        }
         self.process_bar(ui);
-        if self.show[0] || self.show[2] {
+        if self.show[0] {
             let range = self.sizes.range(FILMSTRIP);
             Panel::left("left").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
-                if !self.show[0] {
-                    return self.console(ui);
-                }
-                if self.show[2] {
-                    let range = self.sizes.range(CONSOLE);
-                    Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
-                        self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
-                        self.console(ui);
-                    });
-                }
                 self.filmstrip(ui);
             });
         }
@@ -1867,7 +1943,9 @@ impl App {
         self.graph_bar(ui);
         self.graph_rect = ui.available_rect_before_wrap();
         let edits = self.graph.ui(ui);
+        self.by_mouse = true;
         self.run_edits(ui.ctx(), edits);
+        self.by_mouse = false;
         if let Some(id) = self.graph.rename.take() {
             self.renaming = Some((self.path.clone(), id, None));
         }
@@ -2100,6 +2178,7 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         group: false,
         bound: 0,
         colors: false,
+        small: false,
         letters: kind == Kind::Blend,
         name: n.name,
     };

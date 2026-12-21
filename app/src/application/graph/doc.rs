@@ -85,7 +85,18 @@ pub struct Node {
     pub group: Option<Arc<Group>>,
     /// StarNet only.
     pub result: Option<Baked>,
+    /// Only the name and the sockets show.
+    pub small: bool,
+    /// Where the wires to its inputs turn, for those that were dragged. See [`Route`].
+    pub routes: BTreeMap<usize, Route>,
 }
+
+/// The node a wire comes from, and where the wire turns: x, y, x and so on, from its start. The last x of several
+/// is from the end of the wire.
+pub type Route = (NodeId, Vec<f32>);
+
+/// How much lower a node begins when it is small, so that its wires stay where they are.
+pub const DOWN: f32 = 36.0;
 
 impl Node {
     pub fn new(kind: Kind, name: String, pos: Pos2) -> Self {
@@ -102,6 +113,8 @@ impl Node {
             frozen: None,
             group: None,
             result: None,
+            small: false,
+            routes: BTreeMap::new(),
         };
         if kind == Kind::Group {
             n.group = Some(Arc::new(Group::empty()));
@@ -146,6 +159,7 @@ impl Node {
         match self.kind {
             Kind::Dot => vec2(54.0, 34.0),
             Kind::Frame => vec2(self.float(0), self.float(1)),
+            _ if self.small => vec2(300.0, 34.0 + 16.0 * self.inputs.len().saturating_sub(1) as f32),
             // Taller only when the sockets need it.
             _ => vec2(300.0, 108.0f32.max(52.0 + 28.0 * self.inputs.len() as f32)),
         }
@@ -393,6 +407,17 @@ pub enum Edit {
         ids: Vec<NodeId>,
         pos: Pos2,
     },
+    /// Shows only the names of nodes, or everything again.
+    Small {
+        ids: Vec<NodeId>,
+        on: bool,
+    },
+    /// Says where the wire to an input turns, as in [`Route`]. Without turns the app chooses them.
+    Route {
+        to: NodeId,
+        input: usize,
+        turns: Vec<f32>,
+    },
     AddRow(NodeId),
     RemoveRow {
         id: NodeId,
@@ -429,6 +454,7 @@ impl Edit {
             Edit::SetAll { id, values } => Some((4, *id, values.first()?.0)),
             Edit::Mix { id, .. } => Some((2, *id, 0)),
             Edit::Shift { ids, .. } => Some((3, *ids.first()?, ids.len())),
+            Edit::Route { to, input, turns } if !turns.is_empty() => Some((5, *to, *input)),
             _ => None,
         }
     }
@@ -522,6 +548,11 @@ impl Edit {
             Edit::Swap { id, kind } => format!("swap {} {}", name(id), kind.id()),
             Edit::Frame { ids, pos } if ids.is_empty() => format!("add frame {:.0} {:.0}", pos.x, pos.y),
             Edit::Frame { ids, .. } => format!("frame {}", names(ids)),
+            Edit::Small { ids, on } => format!("{} {}", if *on { "shrink" } else { "expand" }, names(ids)),
+            Edit::Route { to, input, turns } => {
+                let turns: String = turns.iter().map(|v| format!(" {v}")).collect();
+                format!("route {}:{}{turns}", name(to), input + 1)
+            }
             Edit::AddRow(id) => format!("add_row {}", name(id)),
             Edit::RemoveRow { id, row } => format!("remove_row {} {}", name(id), row + 1),
         }
@@ -1100,6 +1131,31 @@ impl Doc {
                     self.apply(&Edit::Set { id, param, value: Value::Float(v) })?;
                 }
             }
+            Edit::Small { ids, on } => {
+                let mut any = false;
+                for id in ids {
+                    let n = self.node_mut(*id)?;
+                    let can = !matches!(n.kind, Kind::Dot | Kind::Frame);
+                    any |= can;
+                    if can && n.small != *on {
+                        n.small = *on;
+                        n.pos.y += if *on { DOWN } else { -DOWN };
+                    }
+                }
+                if !any {
+                    return Err("dots and frames have only one size".into());
+                }
+            }
+            Edit::Route { to, input, turns } => {
+                let n = self.node_mut(*to)?;
+                let from = n.inputs.get(*input).copied().flatten().ok_or("there is no wire to that input")?;
+                check_turns(turns)?;
+                if turns.is_empty() {
+                    n.routes.remove(input);
+                } else {
+                    n.routes.insert(*input, (from, turns.clone()));
+                }
+            }
             Edit::AddRow(id) => {
                 let n = self.node_mut(*id)?;
                 if !n.kind.spec().rows || n.rows() == MAX_ROWS {
@@ -1117,6 +1173,9 @@ impl Doc {
                 n.binds.iter_mut().filter(|b| b.param != MIX && b.param / 2 > *row).for_each(|b| b.param -= 2);
                 n.params.drain(row * 2..row * 2 + 2);
                 n.inputs.drain(row * 2 + 1..row * 2 + 3);
+                let gone = row * 2 + 1..row * 2 + 3;
+                let left = std::mem::take(&mut n.routes).into_iter().filter(|(i, _)| !gone.contains(i));
+                n.routes = left.map(|(i, r)| (if i >= gone.end { i - 2 } else { i }, r)).collect();
             }
         }
         Ok(())
@@ -1155,6 +1214,7 @@ impl Doc {
             let n = self.node_mut(*id)?;
             n.inputs.iter_mut().for_each(|i| *i = i.and_then(|i| new.get(&i).copied()));
             n.binds.retain_mut(|b| new.get(&b.from).map(|f| b.from = *f).is_some());
+            n.routes.retain(|_, r| new.get(&r.0).map(|f| r.0 = *f).is_some());
         }
         Ok(())
     }
@@ -1214,6 +1274,7 @@ impl Doc {
             same.push((MIX, MIX));
         }
         n.bypass = old.bypass && n.can_bypass();
+        (n.small, n.routes) = (old.small && kind != Kind::Dot, old.routes.clone());
         self.nodes.insert(id, Arc::new(n));
         for b in &old.binds {
             if let Some((_, param)) = same.iter().find(|s| s.0 == b.param) {
@@ -1222,6 +1283,19 @@ impl Doc {
         }
         self.drop_misfits();
         Ok(())
+    }
+
+    /// Forgets the turns of wires that are gone.
+    fn settle_routes(&mut self) {
+        for n in self.nodes.values_mut() {
+            let there = |n: &Node, i: &usize, r: &Route| n.inputs.get(*i) == Some(&Some(r.0));
+            if !n.routes.iter().all(|(i, r)| there(n, i, r)) {
+                let n = Arc::make_mut(n);
+                let mut routes = std::mem::take(&mut n.routes);
+                routes.retain(|i, r| there(n, i, r));
+                n.routes = routes;
+            }
+        }
     }
 
     /// Dots carry whatever they are wired to.
@@ -1624,6 +1698,7 @@ impl History {
         level.apply(&edit)?;
         level.drive();
         level.settle_dots();
+        level.settle_routes();
         if level.nodes.values().filter(|n| n.kind == Kind::Output).count() > 1 {
             return Err("this subgraph has an OUTPUT already".into());
         }
@@ -1735,6 +1810,13 @@ impl History {
     pub fn can(&self) -> [bool; 2] {
         [!self.undo.is_empty(), !self.redo.is_empty()]
     }
+}
+
+/// A wire leaves and arrives sideways, so it turns an odd number of times, or never.
+pub fn check_turns(turns: &[f32]) -> Result<(), String> {
+    let fits = turns.is_empty() || turns.len() % 2 == 1 && turns.len() < 64;
+    let near = turns.iter().all(|v| v.abs() < 1e6);
+    if fits && near { Ok(()) } else { Err("a wire turns at x, y, x and so on, ending with an x".into()) }
 }
 
 #[cfg(test)]
@@ -2263,5 +2345,39 @@ mod tests {
         }
         assert_ne!(Keys::of(&d, from), 0);
         assert_eq!(sources(&d, from).len(), 1);
+    }
+
+    #[test]
+    fn a_small_node_keeps_its_wires_level() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let before = d.clone();
+        h.run(&mut d, Edit::Small { ids: vec![2, 4], on: true }).unwrap();
+        assert!(d.nodes[&2].small && d.nodes[&2].size().y < 60.0);
+        assert_eq!(d.nodes[&2].pos.y + 17.0, before.nodes[&2].pos.y + 53.0, "the sockets stay in place");
+        h.end_gesture();
+        h.run(&mut d, Edit::Small { ids: vec![2, 4], on: false }).unwrap();
+        assert!(d.same_nodes(&before) || d.nodes[&2] == before.nodes[&2]);
+        let dot = d.add(Kind::Dot, Pos2::ZERO);
+        assert!(h.run(&mut d, Edit::Small { ids: vec![dot], on: true }).is_err());
+    }
+
+    #[test]
+    fn turns_stay_with_their_wire() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let turn = |turns: Vec<f32>| Edit::Route { to: 4, input: 1, turns };
+        h.run(&mut d, turn(vec![50.0, 90.0, -24.0])).unwrap();
+        assert_eq!(d.nodes[&4].routes[&1], (3, vec![50.0, 90.0, -24.0]));
+        assert!(h.run(&mut d, turn(vec![50.0, 90.0])).is_err() && h.run(&mut d, turn(vec![f32::NAN])).is_err());
+        h.end_gesture();
+        let mut copy = d.clone();
+        copy.apply(&Edit::Paste { from: Arc::new(d.clone()), at: pos2(0.0, 900.0) }).unwrap();
+        let (id, n) = copy.nodes.iter().rfind(|(_, n)| n.kind == Kind::Blend).unwrap();
+        assert!(*id != 4 && n.routes[&1].0 == n.inputs[1].unwrap(), "a copy has the turns too");
+        h.run(&mut d, Edit::Connect { from: 1, to: 4, input: 1 }).unwrap();
+        assert!(d.nodes[&4].routes.is_empty(), "another wire takes its own way");
+        h.undo(&mut d);
+        assert_eq!(d.nodes[&4].routes.len(), 1);
+        h.run(&mut d, turn(vec![])).unwrap();
+        assert!(d.nodes[&4].routes.is_empty());
     }
 }

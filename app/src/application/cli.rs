@@ -32,6 +32,7 @@ const USAGE: &[&str] = &[
     "duplicate | view | bypass | unbypass | freeze | unfreeze <node>     delete <node>…",
     "rename <node> <name>     swap <node> <kind>     frame <node>…",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
+    "shrink | expand <node>…     route <node>[:input] [x y x …]",
     "merge <node>…     subgraph <node>…",
     "stretch <node> <shadows> <midtones> <highlights>",
     "unpack | unpack_as_subgraph | rerun <node>",
@@ -198,6 +199,11 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             Edit::Swap { id: doc.find(words[0])?, kind: kind(words[1])? }
         }
         "frame" => Edit::Frame { ids: many(&words)?, pos: middle },
+        "shrink" | "expand" => Edit::Small { ids: many(&words)?, on: verb == "shrink" },
+        "route" if !words.is_empty() => {
+            let (to, input) = socket(words[0])?;
+            Edit::Route { to, input, turns: words[1..].iter().map(|w| number(w)).collect::<Result<_, _>>()? }
+        }
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
         "import" if !rest.is_empty() => {
@@ -384,6 +390,10 @@ mod tests {
             Edit::Merge { ids: vec![3], bake: false },
             Edit::Swap { id: 1, kind: Kind::Levels },
             Edit::Frame { ids: vec![1, 2], pos: pos2(7.0, 2000.0) },
+            Edit::Small { ids: vec![1, 2], on: true },
+            Edit::Small { ids: vec![2], on: false },
+            Edit::Route { to: 4, input: 1, turns: vec![50.0, -12.5, -24.0] },
+            Edit::Route { to: 4, input: 0, turns: vec![] },
             Edit::Unpack(1),
             Edit::Thaw(1),
             Edit::Rerun(1),

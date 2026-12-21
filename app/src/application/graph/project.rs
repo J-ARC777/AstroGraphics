@@ -10,12 +10,12 @@ use std::sync::Arc;
 use egui::pos2;
 
 use crate::application::graph::data::{Bind, MIX};
-use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value};
+use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value, check_turns};
 use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -57,6 +57,12 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         }
         if n.bypass {
             own += "  bypass\n";
+        }
+        if n.small {
+            own += "  small\n";
+        }
+        for (i, (_, turns)) in n.routes.iter().filter(|(i, r)| n.inputs.get(**i) == Some(&Some(r.0))) {
+            own += &format!("  route {i}{}\n", turns.iter().map(|v| format!(" {v}")).collect::<String>());
         }
         if let Some(f) = &n.frozen {
             let file = f.file().map_or(String::new(), |p| format!(" {}", p.display()));
@@ -181,6 +187,15 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "set" => set(n, rest)?,
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
+                "small" => n.small = true,
+                "route" => {
+                    let (socket, turns) = rest.split_once(' ').ok_or("a route line is incomplete")?;
+                    let socket: usize = socket.parse().map_err(|_| "an input number is wrong")?;
+                    let from = n.inputs.get(socket).copied().flatten().ok_or("a route has no wire")?;
+                    let turns = turns.split(' ').map(number).collect::<Result<Vec<_>, _>>()?;
+                    check_turns(&turns)?;
+                    n.routes.insert(socket, (from, turns));
+                }
                 "bind" => {
                     let wrong = "a bind line is wrong";
                     let w: Vec<&str> = rest.split(' ').collect();
@@ -290,6 +305,8 @@ mod tests {
             Edit::Freeze(2),
             Edit::Freeze(3),
             Edit::Bypass(3),
+            Edit::Small { ids: vec![2], on: true },
+            Edit::Route { to: 4, input: 1, turns: vec![50.0, 90.5, -24.0] },
             Edit::AddRow(4),
             Edit::Insert { kind: Kind::Math, after: 2 },
             Edit::Set { id: 6, param: 0, value: Value::Expr("R = in2; G = R * \"1".replace('"', "")) },
@@ -373,7 +390,7 @@ mod tests {
         let head = format!("{HEAD} {VERSION}");
         for (from, to) in [
             (head.as_str(), "hello"),
-            (&head, "node-editor project 7"),
+            (&head, "node-editor project 999"),
             ("node 1 exposure", "node 0 exposure"),
             ("node 1 exposure", "node 1 teapot"),
             ("node 1 exposure", "node x exposure"),

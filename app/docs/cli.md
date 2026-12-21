@@ -1,6 +1,7 @@
 # The console
 
-Press the backtick key (`` ` ``) to open the console, type a command, and press Enter. Every command does the same
+Press the backtick key (`` ` ``) to open the console, type a command, and press Enter. While the cursor is in the
+console every key types there; the same key closes it, and Esc gives the keys back to the app. Every command does the same
 thing as a menu item or a mouse action, and can be undone with Ctrl+Z. `help` lists the commands in the app, and
 `syntax` shows the Pixel Math syntax.
 
@@ -33,6 +34,9 @@ The nodes and their parameters are in [nodes/README.md](nodes/README.md).
 | `delete <node>…` | Deletes nodes. What they fed takes their first input, so a chain stays wired. |
 | `move <node> <x> <y>` | Moves a node to a place. |
 | `shift <node>… <dx> <dy>` | Moves several nodes by the same distance. |
+| `shrink <node>…` | Shows only the names and sockets of nodes. |
+| `expand <node>…` | Shows small nodes whole again. |
+| `route <node>[:input] [x y x …]` | Says where the wire to an input turns, counted from its start; the last of several x from its end. Without numbers the app chooses. `route curves_1 50 90 -24` |
 | `stretch <node> <shadows> <midtones> <highlights>` | Adds an MTF stretch with these numbers after a node. |
 
 ## Parameters

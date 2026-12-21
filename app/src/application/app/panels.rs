@@ -222,8 +222,14 @@ impl App {
     }
 
     pub(super) fn prompt(&mut self, ui: &mut Ui) {
-        let id = ui.make_persistent_id("prompt");
+        let id = prompt_id();
         let ctx = ui.ctx().clone();
+        let key = self.settings.keys.text(Cmd::CommandLine);
+        let does = if ctx.memory(|m| m.has_focus(id)) { "closes the console" } else { "comes here" };
+        let hint = match key.as_str() {
+            "" => "Type a command, or help.".to_owned(),
+            key => format!("Type a command, or help. The {key} key {does}."),
+        };
         let cli = &mut self.cli;
         if std::mem::take(&mut cli.focus) {
             ctx.memory_mut(|m| m.request_focus(id));
@@ -245,7 +251,6 @@ impl App {
         let line = ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 22.0;
             ui.label(small(">"));
-            let hint = "Type a command, or help. The ` key comes here.";
             let field = egui::TextEdit::singleline(&mut cli.text)
                 .id(id)
                 .hint_text(hint)
@@ -791,6 +796,9 @@ impl App {
                 }
                 if ui.available_width() > 700.0 {
                     // Right to left, so listed in reverse.
+                    ui.add_space(9.0);
+                    ui.label(RichText::new("|").color(BORDER_STRONG));
+                    ui.add_space(9.0);
                     legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
                     let sockets = [(Ty::Mask, None, "MASK"), (Ty::Image, Some(1), "MONO"), (Ty::Image, Some(3), "RGB")];
                     for (ty, channels, name) in sockets {
