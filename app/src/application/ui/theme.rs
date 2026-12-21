@@ -218,6 +218,26 @@ pub fn header<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R 
     r.inner
 }
 
+/// Fills the room that is there, and never asks for more: what is too long is cut off. In a panel, contents would
+/// otherwise make it wider.
+pub fn fixed<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    inner.shrink_clip_rect(room);
+    let out = add(&mut inner);
+    ui.advance_cursor_after_rect(room);
+    out
+}
+
+/// Text that is cut off where it would not leave this much room in its row.
+pub fn cut(ui: &mut Ui, leave: f32, text: egui::RichText) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - leave).max(20.0));
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
 /// The channel that the viewer shows alone.
 pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x5e);
 pub const GREEN: Color32 = Color32::from_rgb(0x6f, 0xd6, 0x6f);

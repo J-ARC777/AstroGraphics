@@ -47,7 +47,9 @@ impl Area {
         let count = (ui.available_width() / 2.0).round().max(1.0) as usize;
         let now =
             behind.filter(|b| !b.tones.is_empty()).map(|b| (b, live.columns(&b.tones, &b.some, n.mix, wide, count)));
-        if let Some((_, (_, middles))) = now.as_ref().filter(|n| !n.1.1.is_empty()) {
+        // The row is there before the numbers are, so that nothing below it moves.
+        if !matches!(live, Live::Part(_)) {
+            let middles = now.as_ref().map_or(&[None; 3][..], |n| &n.1.1);
             medians(ui, middles, n.inputs.get(1).is_some_and(|i| i.is_some()));
         }
         let a = Self { color: color_of(channel), ..Self::new(ui, tall, wide) };
@@ -222,9 +224,10 @@ pub fn channels(ui: &mut Ui, changed: [bool; 4], behind: Option<&Behind>) -> usi
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 8.0;
+            ui.spacing_mut().button_padding.x = 6.0;
             for (c, name) in ["RGB", "RED", "GREEN", "BLUE"].into_iter().enumerate() {
-                let mark = if changed[c] { "*" } else { "" };
+                // A mark that comes while one drags must not move the buttons.
+                let mark = if changed[c] { "*" } else { " " };
                 if toggle(ui, now == c, &format!("{name}{mark}")).clicked() {
                     now = c;
                 }
@@ -271,6 +274,7 @@ fn zoom(ui: &mut Ui) -> f32 {
     let key = ui.scope_id().with("plot zoom");
     let mut z = ui.data(|d| d.get_temp::<u32>(key)).unwrap_or(1);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0; // fits the narrowest panel
         ui.label(quiet("DARK END")).on_hover_text("Spreads out the dark end of the plot, where linear data is.");
         for step in [1, 4, 16, 64] {
             if toggle(ui, z == step, &format!("{step}×")).clicked() {
@@ -347,10 +351,10 @@ impl Live<'_> {
 fn medians(ui: &mut Ui, middles: &[Option<f32>], masked: bool) {
     ui.horizontal_wrapped(|ui| {
         let tip = "The middle value of each channel, after this node. The same numbers mean no color cast.";
-        ui.label(small(if masked { "MEDIAN, WITHOUT THE MASK" } else { "MEDIAN" })).on_hover_text(tip);
+        ui.label(small(if masked { "MEDIAN (NO MASK)" } else { "MEDIAN" })).on_hover_text(tip);
         for (c, m) in middles.iter().enumerate() {
-            let Some(m) = m else { continue };
-            ui.label(small(format!("{m:.4}")).color(if middles.len() >= 3 { CHANNELS[c] } else { TEXT }));
+            let m = m.map_or("–".into(), |m| format!("{m:.4}"));
+            ui.label(small(format!("{m:>7}")).color(if middles.len() >= 3 { CHANNELS[c] } else { TEXT }));
         }
     });
 }

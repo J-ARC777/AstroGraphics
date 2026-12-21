@@ -314,6 +314,18 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_past_an_end_stops_there() {
+        for s in
+            [S, Slide { min: -100.0, max: 100.0, decimals: 4, ..S }, Slide { min: 0.0, max: 9.0, decimals: 0, ..S }]
+        {
+            let steps = [(0.5, false), (0.5, true), (1.0, true), (3.0, true), (-2.0, true), (0.0, true), (0.5, true)];
+            let v = play((s.min + s.max) / 2.0, s, false, &steps.map(|(place, down)| (x(place), down, false)));
+            assert_eq!(v[2..6], [s.max, s.max, s.min, s.min], "the whole range from the start, and no more: {v:?}");
+            assert!((v[6] - (s.min + s.max) / 2.0).abs() <= 0.5, "{v:?}");
+        }
+    }
+
+    #[test]
     fn a_double_click_resets() {
         let at = x(0.6);
         let press = [(at, false, false), (at, true, false), (at, false, false), (at, true, false), (at, false, false)];

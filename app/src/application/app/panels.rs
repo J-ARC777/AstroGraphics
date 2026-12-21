@@ -273,7 +273,12 @@ impl App {
         }
     }
 
+    /// Only the user makes the panel wider or narrower, never what is in it.
     pub(super) fn properties(&mut self, ui: &mut Ui) {
+        fixed(ui, |ui| self.properties_of(ui));
+    }
+
+    fn properties_of(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
         let (mut edits, mut ask, mut enter) = (vec![], None, None);
         let mut view = None;
@@ -286,7 +291,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                    cut(ui, 26.0, RichText::new(&node.name).font(semibold(17.0))).on_hover_text(&node.name);
                     if node.group.is_none() && !node.is_merged() {
                         crate::application::help::mark(ui, node.kind);
                     }
@@ -380,7 +385,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let mut inner: Vec<_> = g.doc.nodes.values().collect();
                     inner.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
-                    inner.iter().for_each(|n| _ = ui.label(small(&n.name)));
+                    inner.iter().for_each(|n| _ = cut(ui, 0.0, small(&n.name)));
                 });
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("OPEN").on_hover_text(self.with_key("Shows the graph inside", Cmd::Into)).clicked() {
@@ -395,7 +400,7 @@ impl App {
             }
             if node.kind == Kind::StarNet {
                 let waiting = self.status.queue.contains(&self.flat_id(id));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = if node.result.is_some() { "RE-RUN" } else { "RUN" };
                     if ui.add_enabled(!waiting, egui::Button::new(label)).clicked() {
                         ask = Some(Ask::Run(id));

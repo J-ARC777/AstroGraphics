@@ -154,7 +154,7 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
         ui.spacing_mut().button_padding.x = 7.0;
         for r in 0..=REGIONS.len() {
             let first = if r == 0 { 0 } else { at(r - 1) };
-            let mark = if (first..first + 3).any(|i| n.float(i) != 0.0) { "*" } else { "" };
+            let mark = if (first..first + 3).any(|i| n.float(i) != 0.0) { "*" } else { " " }; // the buttons must not move
             let name = if r == 0 { "all" } else { REGIONS[r - 1] };
             if toggle(ui, now == r, &format!("{}{mark}", name.to_uppercase())).clicked() {
                 ui.data_mut(|d| d.insert_temp(egui::Id::unique("hsl region"), r));

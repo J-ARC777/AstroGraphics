@@ -68,7 +68,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 let from = n.inputs[row * 2 + 1].and_then(|f| doc.nodes.get(&f));
                 // The base is A, as on the node.
                 ui.label(small(format!("LAYER {}", crate::application::ui::graph_view::LETTERS[row + 1])));
-                ui.label(quiet(from.map_or("not connected", |f| &f.name)));
+                cut(ui, 70.0, quiet(from.map_or("not connected", |f| &f.name)));
                 if ui.add_enabled(n.rows() > 1, egui::Button::new("REMOVE")).clicked() {
                     edits.push(Edit::RemoveRow { id, row });
                 }
@@ -122,11 +122,15 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 ui.horizontal(|ui| {
                     ui.label(quiet(format!("{:<10}", p.name)));
                     let mut pick = *v;
-                    egui::ComboBox::from_id_salt((id, i)).width(150.0).selected_text(options[*v]).show_ui(ui, |ui| {
-                        for (k, o) in options.iter().enumerate() {
-                            ui.selectable_value(&mut pick, k, *o);
-                        }
-                    });
+                    egui::ComboBox::from_id_salt((id, i))
+                        .width(ui.available_width().min(150.0))
+                        .truncate()
+                        .selected_text(options[*v])
+                        .show_ui(ui, |ui| {
+                            for (k, o) in options.iter().enumerate() {
+                                ui.selectable_value(&mut pick, k, *o);
+                            }
+                        });
                     if pick != *v {
                         set(Value::Choice(pick));
                     }
@@ -156,13 +160,17 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     continue;
                 };
                 let now = options.iter().position(|o| o.eq_ignore_ascii_case(text));
-                egui::ComboBox::from_id_salt((id, i)).width(180.0).selected_text(text).show_ui(ui, |ui| {
-                    for (k, o) in options.iter().enumerate() {
-                        if ui.selectable_label(now == Some(k), *o).clicked() {
-                            set(Value::Expr((*o).into()));
+                egui::ComboBox::from_id_salt((id, i))
+                    .width(ui.available_width().min(180.0))
+                    .truncate()
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        for (k, o) in options.iter().enumerate() {
+                            if ui.selectable_label(now == Some(k), *o).clicked() {
+                                set(Value::Expr((*o).into()));
+                            }
                         }
-                    }
-                });
+                    });
             }
             (ParamKind::Numbers, Value::Expr(text)) => {
                 ui.label(quiet(format!("{:<10}", p.name)));
@@ -218,7 +226,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = 18.0;
                         ui.label(small(name));
-                        ui.label(quiet(from.map_or("not connected", |f| &f.name)));
+                        cut(ui, 0.0, quiet(from.map_or("not connected", |f| &f.name)));
                     });
                 }
             }
@@ -275,11 +283,17 @@ fn driven(ui: &mut Ui, doc: &Doc, id: NodeId, param: usize, edits: &mut Vec<Edit
         ui.label(quiet(format!("{:<10}", p.name)));
         let Some(from) = doc.nodes.get(&b.from) else { return };
         let part = if parts(from.kind) > 1 { format!(" {}", from.param(b.part).name) } else { String::new() };
-        legend(ui, Glyph::Diamond, ANALYSIS, &format!("{}{part}", from.name));
-        if let (Value::Float(v), ParamKind::Float { decimals, .. }) = (&v, &p.kind) {
-            ui.label(quiet(format!("{v:.decimals$}")));
-        } else if let Value::Choice(_) = v {
-            ui.label(quiet(p.show(&v)));
+        let value = match (&v, &p.kind) {
+            (Value::Float(v), ParamKind::Float { decimals, .. }) => format!("{v:.decimals$}"),
+            (Value::Choice(_), _) => p.show(&v),
+            _ => String::new(),
+        };
+        // The name gives way to the value and the button.
+        let long = |t: &str| ui.painter().layout_no_wrap(t.into(), regular(13.0), TEXT).size().x;
+        let leave = long(&value) + long("UNBIND") + 2.0 * (ui.spacing().button_padding.x + ui.spacing().item_spacing.x);
+        short_legend(ui, leave + 10.0, Glyph::Diamond, ANALYSIS, &format!("{}{part}", from.name));
+        if !value.is_empty() {
+            ui.label(quiet(value));
         }
         if ui.button("UNBIND").on_hover_text("The value stays, and you can change it here again.").clicked() {
             edits.push(Edit::Unbind { to: id, param });
@@ -296,7 +310,7 @@ fn used_by(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) {
     for (to, b) in users {
         ui.horizontal(|ui| {
             let n = &doc.nodes[&to];
-            ui.label(quiet(format!("{} · {}", n.name, n.slot_name(b.param))));
+            cut(ui, 74.0, quiet(format!("{} · {}", n.name, n.slot_name(b.param))));
             if ui.button("UNBIND").clicked() {
                 edits.push(Edit::Unbind { to, param: b.param });
             }
@@ -358,11 +372,20 @@ fn curves(ui: &mut Ui, n: &Node, id: NodeId, behind: Option<&Behind>) -> Option<
     edit
 }
 
+/// A legend whose name is cut off where it would not leave this much room.
+fn short_legend(ui: &mut Ui, leave: f32, glyph: Glyph, color: egui::Color32, name: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - leave - 16.0).max(40.0));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        legend(ui, glyph, color, name);
+    });
+}
+
 fn mask(ui: &mut Ui, doc: &Doc, input: Option<NodeId>) {
     ui.horizontal(|ui| {
         ui.label("MASK");
         match input.and_then(|i| doc.nodes.get(&i)) {
-            Some(n) => legend(ui, Glyph::HalfCircle, theme::MASK, &n.name),
+            Some(n) => short_legend(ui, 0.0, Glyph::HalfCircle, theme::MASK, &n.name),
             None => _ = ui.label(quiet("none")),
         }
     });
@@ -407,5 +430,99 @@ pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
         let [x, next] = [i, i + 1].map(|k| ((r.left() + k as f32 * w) * ppp).round() / ppp); // whole pixels, so bars touch
         let bar = Rect::from_min_max(pos2(x, r.bottom() - r.height() * log(v) / top), pos2(next, r.bottom()));
         ui.painter().rect_filled(bar, 0.0, BORDER_STRONG);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::graph::doc::{KINDS, Kind};
+
+    /// How far the properties of a node reach, and their height.
+    fn reach(ctx: &egui::Context, room: f32, doc: &Doc, id: NodeId, behind: Option<&Behind>) -> egui::Vec2 {
+        let mut size = egui::Vec2::ZERO;
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let to = Rect::from_min_size(pos2(0.0, 0.0), vec2(room, 2000.0));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(to));
+            params(&mut ui, doc, id, behind, &mut vec![]);
+            size = ui.min_rect().size();
+        });
+        size
+    }
+
+    #[test]
+    fn nothing_in_the_properties_is_wider_than_they_are() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let picture = ctx.load_texture("test", egui::ColorImage::example(), Default::default());
+        let of = |v: &[f32]| crate::application::math::Tones::of(v);
+        let behind = |v: &[f32]| Behind {
+            tones: vec![of(v); 3],
+            some: v.iter().map(|v| [*v; 3]).collect(),
+            picture: picture.clone(),
+            size: [300, 200],
+        };
+        let (dark, bright) = (behind(&[0.001, 0.002, 0.01]), behind(&[-0.9, 0.5, 7.0, 7.5]));
+        let name = "A NODE WITH A NAME THAT IS LONGER THAN ANY PANEL IS WIDE, OR SHOULD BE";
+        for kind in KINDS {
+            let mut doc = Doc::default();
+            let from = doc.add(Kind::Read, pos2(0.0, 0.0));
+            let id = doc.add(kind, pos2(400.0, 0.0));
+            doc.node_mut(from).unwrap().name = name.into();
+            doc.node_mut(id).unwrap().inputs.fill(Some(from));
+            // Every slider at an end, as in a drag.
+            let ends = |high: bool| {
+                let mut doc = doc.clone();
+                let n = doc.node_mut(id).unwrap();
+                n.mix = if high { 1.0 } else { 0.0 };
+                for i in 0..n.params.len() {
+                    let ParamKind::Float { min, max, .. } = n.param(i).kind else { continue };
+                    // The range itself is no slider, and a count of things adds rows.
+                    if !n.is_limit(i) && n.param(i).name != "count" {
+                        let [min, max] = n.limits().unwrap_or([min, max]);
+                        n.params[i] = Value::Float(if high { max } else { min });
+                    }
+                }
+                doc
+            };
+            for room in [230.0, 300.0, 540.0] {
+                let mut sizes = vec![];
+                for (doc, b) in
+                    [(&doc, None), (&doc, Some(&dark)), (&ends(false), Some(&dark)), (&ends(true), Some(&bright))]
+                {
+                    reach(&ctx, room, doc, id, b);
+                    sizes.push(reach(&ctx, room, doc, id, b));
+                }
+                assert!(sizes.iter().all(|s| s.x <= room + 0.5), "{} in {room}: {sizes:?}", kind.name());
+                assert!(
+                    sizes.iter().all(|s| (s.y - sizes[0].y).abs() < 0.5),
+                    "{} in {room} moves: {sizes:?}",
+                    kind.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_panel_keeps_its_width_whatever_is_in_it() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut widths = vec![];
+        for wide in [100.0, 3000.0, 100.0, 900.0, 100.0] {
+            for _ in 0..3 {
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    let panel = egui::Panel::right("test").resizable(true).size_range(250.0..=560.0);
+                    let r = panel.show(ui, |ui| {
+                        theme::fixed(ui, |ui| {
+                            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                                ui.allocate_exact_size(vec2(wide, 5.0 * wide), Sense::hover());
+                            });
+                        });
+                    });
+                    widths.push(r.response.rect.width());
+                });
+            }
+        }
+        assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.1), "{widths:?}");
     }
 }
