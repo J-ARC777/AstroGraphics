@@ -41,7 +41,8 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
   to read its type. A wire that fades from grey to blue takes a mono image into a node that works on colors, such as
   Saturation, which then does nothing. The number on a wire is its bit depth.
 - Drag with the left button to move a node, or over empty graph to select nodes in a box. Drag with the right or the
-  middle button to move the graph or the image, wherever you begin. A right-click on a node opens a menu for the
+  middle button to move the graph or the image, wherever you begin. Hold a wire, a node or a box at the edge of the
+  graph, and the graph moves that way. A right-click on a node opens a menu for the
   selected nodes: Combine into Subgraph, Bake to Image and more.
 - Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
   After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the

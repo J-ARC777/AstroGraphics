@@ -18,6 +18,8 @@ const FLAG_H: f32 = 22.0;
 /// Names of layers, from the lowest up.
 pub const LETTERS: [&str; 12] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
 const GRID: f32 = 36.0; // from dot to dot
+/// How close to the edge of the canvas, on the screen, something held moves the graph.
+const EDGE: f32 = 40.0;
 const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -268,6 +270,9 @@ pub struct Graph {
     pub carried: bool,
     /// Where the context menu was opened, and on which node.
     menu: (Pos2, Option<NodeId>),
+    /// Where the pointer was when it took hold of something, and whether the graph may move sideways and up or
+    /// down when it comes to an edge.
+    edge: Option<(Pos2, [bool; 2])>,
     /// The box adds to what is selected.
     more: bool,
     /// Why letting go of a wire did nothing. The app takes it.
@@ -334,6 +339,7 @@ impl Graph {
             splice: None,
             drag: None,
             menu: (Pos2::ZERO, None),
+            edge: None,
             more: false,
             note: None,
         }
@@ -900,6 +906,56 @@ impl Graph {
         ((size * 0.5 - self.pan) / self.zoom - vec2(W, H) * 0.5).to_pos2()
     }
 
+    /// How far the graph moves in `dt` seconds for a pointer that holds something at an edge of the canvas.
+    /// What is taken hold of near an edge does not start this, unless the pointer then goes on to that edge.
+    fn push(&mut self, canvas: Rect, p: Pos2, dt: f32) -> Vec2 {
+        let (from, mut free) = self.edge.unwrap_or((p, [false; 2]));
+        let mut by = Vec2::ZERO;
+        for axis in 0..2 {
+            let (lo, hi) = (canvas.min[axis], canvas.max[axis]);
+            let zone = EDGE.min((hi - lo) * 0.25);
+            // Positive at the left and the top, where the graph moves right and down.
+            let depth = (lo + zone - p[axis]).max(0.0) - (p[axis] - hi + zone).max(0.0);
+            free[axis] |= depth == 0.0 || (from[axis] - p[axis]) * depth.signum() > 8.0;
+            if free[axis] {
+                by[axis] = depth.signum() * (600.0 * (depth / zone).powi(2)).min(900.0) * dt;
+            }
+        }
+        self.edge = Some((from, free));
+        by
+    }
+
+    /// Moves the graph while something is held at an edge of the canvas.
+    fn pan_at_edge(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) {
+        let (at, busy, turning, dt) = ui.input(|i| {
+            let p = &i.pointer;
+            let turning = p.secondary_down() || p.middle_down();
+            (p.latest_pos(), p.any_down() || p.any_released(), turning, i.stable_dt.min(0.05))
+        });
+        let held = self.drag.is_some() && !self.carried;
+        let at = if held {
+            resp.interact_pointer_pos().filter(|_| resp.dragged_by(PointerButton::Primary))
+        } else if self.carried || self.ghost.is_some() {
+            // Nothing is pressed: the pointer may go to a menu, or rest anywhere. So this ends with the canvas,
+            // and where no node is in sight any more.
+            let b = self.bounds();
+            let seen = Rect::from_min_size(rect.min + self.pan + b.min.to_vec2() * self.zoom, b.size() * self.zoom);
+            at.filter(|p| rect.contains(*p) && !self.nodes.is_empty() && seen.intersects(rect))
+        } else {
+            None
+        };
+        let Some(p) = at else {
+            self.edge = None;
+            return;
+        };
+        let by = self.push(rect, p, dt);
+        if by != Vec2::ZERO && !turning && (held || !busy) {
+            self.pan += by;
+            self.fit = false;
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<Edit> {
         let mut edits = vec![];
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -921,6 +977,7 @@ impl Graph {
                 self.zoom_about(self.zoom * (wheel / 400.0).exp(), p - rect.min);
             }
         }
+        self.pan_at_edge(ui, rect, &resp);
         let (origin, zoom) = (rect.min + self.pan, self.zoom);
         let to_graph = |p: Pos2| ((p - origin) / zoom).to_pos2();
         let pointer = resp.interact_pointer_pos().map(to_graph);
@@ -1965,6 +2022,29 @@ mod tests {
             }
         }
         assert_eq!(g.takes_data(g.nodes[7].rect().center()), None, "node {data} holds data itself");
+    }
+
+    #[test]
+    fn the_graph_moves_when_something_is_held_at_an_edge() {
+        let canvas = Rect::from_min_size(pos2(100.0, 100.0), vec2(800.0, 400.0));
+        let run = |points: &[Pos2]| {
+            let mut g = Graph::demo();
+            points.iter().map(|p| g.push(canvas, *p, 0.01)).last().unwrap()
+        };
+        let middle = canvas.center();
+        assert_eq!(run(&[middle, pos2(300.0, 200.0)]), Vec2::ZERO);
+        // Toward the side that the pointer is at, and faster farther out, up to a limit.
+        let [near, far, out, off] = [870.0, 895.0, 950.0, 3000.0].map(|x| run(&[middle, pos2(x, 300.0)]));
+        assert!(near.x < 0.0 && far.x < near.x && out.x < far.x && near.y == 0.0);
+        assert_eq!(off.x, -9.0);
+        let corner = run(&[middle, pos2(90.0, 90.0)]);
+        assert!(corner.x > 0.0 && corner.y > 0.0);
+        // Held near an edge from the start: only when it goes on to that edge, or comes back to it.
+        let start = pos2(120.0, 300.0);
+        assert_eq!(run(&[start, pos2(122.0, 350.0)]), Vec2::ZERO);
+        assert!(run(&[start, pos2(108.0, 300.0)]).x > 0.0);
+        assert!(run(&[start, middle, start]).x > 0.0);
+        assert!(run(&[start, pos2(120.0, 495.0)]).y < 0.0, "the other direction is free");
     }
 
     #[test]
