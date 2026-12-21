@@ -76,6 +76,8 @@ pub enum Cmd {
     /// Opens the selected subgraph, and goes back out.
     Into,
     Up,
+    /// The window where keys are given to commands.
+    Keys,
     /// An arrow key: steps the A/B reference sideways, or selects the next node that way.
     Arrow(i8, i8),
 }
@@ -129,6 +131,7 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("usual_interface", Cmd::Scale(0)),
     ("help", Cmd::Help),
     ("syntax", Cmd::Syntax),
+    ("keyboard_shortcuts", Cmd::Keys),
     ("merge_selection", Cmd::Merge),
     ("make_subgraph", Cmd::Subgraph),
     ("rerun_stale", Cmd::RerunStale),
@@ -188,7 +191,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
         i("Scopes", ""), SEP, c("Image on full window", "Hold F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
         c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
         c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "", Cmd::Layout(false)), c("Graph layout", "", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
-    ("Help", &[c("Command reference", "", Cmd::Help), i("Keyboard map", "F12"), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
+    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
 ];
 
 const fn k(m: Modifiers, key: Key, cmd: Cmd) -> (Modifiers, Key, Cmd) {
@@ -244,4 +247,5 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(NONE, Key::F1, Cmd::Filmstrip),
     k(NONE, Key::F3, Cmd::Properties),
     k(NONE, Key::F4, Cmd::Console),
+    k(NONE, Key::F12, Cmd::Keys),
 ];

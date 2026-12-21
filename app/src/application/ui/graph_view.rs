@@ -15,7 +15,7 @@ use crate::application::ui::theme::{
 const W: f32 = 300.0;
 const H: f32 = 108.0;
 const FLAG_H: f32 = 22.0;
-const GRID: f32 = 36.0; // from line to line
+const GRID: f32 = 36.0; // from dot to dot
 const GRAB: f32 = 14.0; // how close to a socket counts as on it
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -651,7 +651,7 @@ impl Graph {
         if let Some(g) = &mut self.ghost {
             let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)).map(to_graph);
             if let Some(p) = at {
-                g.node.pos = p - vec2(W * 0.5, 41.0);
+                g.node.pos = snap(p - vec2(W * 0.5, 41.0), ui.input(|i| i.modifiers.alt));
             }
             let g = self.ghost.as_ref().unwrap();
             self.splice = at.and_then(|p| self.wire_under(&g.node, Vec2::ZERO, p));
@@ -721,17 +721,21 @@ impl Graph {
         {
             self.open = Some(n.id);
         }
+        // Alt moves nodes freely, off the grid.
+        let free = ui.input(|i| i.modifiers.alt);
         if resp.dragged() {
             match (self.drag, pointer) {
                 (Some(Drag::Node(id, hold)), Some(p)) => {
                     self.fit = false; // or the canvas would move under the pointer
-                    edits.push(Edit::Move { id, pos: p - hold });
+                    edits.push(Edit::Move { id, pos: snap(p - hold, free) });
                 }
                 (Some(Drag::Many(last)), Some(p)) => {
                     self.fit = false;
-                    self.drag = Some(Drag::Many(p));
-                    if p != last {
-                        edits.push(Edit::Shift { ids: self.selection(), by: p - last });
+                    // The pointer moves from dot to dot, so the nodes keep their places to each other.
+                    let (now, before) = (snap(p, free), snap(last, free));
+                    if now != before {
+                        self.drag = Some(Drag::Many(p));
+                        edits.push(Edit::Shift { ids: self.selection(), by: now - before });
                     }
                 }
                 (None, _) => {
@@ -862,16 +866,16 @@ impl Graph {
             while step < 18.0 {
                 step *= 2.0;
             }
-            let ink = Color32::WHITE.gamma_multiply(self.grid * 0.5);
-            let stroke = egui::Stroke::new(1.0 / ui.pixels_per_point(), ink);
-            let mut x = rect.left() + (origin.x - rect.left()).rem_euclid(step);
-            while x < rect.right() {
-                p.vline(x, rect.y_range(), stroke);
-                x += step;
-            }
+            let ink = Color32::WHITE.gamma_multiply(self.grid);
+            let r = 1.1 / ui.pixels_per_point().max(1.0) + 0.4;
+            let x0 = rect.left() + (origin.x - rect.left()).rem_euclid(step);
             let mut y = rect.top() + (origin.y - rect.top()).rem_euclid(step);
             while y < rect.bottom() {
-                p.hline(rect.x_range(), y, stroke);
+                let mut x = x0;
+                while x < rect.right() {
+                    p.circle_filled(pos2(x, y), r, ink);
+                    x += step;
+                }
                 y += step;
             }
         }
@@ -1279,6 +1283,11 @@ fn flag_at(x: f32) -> usize {
 
 /// Precision of a depth label. An empty one accepts anything.
 /// Right-angle path from an output to an input, turning `lane` units after the source.
+/// The nearest dot of the grid, unless the node moves freely.
+fn snap(p: Pos2, free: bool) -> Pos2 {
+    if free { p } else { pos2((p.x / GRID).round() * GRID, (p.y / GRID).round() * GRID) }
+}
+
 fn route(a: Pos2, b: Pos2, lane: f32) -> Vec<Pos2> {
     if (a.y - b.y).abs() < 0.5 && b.x > a.x {
         vec![a, pos2(b.x, a.y)]

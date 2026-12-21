@@ -46,6 +46,11 @@ impl App {
                             Some(false) => format!("[ ] {label}"),
                             None => label.into(),
                         };
+                        // The keys the user gave it, unless the app reads that key in its own way.
+                        let key = match cmd {
+                            Some(c) if crate::application::keys::fixed(c).is_none() => self.settings.keys.text(c),
+                            _ => key.to_string(),
+                        };
                         let item = egui::Button::new(label).shortcut_text(quiet(key));
                         let [undo, redo] = self.history.can();
                         let chosen = self.graph.selected.and_then(|i| self.level.nodes.get(&i));
@@ -719,10 +724,12 @@ impl App {
                 if ui.button("−").clicked() {
                     g.zoom_about((g.zoom * 10.0).round() / 10.0 - 0.1, mid);
                 }
-                if ui.available_width() > 240.0 {
+                if ui.available_width() > 280.0 {
                     ui.spacing_mut().slider_width = 60.0;
-                    let grid = egui::Slider::new(&mut self.settings.grid, 0.0..=1.0).show_value(false);
-                    let grid = ui.add(grid).on_hover_text("How strong the gridlines are");
+                    let grid = egui::Slider::new(&mut self.settings.grid, 0.0..=100.0).step_by(1.0).fixed_decimals(0);
+                    let grid = ui.add(grid).on_hover_text(
+                        "How strong the grid is, from 0 to 100. Nodes snap to it; hold Alt to move them freely.",
+                    );
                     if grid.drag_stopped() || grid.changed() && !grid.dragged() {
                         let _ = self.settings.save(); // only a matter of looks
                     }

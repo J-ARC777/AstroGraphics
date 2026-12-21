@@ -69,7 +69,8 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - AUTOSTRETCH stretches all channels with one black point and one curve, which keeps the colors.
 - Hold F to see the image on the whole window; a short tap freezes the selected node. G does the same for the graph,
   until you press it again.
-- GRID above the graph sets how strong the lines behind the nodes are.
+- GRID above the graph sets how strong the dots behind the nodes are, from 0 to 100. Nodes snap to the dots when
+  you drag or place them; hold Alt to move them freely.
 - The Window menu has two layouts, one with the image in the middle and one with the graph. In the second one the image
   never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.
 - H fits the image and the graph. The arrow keys select the next node, except Left and Right during A/B.

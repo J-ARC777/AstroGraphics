@@ -23,7 +23,7 @@ use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
-use crate::application::menus::{Cmd, MENUS, NODES, POPS, SHORTCUTS};
+use crate::application::menus::{Cmd, MENUS, NODES, POPS};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
@@ -36,6 +36,7 @@ use crate::application::ui::viewer::{self, Compare, Layout, Mode, Stretch, View}
 use crate::application::win;
 
 mod files;
+mod keys_window;
 mod panels;
 mod script;
 mod sizes;
@@ -120,6 +121,8 @@ pub struct App {
     baking: Vec<Frozen>,
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
+    /// The keyboard shortcuts window.
+    keys: keys_window::KeysWindow,
     /// Goes on once the project is saved.
     after_save: Option<Leave>,
     quitting: bool,
@@ -309,6 +312,7 @@ impl App {
             level: Doc::default(),
             live: Live::default(),
             settings,
+            keys: Default::default(),
             sizes: if graph_first { Sizes::graph_first() } else { Sizes::default() },
             history: History::default(),
             status: Status::default(),
@@ -678,6 +682,7 @@ impl App {
             Cmd::StepForward => self.step(false),
             Cmd::Help => cli::help().into_iter().for_each(|l| self.log(l, QUIET)),
             Cmd::Syntax => expr::syntax().into_iter().for_each(|l| self.log(l, QUIET)),
+            Cmd::Keys => self.keys.open ^= true,
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::Export => {
                 let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
@@ -884,11 +889,16 @@ impl App {
                 break;
             }
         }
-        match before {
-            Some(before) => _ = self.edit(Edit::View(before)),
+        // With no view before it, V goes to what feeds the node, so that it always turns the view off.
+        let feeds = || {
+            let n = self.level.nodes.get(&id)?;
+            n.inputs.iter().flatten().copied().find(|i| self.level.nodes.get(i).is_some_and(|f| f.output().is_some()))
+        };
+        match before.or_else(feeds) {
+            Some(other) => _ = self.edit(Edit::View(other)),
             None => {
-                past.push(id);
-                self.log("no other node was viewed before this one".into(), QUIET);
+                self.views.entry(self.path.clone()).or_default().push(id);
+                self.log("nothing feeds this node, so there is nothing else to view".into(), QUIET);
             }
         }
     }
@@ -1358,7 +1368,7 @@ impl App {
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
         self.graph.viewed = self.level.viewed;
-        self.graph.grid = self.settings.grid;
+        self.graph.grid = self.settings.grid / 100.0;
         self.graph.out = self.doc.group_at(&self.path).map(|g| g.out);
         let reference = self.reference_path();
         // Outside a subgraph that has it, the subgraph carries the flag.
@@ -1412,7 +1422,7 @@ impl App {
         if std::mem::take(&mut self.tab) {
             self.run(ctx, Cmd::AddNode);
         }
-        if self.search.is_some() || self.asking.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.search.is_some() || self.asking.is_some() || self.keys.listening() || ctx.egui_wants_keyboard_input() {
             return;
         }
         if let Some(ghost) = &mut self.graph.ghost {
@@ -1428,7 +1438,7 @@ impl App {
             egui::Popup::close_all(ctx);
         }
         self.hold_f(ctx);
-        for &(m, k, cmd) in SHORTCUTS {
+        for (m, k, cmd) in self.settings.keys.ordered() {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
                 self.run(ctx, cmd);
                 // The key must not also be typed into a field that just got the keyboard.
@@ -1516,6 +1526,7 @@ impl eframe::App for App {
             self.around_image(ui)
         }
         self.windows(&ctx);
+        self.keys_window(&ctx);
         self.carry(&ctx);
         if self.search_in == ViewportId::ROOT {
             self.add_dialog(&ctx);

@@ -10,20 +10,23 @@ pub struct Settings {
     pub starnet: Option<PathBuf>,
     /// Size of everything in the window. 1 is the size of the design.
     pub scale: f32,
-    /// How strong the lines behind the nodes are, from 0 to 1.
+    /// How strong the dots behind the nodes are, from 0 to 100.
     pub grid: f32,
     /// The graph is in the middle, and the image at the bottom right.
     pub graph_first: bool,
     /// A node that gets selected is viewed, too.
     pub preview_selected: bool,
+    pub keys: crate::application::keys::Keymap,
 }
 
 const STARNET: &str = "starnet_program ";
 const SCALE: &str = "interface_scale ";
-const GRID: &str = "grid_opacity ";
+const GRID: &str = "grid_percent ";
+/// Older settings had the grid from 0 to 1.
+const OLD_GRID: &str = "grid_opacity ";
 const LAYOUT: &str = "layout graph";
 const PREVIEW: &str = "preview selected";
-const USUAL_GRID: f32 = 0.15;
+const USUAL_GRID: f32 = 15.0;
 pub const USUAL_SCALE: f32 = 0.87;
 pub const SCALES: [f32; 2] = [0.6, 2.0];
 
@@ -47,8 +50,9 @@ impl Settings {
         let starnet = text.lines().find_map(|l| l.strip_prefix(STARNET)).map(|p| p.trim().into());
         let scale = text.lines().find_map(|l| l.strip_prefix(SCALE)?.trim().parse::<f32>().ok());
         let scale = scale.filter(|s| s.is_finite()).unwrap_or(USUAL_SCALE).clamp(SCALES[0], SCALES[1]);
-        let grid = text.lines().find_map(|l| l.strip_prefix(GRID)?.trim().parse::<f32>().ok());
-        let grid = grid.filter(|s| s.is_finite()).unwrap_or(USUAL_GRID).clamp(0.0, 1.0);
+        let number = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.trim().parse::<f32>().ok());
+        let grid = number(GRID).or(number(OLD_GRID).map(|g| g * 100.0));
+        let grid = grid.filter(|s| s.is_finite()).unwrap_or(USUAL_GRID).clamp(0.0, 100.0);
         Self {
             file,
             results: data.join("results"),
@@ -58,6 +62,7 @@ impl Settings {
             grid,
             graph_first: text.lines().any(|l| l.trim() == LAYOUT),
             preview_selected: text.lines().any(|l| l.trim() == PREVIEW),
+            keys: crate::application::keys::Keymap::read(&text),
         }
     }
 
@@ -85,6 +90,9 @@ impl Settings {
         }
         if let Some(p) = &self.starnet {
             text += &format!("{STARNET}{}\n", p.display());
+        }
+        for line in self.keys.lines() {
+            text += &format!("{line}\n");
         }
         let folder = self.file.parent().unwrap_or(Path::new("."));
         (std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&self.file, text)))
@@ -127,6 +135,13 @@ mod tests {
         std::fs::write(dir.join("new/settings.txt"), "").unwrap();
         adopt(&dir, "new");
         assert_eq!(Settings::from(&dir.join("new"), &dir).scale, USUAL_SCALE, "only once");
+        // The grid went from 0 to 1 before, and from 0 to 100 now.
+        std::fs::write(dir.join("new/settings.txt"), "grid_opacity 0.3\n").unwrap();
+        let mut s = Settings::from(&dir.join("new"), &dir);
+        assert!((s.grid - 30.0).abs() < 1e-4);
+        s.grid = 40.0;
+        s.save().unwrap();
+        assert_eq!(Settings::from(&dir.join("new"), &dir).grid, 40.0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
