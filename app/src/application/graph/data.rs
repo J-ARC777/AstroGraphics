@@ -38,6 +38,34 @@ impl Node {
     pub fn is_data(&self) -> bool {
         self.kind.class() == Class::Data
     }
+    /// The range that the user gave a number node, for all of its numbers. In either order.
+    pub fn limits(&self) -> Option<[f32; 2]> {
+        let k = parts(self.kind);
+        let (a, b) = (self.float(self.limit(0)?), self.float(k + 1));
+        Some([a.min(b), a.max(b)])
+    }
+    /// Which parameter is one of the two ends.
+    fn limit(&self, end: usize) -> Option<usize> {
+        matches!(self.kind, Kind::Float | Kind::Int | Kind::Vector).then(|| parts(self.kind) + end)
+    }
+    /// Whether a parameter is an end of the range, not a value.
+    pub fn is_limit(&self, param: usize) -> bool {
+        self.limit(0).is_some_and(|k| param >= k)
+    }
+    /// Makes the range cover these numbers.
+    fn widen(&mut self, to: [f32; 2]) {
+        let (Some([lo, hi]), Some(k)) = (self.limits(), self.limit(0)) else { return };
+        if to[0] < lo || to[1] > hi {
+            (self.params[k], self.params[k + 1]) = (Value::Float(lo.min(to[0])), Value::Float(hi.max(to[1])));
+        }
+    }
+    /// Brings the numbers of a number node into its range.
+    pub fn keep_limits(&mut self) {
+        let Some([lo, hi]) = self.limits() else { return };
+        for i in 0..parts(self.kind) {
+            self.params[i] = Value::Float(self.float(i).clamp(lo, hi));
+        }
+    }
     /// A parameter and its value; the mix counts as one.
     pub fn slot(&self, param: usize) -> Option<(&'static Param, Value)> {
         if param == MIX {
@@ -102,6 +130,9 @@ fn take(data: &mut Node, part: usize, v: &Value, p: &Param) {
         (_, v, _) => v.clone(),
     };
     if data.param(part).check_loaded(&new).is_ok() {
+        if let Value::Float(v) = new {
+            data.widen([v, v]);
+        }
         data.params[part] = new;
     }
 }
@@ -135,8 +166,17 @@ impl Doc {
         }
         // A new data node starts with the value that is there, so that nothing jumps.
         let fresh = data.params[b.part] == data.param(b.part).default();
-        if fresh && !self.users(b.from).iter().any(|u| u.1.part == b.part) {
-            take(self.node_mut(b.from)?, b.part, &now, p);
+        let first = fresh && !self.users(b.from).iter().any(|u| u.1.part == b.part);
+        let d = self.node_mut(b.from)?;
+        // A range that nobody set makes room for all of the parameter's.
+        let untouched = (0..2).filter_map(|end| d.limit(end)).all(|i| d.params[i] == d.param(i).default());
+        if let ParamKind::Float { min, max, .. } = p.kind
+            && untouched
+        {
+            d.widen([min, max]);
+        }
+        if first {
+            take(d, b.part, &now, p);
         }
         let n = self.node_mut(to)?;
         n.binds.retain(|o| o.param != b.param);
@@ -232,6 +272,30 @@ mod tests {
         // Undo goes back over all of it.
         while h.undo(&mut d).is_some() {}
         assert!(d == start);
+    }
+
+    #[test]
+    fn a_number_stays_in_its_range() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let f = add(&mut d, &mut h, Kind::Float);
+        let set = |param, v| Edit::Set { id: f, param, value: Value::Float(v) };
+        run(&mut d, &mut h, set(0, 50.0));
+        assert!(h.run(&mut d, set(0, 150.0)).is_err());
+        run(&mut d, &mut h, set(2, 20.0));
+        assert_eq!(d.nodes[&f].float(0), 20.0, "the value goes along");
+        h.undo(&mut d);
+        assert_eq!((d.nodes[&f].float(0), d.nodes[&f].float(2)), (50.0, 100.0), "in one step");
+        run(&mut d, &mut h, set(1, 300.0));
+        assert_eq!((d.nodes[&f].limits(), d.nodes[&f].float(0)), (Some([100.0, 300.0]), 100.0), "either order");
+
+        // Taking over a value outside of the range makes it wider, so that the picture stays.
+        let g = add(&mut d, &mut h, Kind::Float);
+        run(&mut d, &mut h, Edit::Set { id: 1, param: 0, value: Value::Float(3.0) });
+        run(&mut d, &mut h, Edit::Set { id: g, param: 2, value: Value::Float(1.0) });
+        let key = Keys::of(&d, 5);
+        run(&mut d, &mut h, Edit::Bind { from: g, part: 0, to: 1, param: 0 });
+        assert_eq!((d.nodes[&g].limits(), Keys::of(&d, 5)), (Some([-100.0, 3.0]), key));
+        assert_eq!(d.slots(g, 1).iter().filter(|s| s.part > 0).count(), 0, "min and max drive nothing");
     }
 
     #[test]

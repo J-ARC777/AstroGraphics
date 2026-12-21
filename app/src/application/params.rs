@@ -58,7 +58,7 @@ const DARK: f32 = 1000.0;
 impl Scale {
     /// Where a value is on the slider, from 0 to 1.
     pub fn place(self, v: f32, min: f32, max: f32) -> f32 {
-        let t = ((v - min) / (max - min)).clamp(0.0, 1.0);
+        let t = if max > min { ((v - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
         match self {
             Scale::Even => t,
             Scale::Dark => (t * DARK).ln_1p() / DARK.ln_1p(),
@@ -235,4 +235,6 @@ pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Par
 pub const fn param(name: &'static str, kind: ParamKind) -> Param {
     Param { name, kind, first: 0 }
 }
+/// The farthest that a number of a data node goes. The user sets its real range.
+pub const FAR: f32 = 1e6;
 pub const OFF_ON: &[&str] = &["Off", "On"];

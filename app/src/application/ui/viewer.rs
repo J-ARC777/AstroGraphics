@@ -341,8 +341,10 @@ pub fn ui(
         let x = split(layout, view);
         layout.grab(compare, at, x, region, if compare == Compare::Wipe { lost(x) } else { tab(region) })
     };
+    let left = egui::PointerButton::Primary;
     if resp.drag_started() {
-        let grab = ui.input(|i| i.pointer.press_origin()).and_then(|at| hit(layout, view, at));
+        let press = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(left));
+        let grab = press.and_then(|at| hit(layout, view, at));
         ui.data_mut(|d| d.insert_temp(held, grab));
     }
     let grab = if resp.dragged() {
@@ -362,6 +364,10 @@ pub fn ui(
     if resp.double_clicked() && grab == Some(Grab::Split) {
         let whole = on_screen(view, WHOLE);
         layout.split = ((rect.center().x - whole.left()) / whole.width()).clamp(0.0, 1.0);
+    } else if resp.dragged() && !resp.dragged_by(left) {
+        // The right or the middle button moves the image.
+        view.center += resp.drag_delta() * ppp;
+        view.fit &= resp.drag_delta() == Vec2::ZERO;
     } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
         match (grab, resp.interact_pointer_pos()) {
             (Some(Grab::Split), Some(at)) => {
@@ -369,10 +375,7 @@ pub fn ui(
                 layout.split = ((at.x - whole.left()) / whole.width()).clamp(0.0, 1.0);
             }
             (Some(g), _) => layout.pull(g, resp.drag_delta() * ppp / (size * view.zoom)),
-            _ => {
-                view.center += resp.drag_delta() * ppp;
-                view.fit = false;
-            }
+            _ => {}
         }
     }
     if resp.contains_pointer()
@@ -738,7 +741,7 @@ mod tests {
         assert_eq!(grab(Compare::Region, 299.0, 198.0), Some(Grab::Edge(1, 1)));
         assert_eq!(grab(Compare::Region, 200.0, 101.0), Some(Grab::Edge(0, -1)));
         assert_eq!(grab(Compare::Region, 120.0, 90.0), Some(Grab::Region));
-        assert_eq!(grab(Compare::Region, 200.0, 150.0), None, "inside, a drag pans the image");
+        assert_eq!(grab(Compare::Region, 200.0, 150.0), None, "there is nothing to hold inside");
         assert_eq!(grab(Compare::Wipe, 53.0, 400.0), Some(Grab::Split));
         assert_eq!(grab(Compare::Off, 50.0, 400.0), None);
     }

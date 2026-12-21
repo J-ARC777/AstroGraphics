@@ -4,7 +4,7 @@
 
 ## FLOAT
 
-A number that drives parameters of other nodes.
+A number that drives parameters of other nodes. It stays between min and max.
 
 - Console name: `float`
 - In: none
@@ -13,11 +13,13 @@ A number that drives parameters of other nodes.
 
 | Parameter | Values |
 | --- | --- |
-| value | -100.0000 to 100.0000, default 0.0000 |
+| value | any number, default 0.0000 |
+| min | any number, default -100.0000 |
+| max | any number, default 100.0000 |
 
 ## INT
 
-A whole number. It drives sliders, and choices by their place in the list.
+A whole number. It drives sliders, and choices by their place in the list. It stays between min and max.
 
 - Console name: `int`
 - In: none
@@ -26,7 +28,9 @@ A whole number. It drives sliders, and choices by their place in the list.
 
 | Parameter | Values |
 | --- | --- |
-| value | -1000 to 1000, default 0 |
+| value | any number, default 0 |
+| min | any number, default -1000 |
+| max | any number, default 1000 |
 
 ## BOOL
 
@@ -71,7 +75,7 @@ An option by its name, for every choice that has one of that name.
 
 ## VECTOR
 
-Three numbers. Each can drive a parameter of its own.
+Three numbers. Each can drive a parameter of its own. All stay between min and max.
 
 - Console name: `vector`
 - In: none
@@ -80,9 +84,11 @@ Three numbers. Each can drive a parameter of its own.
 
 | Parameter | Values |
 | --- | --- |
-| x | -100.0000 to 100.0000, default 0.0000 |
-| y | -100.0000 to 100.0000, default 0.0000 |
-| z | -100.0000 to 100.0000, default 0.0000 |
+| x | any number, default 0.0000 |
+| y | any number, default 0.0000 |
+| z | any number, default 0.0000 |
+| min | any number, default -100.0000 |
+| max | any number, default 100.0000 |
 
 ## CURVE
 

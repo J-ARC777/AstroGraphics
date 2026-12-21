@@ -42,6 +42,11 @@ impl Slide {
     fn can_be_fine(&self) -> bool {
         self.decimals > 0 || self.max - self.min > 60.0
     }
+    /// How many decimals to show. More than 8 digits in all would say nothing, and take the room of the slider.
+    fn shown(&self, fine: bool) -> usize {
+        let whole = self.min.abs().max(self.max.abs()).max(1.0).log10() as usize + 1;
+        (self.decimals + fine as usize).min(8usize.saturating_sub(whole))
+    }
     fn place(&self, v: f32) -> f32 {
         self.scale.place(v, self.min, self.max)
     }
@@ -92,12 +97,21 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
         }
         let key = key.with("fine");
         let fine_on = s.can_be_fine() && ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        // Room for the longest number, so that the row keeps its width while one drags.
+        let decimals = s.shown(fine_on);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let wide = |v: f32| ui.painter().layout_no_wrap(format!("{v:.decimals$}"), font.clone(), TEXT).size().x;
+        let number = [s.min, s.max, v].map(wide).into_iter().fold(0.0, f32::max).ceil();
+        let number = (number + 2.0 * ui.spacing().button_padding.x + 2.0).max(ui.spacing().interact_size.x);
+        let gap = ui.spacing().item_spacing.x;
+        let left = ui.available_width() - number - gap;
         // Where there is no room for the switch, Shift still works.
-        let switch = s.can_be_fine() && ui.available_width() > 155.0;
-        let width = (ui.available_width() - if switch { 106.0 } else { 70.0 }).max(40.0);
+        let room = 18.0 + gap;
+        let switch = s.can_be_fine() && left - room > 60.0;
+        let width = (left - if switch { room } else { 0.0 }).max(20.0);
         change = change.or(rail(ui, width, v, s, fine_on));
         let mut n = v;
-        let decimals = s.decimals + fine_on as usize;
+        ui.spacing_mut().interact_size.x = number;
         let number = DragValue::new(&mut n).range(s.min..=s.max).clamp_existing_to_range(false);
         let speed = match s.scale {
             Scale::Even => (s.max - s.min) / 2000.0,
@@ -268,6 +282,35 @@ mod tests {
         assert!((v[2] - 1.5).abs() < 1e-6, "{v:?}");
         // At the end of the range the window stops.
         assert_eq!(S.window(1.0), [0.9, 1.0]);
+    }
+
+    #[test]
+    fn a_number_never_makes_the_row_wider() {
+        let ranges = [
+            Slide { min: -100.0, max: 100.0, decimals: 4, ..S },
+            Slide { min: -1000.0, max: 1000.0, decimals: 0, ..S },
+            Slide { min: -1e6, max: 1e6, decimals: 4, ..S },
+            Slide { min: 3.0, max: 3.0, ..S },
+        ];
+        let ctx = egui::Context::default();
+        crate::application::ui::theme::apply(&ctx);
+        for s in ranges {
+            for (room, fine) in [(230.0, false), (230.0, true), (400.0, false), (400.0, true)] {
+                let mut seen = vec![];
+                for v in [s.min, s.min + 0.1 * (s.max - s.min), s.max] {
+                    for _ in 0..2 {
+                        let _ = ctx.run_ui(Default::default(), |ui| {
+                            ui.set_max_width(room);
+                            let key = Id::unique("test");
+                            ui.data_mut(|d| d.insert_temp(key.with("fine"), fine));
+                            let r = ui.scope(|ui| slider(ui, key, "value     ", v, s)).response.rect;
+                            seen.push(r.width());
+                        });
+                    }
+                }
+                assert!(seen.iter().all(|w| *w <= room + 0.5 && (w - seen[1]).abs() < 0.5), "{room} {seen:?}");
+            }
+        }
     }
 
     #[test]

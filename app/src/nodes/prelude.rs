@@ -25,7 +25,7 @@ pub use crate::application::graph::doc::{DEPTHS, Node};
 pub use crate::application::io::image_io::Planes;
 pub use crate::application::math::{Mtf, gaussian, hue_at, median, slopes};
 pub use crate::application::params::{
-    OFF_ON, Param, ParamKind, Scale, Value, choice, dark, float, grid, param, scaled,
+    FAR, OFF_ON, Param, ParamKind, Scale, Value, choice, dark, float, grid, param, scaled,
 };
 pub use crate::application::spec::*;
 pub use crate::application::ui::plots::{Area, GAP, Picture, channel, channels, disk, reset, snap};

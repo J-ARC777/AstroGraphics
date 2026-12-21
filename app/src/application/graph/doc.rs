@@ -945,7 +945,13 @@ impl Doc {
                     return Err(format!("{} has no such parameter", n.name));
                 }
                 n.param(*param).check(value).map_err(|e| format!("{}: {e}", n.name))?;
+                if let (Value::Float(v), Some([lo, hi]), false) = (value, n.limits(), n.is_limit(*param))
+                    && !(lo..=hi).contains(v)
+                {
+                    return Err(format!("{}: {} goes from {lo} to {hi}", n.name, n.param_name(*param)));
+                }
                 n.params[*param] = value.clone();
+                n.keep_limits();
                 if n.kind == Kind::Input {
                     self.drop_misfits();
                 }
@@ -1009,6 +1015,7 @@ impl Doc {
                     }
                     n.params[*i] = n.param(*i).default();
                 }
+                n.keep_limits();
                 if n.kind == Kind::Input {
                     self.drop_misfits();
                 }

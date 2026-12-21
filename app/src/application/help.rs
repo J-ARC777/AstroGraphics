@@ -61,6 +61,9 @@ fn number(v: f32, decimals: usize) -> String {
 /// Range or options, and the value of a new node.
 pub fn values(p: &Param) -> String {
     match p.kind {
+        ParamKind::Float { max, default, decimals, .. } if max == crate::application::params::FAR => {
+            format!("any number, default {}", number(default, decimals))
+        }
         ParamKind::Float { min, max, default, decimals, .. } => {
             format!("{} to {}, default {}", number(min, decimals), number(max, decimals), number(default, decimals))
         }

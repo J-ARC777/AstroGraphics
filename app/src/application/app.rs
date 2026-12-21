@@ -1946,6 +1946,9 @@ impl App {
         self.by_mouse = true;
         self.run_edits(ui.ctx(), edits);
         self.by_mouse = false;
+        if let Some(note) = self.graph.note.take() {
+            self.log(note, theme::QUIET);
+        }
         if let Some(id) = self.graph.rename.take() {
             self.renaming = Some((self.path.clone(), id, None));
         }

@@ -79,21 +79,28 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             driven(ui, doc, id, b.param, edits);
             continue;
         }
+        if n.is_limit(i) {
+            // Both ends of the range share a row.
+            if !n.is_limit(i - 1) {
+                limits(ui, n, id, i, edits);
+            }
+            continue;
+        }
         let mut set = |value| edits.push(Edit::Set { id, param: i, value });
         match (&p.kind, value) {
             (&ParamKind::Float { min, max, default, decimals, scale, .. }, Value::Float(v)) => {
                 let mut range = Slide { min, max, default, decimals, scale };
-                // A number has the range of what it drives.
+                if let Some([min, max]) = n.limits() {
+                    range = Slide { min, max, ..range };
+                }
+                // A number has the range of what it drives, as far as its own goes.
                 let user = if n.is_data() { doc.users(id).into_iter().find(|u| u.1.part == i) } else { None };
                 let user = user.and_then(|(u, b)| Some(doc.nodes.get(&u)?.slot(b.param)?.0));
                 if let Some(ParamKind::Float { min, max, decimals, scale, .. }) = user.map(|p| &p.kind) {
-                    range = Slide {
-                        min: *min,
-                        max: *max,
-                        decimals: (*decimals).min(range.decimals),
-                        scale: *scale,
-                        ..range
-                    };
+                    let own = n.limits().unwrap_or([*min, *max]);
+                    let both = [min.max(own[0]), max.min(own[1])];
+                    let [min, max] = if both[0] < both[1] { both } else { own };
+                    range = Slide { min, max, decimals: (*decimals).min(range.decimals), scale: *scale, ..range };
                 }
                 // The panel says which group of sliders this is, so the names need not.
                 let name = p.name.split_once('_').filter(|s| shown.is_some() && s.0 != "out").map_or(p.name, |s| s.1);
@@ -233,6 +240,31 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         ask = Some(Ask::Export(id));
     }
     ask
+}
+
+/// The range of a number node: two fields, as any numbers can be in them.
+fn limits(ui: &mut Ui, n: &Node, id: NodeId, first: usize, edits: &mut Vec<Edit>) {
+    ui.horizontal(|ui| {
+        for i in [first, first + 1] {
+            let p = n.param(i);
+            let ParamKind::Float { min, max, decimals, .. } = p.kind else { continue };
+            let changed = n.params[i] != p.default();
+            let tip = "The least and the most that the number can be. Double-click: back to the default";
+            let name = egui::Label::new(quiet(p.name).color(if changed { TEXT } else { QUIET }));
+            let label = ui.add(name.selectable(false).sense(Sense::click())).on_hover_text(tip);
+            let mut v = n.float(i);
+            let field = egui::DragValue::new(&mut v).range(min..=max).max_decimals(decimals);
+            let r = ui.add(field.speed(n.float(i).abs() * 0.01 + 0.01).update_while_editing(false));
+            if label.double_clicked() || r.double_clicked() {
+                ui.memory_mut(|m| m.surrender_focus(r.id));
+                if changed {
+                    edits.push(Edit::Reset { id, params: vec![i] });
+                }
+            } else if v != n.float(i) {
+                edits.push(Edit::Set { id, param: i, value: Value::Float(v) });
+            }
+        }
+    });
 }
 
 /// A parameter that a data node drives: where its value comes from, and the way to take it back.

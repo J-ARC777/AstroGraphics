@@ -40,8 +40,9 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
   white ones are masks and violet ones are data. Point at a socket
   to read its type. A wire that fades from grey to blue takes a mono image into a node that works on colors, such as
   Saturation, which then does nothing. The number on a wire is its bit depth.
-- Drag with the right button over empty graph to select nodes in a box and open a menu for them. A right-click on a
-  node opens the same menu: Combine into Subgraph, Bake to Image and more.
+- Drag with the left button to move a node, or over empty graph to select nodes in a box. Drag with the right or the
+  middle button to move the graph or the image, wherever you begin. A right-click on a node opens a menu for the
+  selected nodes: Combine into Subgraph, Bake to Image and more.
 - Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
   After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the
   selected node. The viewer moves to a new node as soon as it has an image.
@@ -81,7 +82,7 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - The Window menu has two layouts (Shift+1 and Shift+2), one with the image in the middle and one with the graph. In the second one the image
   never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.
 - H fits the image. The arrow keys select the next node, except Left and Right during A/B.
-- Click with Shift, or drag with Shift over empty graph, to select several nodes.
+- Click with Shift, or drag with Shift over empty graph, to add to the selected nodes.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or
   another window of the app. On the clipboard they are text.
 - Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.
@@ -139,6 +140,7 @@ The sliders below do the same, and a drag is one undo step.
 - Switch passes on one of four inputs. An Int or Enum node can choose it.
 - CLAHE equalizes each tile of the image by itself; "limit" caps the contrast it adds. HDR Multiscale brings down bright
   areas larger than its radius and keeps their detail. Dehaze takes off what even the darkest places nearby have.
+- Float, Int and Vector have a min and a max, which set the range of their sliders.
 - Data nodes hold a value that drives parameters of other nodes. Drag their wire onto a node and choose the parameter,
   or type `bind`. They work within one graph.
 
