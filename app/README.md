@@ -83,6 +83,12 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - The Window menu has two layouts (Shift+1 and Shift+2), one with the image in the middle and one with the graph. In the second one the image
   never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.
 - H fits the image. The arrow keys select the next node, except Left and Right during A/B.
+- P pins the viewed node: the viewer stays on it, whatever you select, add or open. P again, or V on a node, ends that.
+- M lays a mask over the image in a color: that of the selected node, or of the viewed one. A mask that is viewed
+  itself lies over the image it was made from. Edit > Preferences has the color.
+- F6 opens the scopes below the properties: histogram, waveform, RGB parade and vectorscope, one or all. They follow
+  a drag, and show the values as seen after the view stretch, or those of the data. Window > Scopes window has room for
+  all of them.
 - Click with Shift, or drag with Shift over empty graph, to add to the selected nodes.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or
   another window of the app. On the clipboard they are text.

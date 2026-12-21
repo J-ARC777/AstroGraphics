@@ -103,6 +103,17 @@ impl Stretch {
         [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
     }
 
+    /// Lower end, upper end and midtones of what the view does to an image, or nothing if it is a mask.
+    pub fn curve(&self) -> Option<[f32; 3]> {
+        let [lo, hi, mid] = self.params();
+        (!self.masks[0]).then_some([lo[0], hi[0], mid[0]])
+    }
+
+    /// A value as such a view shows it.
+    pub fn shade([lo, hi, mid]: [f32; 3], v: f32) -> f32 {
+        mtf(mid, ((v - lo) / (hi - lo).max(1e-7)).clamp(0.0, 1.0))
+    }
+
     /// [lo, hi, midtones] for the shader. All channels get the same, so colors stay.
     fn params(&self) -> [[f32; 4]; 3] {
         let stats = if self.stats.is_empty() { &[Stats::default()][..] } else { &self.stats };
@@ -124,8 +135,7 @@ pub fn picture(data: &[Vec<f32>], size: [u32; 2], linear: Option<bool>) -> egui:
     s.reset(&stats);
     let [lo, hi, mid] = s.params();
     let shade = |c: usize, v: f32| {
-        let x = ((v - lo[c]) / (hi[c] - lo[c]).max(1e-7)).clamp(0.0, 1.0);
-        if v.is_finite() { (mtf(mid[c], x) * 255.0).round() as u8 } else { 0 }
+        if v.is_finite() { (Stretch::shade([lo[c], hi[c], mid[c]], v) * 255.0).round() as u8 } else { 0 }
     };
     let pixel = |i: usize| {
         let [r, g, b] = [0, 1, 2].map(|c| c.min(data.len() - 1)).map(|c| shade(c, data[c][i]));
@@ -140,8 +150,18 @@ pub const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
 pub struct Part {
     pub img: Arc<Img>,
     pub reference: Option<Arc<Img>>,
+    pub mask: Option<Arc<Img>>,
     /// As fractions of the image.
     pub rect: Rect,
+}
+
+/// A mask that lies over the image in a color.
+pub struct Cover {
+    pub mask: Option<Arc<Img>>,
+    /// The color, and how strong it is where the mask is 1.
+    pub tint: [f32; 4],
+    /// Its name, or why there is none.
+    pub label: String,
 }
 
 pub struct View {
@@ -259,6 +279,7 @@ pub fn ui(
     layout: &mut Layout,
     image: Result<(&Img, Option<&Img>), &str>,
     part: Option<&Part>,
+    cover: Option<&Cover>,
     names: [String; 2],
     stars: Option<&Stars>,
     stretch: &Stretch,
@@ -403,8 +424,9 @@ pub fn ui(
         }
         let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
         let plain = [[0.0; 4], [1.0; 4], [0.5; 4]];
-        let [lo, hi, mid] = if stretch.masks[slot % 2] { plain } else { stretch.params() };
-        let level = if slot < 2 { level.saturating_sub(img.reduced).min(img.levels - 1) } else { 0 };
+        let [lo, hi, mid] = if slot >= MASK_SLOT || stretch.masks[slot % 2] { plain } else { stretch.params() };
+        let level =
+            if slot < 2 || slot == MASK_SLOT { level.saturating_sub(img.reduced).min(img.levels - 1) } else { 0 };
         let uniforms = Uniforms {
             origin: origin(view, pane).into(),
             size: size.into(),
@@ -418,8 +440,9 @@ pub fn ui(
             exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
             dims: img.size.map(|v| (v >> level).max(1) as i32),
             start: img.start().map(|v| v as i32),
-            solo: layout.channel as u32,
+            solo: if slot >= MASK_SLOT { 0 } else { layout.channel as u32 },
             pad: [0; 3],
+            tint: cover.filter(|_| slot >= MASK_SLOT).map_or([0.0; 4], |c| c.tint),
         };
         // Only the image itself answers an input.
         let input_at = input_at.filter(|_| slot == 0 && !view.copy);
@@ -429,11 +452,18 @@ pub fn ui(
     };
     let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
         paint_one(slot, img, pane, clip);
+        let over = cover.filter(|_| slot == 0);
+        if let Some(mask) = over.and_then(|c| c.mask.as_ref()) {
+            paint_one(MASK_SLOT, mask, pane, clip);
+        }
         let Some(part) = part else { return };
         let Some(img) = (if slot == 0 { Some(&part.img) } else { part.reference.as_ref() }) else { return };
         let at = |p: Pos2| (origin(view, pane) + p.to_vec2() * size * view.zoom).round();
         let done = Rect::from_min_max((at(part.rect.min) / ppp).to_pos2(), (at(part.rect.max) / ppp).to_pos2());
         paint_one(slot + 2, img, pane, clip.intersect(done));
+        if let Some(mask) = part.mask.as_ref().filter(|_| over.is_some()) {
+            paint_one(MASK_SLOT + 1, mask, pane, clip.intersect(done));
+        }
     };
     let line = split(layout, view);
     let x = line.clamp(rect.left(), rect.right());
@@ -483,7 +513,16 @@ pub fn ui(
     p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
     p.rect_filled(Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0)), 0.0, color);
     p.galley(chip.min + vec2(21.0, 2.0), text, color);
-    if img.channels > 1 && !stretch.masks[0] && rect.width() > 800.0 {
+    if let Some(c) = cover {
+        let [r, g, b, _] = c.tint.map(|v| (v * 255.0) as u8);
+        let color = if c.mask.is_some() { Color32::from_rgb(r, g, b) } else { WARN };
+        let text = label(&c.label, TEXT);
+        let chip = Rect::from_min_size(chip.right_top() + vec2(6.0, 0.0), text.size() + vec2(28.0, 4.0));
+        p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
+        let dot = Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0));
+        p.rect_filled(dot, 0.0, color);
+        p.galley(chip.min + vec2(21.0, 2.0), text, TEXT);
+    } else if img.channels > 1 && !stretch.masks[0] && rect.width() > 800.0 {
         let at = pos2(chip.right() + 8.0, chip.center().y);
         p.text(at, Align2::LEFT_CENTER, "Use [ ] to toggle channels", regular(11.0), QUIET.gamma_multiply(0.8));
     }
@@ -539,9 +578,13 @@ struct Uniforms {
     start: [i32; 2],
     solo: u32,
     pad: [u32; 3],
+    /// Of a mask: its color, and how strong it is.
+    tint: [f32; 4],
 }
 
-const SLOTS: usize = 4;
+const SLOTS: usize = 6;
+/// The slot of the mask, before that of its part.
+pub const MASK_SLOT: usize = 4;
 
 /// GPU objects kept by egui's renderer between frames.
 pub struct Gpu {
@@ -604,7 +647,12 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(format.into())],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    // Images cover everything. Only a mask over one lets it through.
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -620,7 +668,8 @@ impl Gpu {
         Self { pipeline, layout, uniforms, bind: [const { None }; 2 * SLOTS] }
     }
 
-    /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part.
+    /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part. Then come the mask over the
+    /// image, and that of the part.
     pub fn set_image(&mut self, device: &wgpu::Device, slot: usize, texture: &wgpu::TextureView) {
         for slot in [slot, slot + SLOTS] {
             self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {

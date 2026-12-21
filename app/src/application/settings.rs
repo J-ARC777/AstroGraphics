@@ -17,6 +17,8 @@ pub struct Settings {
     pub graph_first: bool,
     /// A node that gets selected is viewed, too.
     pub preview_selected: bool,
+    /// The color of a mask over the image: a place in `TINTS`.
+    pub tint: usize,
     /// Projects that were open, the last one first.
     pub recent: Vec<PathBuf>,
     pub keys: crate::application::keys::Keymap,
@@ -29,6 +31,9 @@ const GRID: &str = "grid_percent ";
 const OLD_GRID: &str = "grid_opacity ";
 const LAYOUT: &str = "layout graph";
 const PREVIEW: &str = "preview selected";
+const TINT: &str = "mask_color ";
+pub const TINTS: [(&str, [u8; 3]); 4] =
+    [("GREEN", [40, 230, 70]), ("RED", [255, 40, 40]), ("BLUE", [60, 120, 255]), ("YELLOW", [250, 220, 40])];
 const RECENT: &str = "recent ";
 const MANY: usize = 10;
 pub const USUAL_GRID: f32 = 15.0;
@@ -68,6 +73,11 @@ impl Settings {
             grid,
             graph_first: text.lines().any(|l| l.trim() == LAYOUT),
             preview_selected: text.lines().any(|l| l.trim() == PREVIEW),
+            tint: text
+                .lines()
+                .find_map(|l| l.strip_prefix(TINT))
+                .and_then(|n| TINTS.iter().position(|t| t.0 == n.trim()))
+                .unwrap_or(0),
             recent: text.lines().filter_map(|l| l.strip_prefix(RECENT)).take(MANY).map(|p| p.trim().into()).collect(),
             keys: crate::application::keys::Keymap::read(&text),
         }
@@ -105,6 +115,9 @@ impl Settings {
         }
         if self.preview_selected {
             text += &format!("{PREVIEW}\n");
+        }
+        if self.tint > 0 {
+            text += &format!("{TINT}{}\n", TINTS[self.tint].0);
         }
         if let Some(p) = &self.starnet {
             text += &format!("{STARNET}{}\n", p.display());

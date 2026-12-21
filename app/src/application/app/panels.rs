@@ -43,6 +43,9 @@ impl App {
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
+                            Some(Cmd::Scopes) => Some(self.show[3]),
+                            Some(Cmd::Pin) => Some(self.pin.is_some()),
+                            Some(Cmd::MaskOverlay) => Some(self.overlay),
                             Some(Cmd::FullGraph) => Some(self.graph_only.is_some()),
                             Some(Cmd::Layout(graph)) => Some(self.settings.graph_first == graph),
                             Some(Cmd::Pop(i)) => Some(self.pops[i]),
@@ -449,9 +452,12 @@ impl App {
                      without a new run.",
                 ));
             }
-            ui.separator();
-            ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
-            props::histogram(ui, self.summary.as_ref().map(|s| s.histogram.as_slice()));
+            // The scopes panel shows it larger.
+            if !self.show[3] {
+                ui.separator();
+                ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
+                props::histogram(ui, self.summary.as_ref().map(|s| s.histogram.as_slice()));
+            }
         };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
         let ctx = ui.ctx().clone();
@@ -477,9 +483,13 @@ impl App {
 
     pub(super) fn viewer_bar(&mut self, ui: &mut Ui) {
         header(ui, "VIEWER", |ui| {
-            let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
+            let out = self.subject_path().and_then(|p| Some(self.name_of(&p)?.to_owned())).unwrap_or("none".into());
+            let tip = "The viewer stays on this node, whatever you select, add or open. V on a node takes it off.";
+            if toggle(ui, self.pin.is_some(), "PIN").on_hover_text(self.with_key(tip, Cmd::Pin)).clicked() {
+                self.run(&ui.ctx().clone(), Cmd::Pin);
+            }
             // The buttons on the right come first when there is little room.
-            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 800.0 } else { 680.0 };
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 860.0 } else { 740.0 };
             let room = ui.available_width() - buttons;
             if room > 70.0 {
                 let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
@@ -557,6 +567,10 @@ impl App {
                         self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
                     }
                 }
+                let tip = "Lays the mask of the selected or the viewed node over the image";
+                if toggle(ui, self.overlay, "MASK").on_hover_text(self.with_key(tip, Cmd::MaskOverlay)).clicked() {
+                    self.run(&ctx, Cmd::MaskOverlay);
+                }
                 let label = if ui.available_width() > 190.0 { "PREVIEW SELECTED" } else { "SEL" };
                 let tip =
                     "Preview Selected: a node that you select is viewed at once. Without it only V changes the view.";
@@ -570,7 +584,7 @@ impl App {
     /// The selected or the viewed node, when all it does is smaller than a pixel of the screen, and how large
     /// the image is shown.
     pub(super) fn too_small(&self) -> Option<(NodeId, f32)> {
-        let (viewed, zoom) = (self.level.viewed?, self.view.zoom);
+        let (viewed, zoom) = (self.shown_here()?, self.view.zoom);
         self.shown.as_ref()?;
         let hidden = |id: &NodeId| {
             let Some(n) = self.level.nodes.get(id).filter(|n| !n.bypass && n.mix > 0.0) else { return false };
@@ -634,7 +648,7 @@ impl App {
             }
             return;
         }
-        let linear = self.level.viewed.and_then(|i| self.linear(i));
+        let linear = self.target().and_then(|(id, _)| is_linear(&self.live.seen, id, &|n| self.file_linear(n)));
         if self.summary.as_ref().is_some_and(|s| self.stretch.dark(&s.stats))
             && linear != Some(false)
             && note(ui, viewer, viewer.top() + 8.0, "AUTOSTRETCH", "LINEAR DATA IS NEARLY BLACK")

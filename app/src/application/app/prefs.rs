@@ -1,6 +1,6 @@
 //! The preferences window. What it changes is kept at once.
 use super::*;
-use crate::application::settings::USUAL_GRID;
+use crate::application::settings::{TINTS, USUAL_GRID};
 
 impl App {
     pub(super) fn prefs_window(&mut self, ctx: &egui::Context) {
@@ -72,6 +72,13 @@ impl App {
             let tip = "A node that you select is shown in the viewer, too.";
             if toggle(ui, on, if on { "ON" } else { "OFF" }).on_hover_text(tip).clicked() {
                 run = Some(Cmd::PreviewSelected);
+            }
+        });
+        line(ui, "Mask overlay", &mut |ui| {
+            for (i, (name, _)) in TINTS.into_iter().enumerate() {
+                if toggle(ui, self.settings.tint == i, name).clicked() {
+                    (self.settings.tint, save) = (i, true);
+                }
             }
         });
         line(ui, "Keys", &mut |ui| {

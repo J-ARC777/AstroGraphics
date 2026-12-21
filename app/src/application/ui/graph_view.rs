@@ -238,6 +238,8 @@ pub struct Graph {
     pub out: Option<NodeId>,
     /// The node chosen as the A/B reference.
     pub template: Option<NodeId>,
+    /// The node that the viewer stays on, or the subgraph that has it.
+    pub pinned: Option<NodeId>,
     /// A subgraph the user wants to open. The app takes it.
     pub open: Option<NodeId>,
     /// A node whose V flag was clicked. The app takes it.
@@ -323,6 +325,7 @@ impl Graph {
             viewed: None,
             out: None,
             template: None,
+            pinned: None,
             open: None,
             flagged: None,
             picked: false,
@@ -1558,7 +1561,8 @@ impl Graph {
             let reference = (self.template == Some(n.id)).then_some(("REF", FOCUS, true));
             // F, or the node's menu, freezes a node. A baked one says so in its own way.
             let frozen = (n.freeze && !n.group).then_some(("FREEZE", TEXT, false));
-            let marks: Vec<_> = [mark, out, reference, frozen].into_iter().flatten().collect();
+            let pinned = (self.pinned == Some(n.id)).then_some(("PIN", TEXT, true));
+            let marks: Vec<_> = [mark, out, reference, pinned, frozen].into_iter().flatten().collect();
             // 13 px Roboto Mono is 7.8 units wide per character.
             let wide = |s: &str| (s.chars().count() as f32 * 7.8).round();
             let room = marks.iter().map(|m| wide(m.0) + 14.0).sum::<f32>() + wide(n.depth) + 8.0;

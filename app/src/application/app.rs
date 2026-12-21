@@ -27,10 +27,11 @@ use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT, RECIPES};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::recipes::Shelf;
-use crate::application::settings::{Settings, USUAL_SCALE};
+use crate::application::settings::{Settings, TINTS, USUAL_SCALE};
 use crate::application::spec::{Behind, Class, Ty};
 use crate::application::ui::graph_view::{Ghost, Graph, Node, Shape, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
+use crate::application::ui::scopes::Scopes;
 use crate::application::ui::search::{Did, Item, Search};
 use crate::application::ui::theme::{self, *};
 use crate::application::ui::viewer::{self, Compare, Layout, Mode, Stretch, View};
@@ -82,6 +83,12 @@ pub struct App {
     /// The node that the user chose as reference, by its path. Without one it is the Read File that the
     /// viewed node comes from.
     against: Option<Vec<NodeId>>,
+    /// The node that the viewer stays on, by its path, whatever is viewed in the graph.
+    pin: Option<Vec<NodeId>>,
+    /// The mask of a node lies over the image.
+    overlay: bool,
+    mask: Option<Arc<Img>>,
+    scopes: Scopes,
     summary: Option<Summary>,
     /// About the input of the selected node, and the key that was asked for last.
     behind: Option<Behind>,
@@ -177,9 +184,9 @@ pub struct App {
     memory: Option<(f32, f32)>,
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
-    show: [bool; 3], // filmstrip, properties, console
+    show: [bool; 4], // filmstrip, properties, console, scopes
     /// Only the graph shows. These panels come back after that.
-    graph_only: Option<[bool; 3]>,
+    graph_only: Option<[bool; 4]>,
     /// The edits that run now come from the mouse on the graph.
     by_mouse: bool,
     /// The image fills the window. The view that comes back after that.
@@ -270,7 +277,10 @@ enum Leave {
 }
 
 /// A node, its key, and the same for its reference.
-type Want = (NodeId, u64, Option<(NodeId, u64)>);
+type Want = (NodeId, u64, [Option<(NodeId, u64)>; 2]);
+
+/// The panels that are open at first: filmstrip, properties and console, but not the scopes.
+const USUAL: [bool; 4] = [true, true, true, false];
 
 /// The command prompt.
 #[derive(Default)]
@@ -350,6 +360,10 @@ impl App {
             layout: Layout { tight: graph_first, ..Default::default() },
             split: Compare::Wipe,
             against: None,
+            pin: None,
+            overlay: false,
+            mask: None,
+            scopes: Default::default(),
             summary: None,
             behind: None,
             plotted: None,
@@ -408,7 +422,7 @@ impl App {
             memory,
             memory_at: Instant::now(),
             log: vec![],
-            show: [true; 3],
+            show: USUAL,
             graph_only: None,
             by_mouse: false,
             full: None,
@@ -626,6 +640,9 @@ impl App {
         use Edit::*;
         let path = if matches!(edit, Import(_, None)) { vec![] } else { path };
         let here = path == self.path;
+        if matches!(edit, View(_)) {
+            self.pin = None; // whoever asks for a node wants to see it
+        }
         let edit = match edit {
             // Where several outputs leave the nodes, the last one named counts: what one sees, or else the
             // node that was selected last. Write nodes stay outside.
@@ -843,7 +860,7 @@ impl App {
                 self.graph.select_all(self.level.nodes.keys().copied().filter(linked));
             }
             Cmd::ApplyView => {
-                if let Some(after) = self.level.viewed.filter(|_| self.shown.is_some())
+                if let Some(after) = self.shown_here().filter(|_| self.shown.is_some())
                     && self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() })
                     // Or the image would be stretched twice. Where it is known to be linear, the view finds out
                     // by itself that it no longer is.
@@ -919,6 +936,14 @@ impl App {
             Cmd::Filmstrip => self.show[0] ^= true,
             Cmd::Properties => self.show[1] ^= true,
             Cmd::Console => self.show[2] ^= true,
+            Cmd::Scopes => {
+                self.show[3] ^= true;
+                self.sizes.set = 2; // it opens in its usual size
+            }
+            Cmd::Pin => {
+                self.pin = if self.pin.is_some() { None } else { self.subject_path() };
+            }
+            Cmd::MaskOverlay => self.overlay ^= true,
             Cmd::ResetLayout => self.reset_layout(ctx),
             Cmd::Scale(by) => {
                 let now = ctx.zoom_factor();
@@ -958,7 +983,7 @@ impl App {
     /// The panels of the chosen layout, in their usual sizes.
     fn reset_layout(&mut self, ctx: &egui::Context) {
         let sizes = if self.settings.graph_first { Sizes::graph_first() } else { Sizes::default() };
-        (self.show, self.sizes, self.graph_only) = ([true; 3], sizes, None);
+        (self.show, self.sizes, self.graph_only) = (USUAL, sizes, None);
         ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
         self.layout.tight = self.settings.graph_first;
     }
@@ -1000,7 +1025,12 @@ impl App {
     /// V shows a node, and on the viewed node it goes back to the one before.
     fn toggle_view(&mut self, id: NodeId) {
         self.followed = self.graph.selected; // the flag counts more than the selection
+        let pinned = self.pin.take().map(|p| p == join(&self.path, id));
         let (viewed, on) = (self.level.viewed == Some(id), self.level.nodes.get(&id).is_some_and(|n| !n.bypass));
+        // Taking the pin off shows this node already, or hides it.
+        if on && pinned.is_some_and(|p| p != viewed) {
+            return;
+        }
         if self.back_on.take() == Some(id) && viewed && on {
             // Bypass, bypass, V: whoever does that wants to see the node, and it took the view back already.
             self.log("this node is viewed already; V again goes back to the one before".into(), QUIET);
@@ -1037,6 +1067,9 @@ impl App {
     /// With Preview Selected, views a node that was just selected. That is no step to undo.
     fn follow_selection(&mut self) {
         let picked = std::mem::take(&mut self.graph.picked);
+        if self.pin.is_some() {
+            return;
+        }
         if !picked && self.graph.selected == self.followed {
             return;
         }
@@ -1070,7 +1103,7 @@ impl App {
     /// The Read File that the viewed node comes from, else the first one there is.
     fn usual_reference(&self) -> Option<Vec<NodeId>> {
         let (seen, place) = (&self.live.seen, &self.live.places.place);
-        let source = self.level.viewed.and_then(|v| seen.chain(self.flat_id(v)).pop());
+        let source = self.subject_id().and_then(|v| seen.chain(v).pop());
         let read = |i: &NodeId| seen.nodes[i].kind == Kind::Read;
         // Something merged can hold its own file. It is as far back as one can look then.
         let ends = source.filter(|i| read(i) || seen.nodes[i].is_merged());
@@ -1085,9 +1118,11 @@ impl App {
 
     /// The nodes that the arrow keys choose from as reference, nearest first.
     fn references(&self) -> Vec<Vec<NodeId>> {
-        let Some(viewed) = self.level.viewed else { return vec![] };
-        let mut all: Vec<_> = self.level.chain(viewed).into_iter().skip(1).map(|i| join(&self.path, i)).collect();
-        let usual = self.usual_reference().filter(|p| !all.contains(p) && *p != join(&self.path, viewed));
+        let Some(path) = self.subject_path() else { return vec![] };
+        let (id, above) = path.split_last().unwrap();
+        let Some(level) = self.doc.level(above) else { return vec![] };
+        let mut all: Vec<_> = level.chain(*id).into_iter().skip(1).map(|i| join(above, i)).collect();
+        let usual = self.usual_reference().filter(|p| !all.contains(p) && *p != path);
         all.extend(usual);
         all
     }
@@ -1106,19 +1141,73 @@ impl App {
     }
 
     /// The viewed node and its input, if it can show a region.
-    fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
-        let id = self.level.viewed?;
-        self.level.nodes.get(&id).filter(|n| n.kind.previews())?;
-        Some((id, self.level.before(id)?))
+    fn region_nodes(&self) -> Option<[Vec<NodeId>; 2]> {
+        let path = self.subject_path()?;
+        let (id, above) = path.split_last().unwrap();
+        let level = self.doc.level(above)?;
+        level.nodes.get(id).filter(|n| n.kind.previews())?;
+        let before = join(above, level.before(*id)?);
+        Some([path, before])
+    }
+
+    /// The node that the viewer is on: the pinned one, or else the viewed one.
+    fn subject_path(&self) -> Option<Vec<NodeId>> {
+        let viewed = self.level.viewed.filter(|id| self.level.nodes.contains_key(id));
+        let pin = self.pin.clone().filter(|p| self.live.places.at.contains_key(p));
+        pin.or_else(|| viewed.map(|v| join(&self.path, v)))
+    }
+
+    /// The same in the flat graph.
+    fn subject_id(&self) -> Option<NodeId> {
+        let path = self.subject_path()?;
+        Some(self.live.places.at.get(&path).copied().unwrap_or(*path.last()?))
+    }
+
+    /// The same if it is in the graph that is open.
+    fn shown_here(&self) -> Option<NodeId> {
+        let path = self.subject_path()?;
+        path.split_last().filter(|(_, above)| *above == self.path).map(|(id, _)| *id)
+    }
+
+    fn name_of(&self, path: &[NodeId]) -> Option<&str> {
+        let (id, above) = path.split_last()?;
+        Some(&self.doc.level(above)?.nodes.get(id)?.name)
+    }
+
+    /// The image that a mask is to lie over, and the mask: that of the selected node, or else of the shown one.
+    /// A mask that is viewed itself lies over the image that it was made from.
+    fn covered(&self) -> Option<(NodeId, NodeId)> {
+        let (flat, shown) = (&self.live.seen, self.subject_id()?);
+        let is = |i: NodeId, ty: Ty| flat.nodes.get(&i).is_some_and(|n| n.output() == Some(ty));
+        let of = |i: NodeId| {
+            if is(i, Ty::Mask) {
+                return Some(i);
+            }
+            let n = flat.nodes.get(&i)?;
+            n.sockets().iter().zip(&n.inputs).find(|(ty, _)| **ty == Ty::Mask).and_then(|(_, from)| *from)
+        };
+        let good = |i: &NodeId| flat.has_image(*i) && !flat.nodes[i].bypass;
+        let selected = self.graph.selected.map(|s| self.flat_id(s)).and_then(of).filter(good);
+        let mask = selected.or_else(|| of(shown).filter(good))?;
+        let image =
+            if is(shown, Ty::Mask) { flat.chain(shown).into_iter().find(|i| is(*i, Ty::Image))? } else { shown };
+        Some((image, mask))
     }
 
     /// The node to show, and the one to show it against, by their numbers in the flat graph.
     fn target(&self) -> Option<(NodeId, Option<NodeId>)> {
-        let viewed = self.level.viewed.filter(|id| self.level.nodes.contains_key(id)).map(|id| self.flat_id(id));
+        let (id, reference) = self.compared()?;
+        let over = if self.overlay { self.covered() } else { None };
+        Some((over.map_or(id, |o| o.0), reference))
+    }
+
+    fn compared(&self) -> Option<(NodeId, Option<NodeId>)> {
+        let viewed = self.subject_id();
         match self.layout.compare {
             Compare::Off => viewed.map(|v| (v, None)),
             Compare::Region => {
-                self.region_nodes().map(|(a, b)| (self.flat_id(a), Some(self.flat_id(b)))).or(viewed.map(|v| (v, None)))
+                let before = self.region_nodes().and_then(|[_, b]| self.live.places.at.get(&b).copied());
+                viewed.map(|v| (v, before))
             }
             Compare::Wipe | Compare::Halves => {
                 let chosen = self.reference_path().and_then(|p| self.live.places.at.get(&p).copied());
@@ -1205,7 +1294,7 @@ impl App {
             // An answer to a request that no longer stands.
             Msg::Image { id, .. } | Msg::Summary { id, .. } | Msg::Scope { id, .. }
                 if self.asked.is_none() || id < self.since => {}
-            Msg::Image { id, img, reference, part, stars, at, summary } => {
+            Msg::Image { id, img, reference, mask, part, stars, at, summary } => {
                 self.stars = stars;
                 if let Some(v) = self.gpu.renderer.write().callback_resources.get_mut::<viewer::Gpu>() {
                     let first = if part.is_some() { 2 } else { 0 };
@@ -1213,10 +1302,13 @@ impl App {
                     if let Some(r) = &reference {
                         v.set_image(&self.gpu.device, first + 1, &r.view);
                     }
+                    if let Some(m) = &mask {
+                        v.set_image(&self.gpu.device, viewer::MASK_SLOT + part.is_some() as usize, &m.view);
+                    }
                 }
                 if let Some([l, t, r, b]) = part {
                     let rect = Rect::from_min_max(pos2(l, t), pos2(r, b));
-                    self.part = Some(viewer::Part { img, reference, rect });
+                    self.part = Some(viewer::Part { img, reference, mask, rect });
                     self.changed_at = at.or(self.changed_at);
                     return;
                 }
@@ -1229,7 +1321,7 @@ impl App {
                     }
                     self.view.fit = true;
                 }
-                (self.shown, self.reference) = (Some(img), reference);
+                (self.shown, self.reference, self.mask) = (Some(img), reference, mask);
                 self.changed_at = at.or(self.changed_at);
                 summary.into_iter().for_each(|summary| self.receive(Msg::Summary { id, summary }));
             }
@@ -1242,9 +1334,9 @@ impl App {
                 }
                 self.summary = Some(s);
             }
-            Msg::Scope { histogram, .. } => {
+            Msg::Scope { histogram, small, .. } => {
                 if let Some(s) = &mut self.summary {
-                    s.histogram = histogram;
+                    (s.histogram, s.small) = (histogram, small);
                 }
             }
             Msg::Failed { node, text, export } => {
@@ -1339,10 +1431,11 @@ impl App {
             return;
         };
         let flat = &self.live.seen;
-        let mask = |id| flat.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
-        self.stretch.masks = [mask(id), reference.is_some_and(mask)];
+        let is_mask = |id| flat.nodes.get(&id).and_then(|n| n.output()) == Some(Ty::Mask);
+        self.stretch.masks = [is_mask(id), reference.is_some_and(is_mask)];
         let key = |id| Keys::of(flat, id);
-        let want = (id, key(id), reference.map(|r| (r, key(r))));
+        let mask = if self.overlay { self.covered().map(|o| o.1) } else { None };
+        let want = (id, key(id), [reference, mask].map(|n| n.map(|n| (n, key(n)))));
         let look = self.look();
         self.engine.look(look);
         if self.asked == Some(want) {
@@ -1352,7 +1445,7 @@ impl App {
                 && (!p.rect.contains_rect(self.view.seen) || look.level() < p.img.reduced)
             {
                 self.looked = Some(look);
-                self.waiting = Some(self.engine.view(flat.clone(), id, reference, None, false));
+                self.waiting = Some(self.engine.view(flat.clone(), id, reference, mask, None, false));
             }
             return;
         }
@@ -1388,7 +1481,7 @@ impl App {
         self.subject = subject;
         // Opening a file or another node is no slider move.
         let at = (!fresh).then_some(self.frame_start);
-        let number = self.engine.view(flat.clone(), id, reference, at, fresh);
+        let number = self.engine.view(flat.clone(), id, reference, mask, at, fresh);
         self.waiting = Some(number);
         if fresh {
             self.since = number;
@@ -1522,7 +1615,9 @@ impl App {
         self.graph.links = links;
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
-        self.graph.viewed = self.level.viewed;
+        self.graph.viewed = self.shown_here();
+        let pin = self.pin.as_ref().and_then(|p| p.strip_prefix(self.path.as_slice()));
+        self.graph.pinned = pin.and_then(|p| p.first().copied());
         self.graph.grid = self.settings.grid / 100.0;
         self.graph.out = self.doc.group_at(&self.path).map(|g| g.out);
         let reference = self.reference_path();
@@ -1822,11 +1917,11 @@ impl App {
                 self.filmstrip(ui);
             });
         }
-        if self.show[1] {
+        if self.show[1] || self.show[3] {
             let range = self.sizes.range(PROPERTIES);
             Panel::right("properties").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
-                self.properties(ui);
+                self.beside(ui);
             });
         }
         egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| {
@@ -1864,7 +1959,7 @@ impl App {
             let range = self.sizes.range(PROPERTIES);
             Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
-                if !self.show[1] {
+                if !self.show[1] && !self.show[3] {
                     return self.viewer_area(ui);
                 }
                 let range = self.sizes.range(GRAPH);
@@ -1872,15 +1967,36 @@ impl App {
                     self.sizes.keep(ui, GRAPH, ui.max_rect().height());
                     self.viewer_area(ui);
                 });
-                self.properties(ui);
+                self.beside(ui);
             });
-        } else if self.show[1] {
+        } else if self.show[1] || self.show[3] {
             let range = self.sizes.range(PROPERTIES);
             Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
-                self.properties(ui);
+                self.beside(ui);
             });
         }
         egui::CentralPanel::default().frame(plain(BG)).show(ui, |ui| self.graph_area(ui));
+    }
+
+    /// The properties with the scopes below them, or the one that is open.
+    fn beside(&mut self, ui: &mut Ui) {
+        if !self.show[1] {
+            return self.scopes_area(ui);
+        }
+        if self.show[3] {
+            let range = self.sizes.range(SCOPES);
+            let frame = Frame::NONE.fill(PANEL);
+            Panel::bottom("scopes").resizable(true).size_range(range).frame(frame).show(ui, |ui| {
+                self.sizes.keep(ui, SCOPES, ui.max_rect().height());
+                self.scopes_area(ui);
+            });
+        }
+        self.properties(ui);
+    }
+
+    fn scopes_area(&mut self, ui: &mut Ui) {
+        let small = self.summary.as_ref().map(|s| &s.small);
+        theme::fixed(ui, |ui| self.scopes.ui(ui, small, &self.stretch));
     }
 
     /// Where running work shows while the console is closed.
@@ -1953,6 +2069,7 @@ impl App {
                         1 => self.graph_area(ui),
                         2 => self.properties(ui),
                         3 => self.filmstrip(ui),
+                        5 => self.scopes_area(ui),
                         _ => self.console(ui),
                     });
                 });
@@ -2034,6 +2151,23 @@ impl App {
         // A reference that is no longer wanted must not stay on screen until the next image.
         let reference = self.reference.as_deref().filter(|_| !waiting);
         let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
+        let cover = self.overlay.then(|| {
+            let found = self.covered();
+            let mask = self.mask.clone().filter(|_| found.is_some());
+            // Of a mask from inside a subgraph, the subgraph is what one sees.
+            let place = found.and_then(|o| match self.here(o.1) {
+                Some(id) => Some(join(&self.path, id)),
+                None => self.live.places.place.get(&o.1).cloned(),
+            });
+            let name = place.and_then(|p| self.name_of(&p)).unwrap_or("MASK");
+            let label = match (found, &mask) {
+                (None, _) => "NO MASK: SELECT A MASK, OR A NODE WITH ONE".into(),
+                (_, None) if self.waiting.is_none() => format!("{name} HAS ANOTHER SIZE"),
+                _ => format!("OVERLAY: {name}"),
+            };
+            let [r, g, b] = TINTS[self.settings.tint].1.map(|v| v as f32 / 255.0);
+            viewer::Cover { mask, tint: [r, g, b, 0.55], label }
+        });
         let (view, layout) = (&mut self.view, &mut self.layout);
         let stars = self.stars.as_deref();
         let part = self.part.as_ref();
@@ -2041,7 +2175,19 @@ impl App {
         if !view.copy {
             self.image_rect = room;
         }
-        viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
+        viewer::ui(
+            ui,
+            view,
+            layout,
+            image,
+            part,
+            cover.as_ref(),
+            names,
+            stars,
+            &self.stretch,
+            self.changed_at,
+            &self.latency,
+        );
         self.small_note(ui, room);
         self.viewer_help(ui, room);
     }
@@ -2050,14 +2196,14 @@ impl App {
 impl App {
     /// Labels for the image and its reference, and whether there should be no reference.
     fn names(&self) -> ([String; 2], bool) {
-        let name = |id: NodeId| self.level.nodes.get(&id).map_or("?", |n| &n.name).to_owned();
+        let name = |path: &[NodeId]| self.name_of(path).unwrap_or("?").to_owned();
         match self.target() {
             Some((_, Some(_))) if self.layout.compare == Compare::Region => {
-                let (a, b) = self.region_nodes().unwrap_or_default();
-                ([format!("{} / input", crate::application::graph::doc::plain(&name(a))), name(b)], false)
+                let [a, b] = self.region_nodes().unwrap_or_default();
+                ([format!("{} / input", crate::application::graph::doc::plain(&name(&a))), name(&b)], false)
             }
             Some((_, Some(_))) => {
-                let viewed = self.level.viewed.map_or(String::new(), name);
+                let viewed = self.subject_path().map_or(String::new(), |p| name(&p));
                 ([viewed, self.reference_name().unwrap_or_default()], false)
             }
             _ => (Default::default(), true),

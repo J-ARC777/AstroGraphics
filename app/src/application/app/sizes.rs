@@ -4,11 +4,11 @@ use super::*;
 /// Sizes of the panels as shares of the window, so that they follow it. Dragging an edge changes a share.
 pub(super) struct Sizes {
     /// Least and most points of each panel, and the most as a share of the window.
-    limits: [([f32; 2], f32); 4],
+    limits: [([f32; 2], f32); 5],
     pub(super) window: egui::Vec2,
-    pub(super) shares: [f32; 4],
+    pub(super) shares: [f32; 5],
     /// Sizes in the last frame.
-    pub(super) seen: [f32; 4],
+    pub(super) seen: [f32; 5],
     /// Frames for which the panels must take their size from here.
     pub(super) set: u8,
 }
@@ -16,19 +16,32 @@ pub(super) const FILMSTRIP: usize = 0;
 pub(super) const PROPERTIES: usize = 1;
 pub(super) const CONSOLE: usize = 2;
 pub(super) const GRAPH: usize = 3;
+pub(super) const SCOPES: usize = 4;
 
 impl Default for Sizes {
     fn default() -> Self {
-        let limits = [([130.0, 340.0], 0.35), ([250.0, 560.0], 0.35), ([128.0, 500.0], 0.35), ([130.0, 1200.0], 0.6)];
-        Self { limits, window: egui::Vec2::ZERO, shares: [0.11, 0.17, 0.125, 0.28], seen: [0.0; 4], set: 2 }
+        let limits = [
+            ([130.0, 340.0], 0.35),
+            ([250.0, 560.0], 0.35),
+            ([128.0, 500.0], 0.35),
+            ([130.0, 1200.0], 0.6),
+            ([140.0, 900.0], 0.6),
+        ];
+        Self { limits, window: egui::Vec2::ZERO, shares: [0.11, 0.17, 0.125, 0.28, 0.32], seen: [0.0; 5], set: 2 }
     }
 }
 
 impl Sizes {
     /// For the layout with the graph in the middle. There, GRAPH is the height of the image.
     pub(super) fn graph_first() -> Self {
-        let limits = [([180.0, 700.0], 0.3), ([300.0, 1400.0], 0.5), ([128.0, 500.0], 0.35), ([180.0, 1200.0], 0.7)];
-        Self { limits, shares: [0.17, 0.3, 0.16, 0.5], ..Self::default() }
+        let limits = [
+            ([180.0, 700.0], 0.3),
+            ([300.0, 1400.0], 0.5),
+            ([128.0, 500.0], 0.35),
+            ([180.0, 1200.0], 0.7),
+            ([140.0, 600.0], 0.3),
+        ];
+        Self { limits, shares: [0.17, 0.3, 0.16, 0.5, 0.18], ..Self::default() }
     }
 }
 

@@ -179,6 +179,13 @@ pub struct Summary {
     pub stats: Vec<Stats>,
     /// 256 bins from 0 to the data maximum (at least 1), all channels together.
     pub histogram: Vec<u32>,
+    pub small: Arc<Small>,
+}
+
+/// Some pixels of an image, in rows and columns, for the scopes.
+pub struct Small {
+    pub size: [usize; 2],
+    pub channels: Vec<Vec<f32>>,
 }
 
 /// What the properties of a node show about its input. Made from a small copy.
@@ -202,6 +209,8 @@ pub enum Msg {
         img: Arc<Img>,
         /// The image to compare with, at the same size.
         reference: Option<Arc<Img>>,
+        /// The mask to lay over the image, at the same size.
+        mask: Option<Arc<Img>>,
         /// The part that is done, if not all of it: left, top, right and bottom as fractions.
         part: Option<[f32; 4]>,
         /// Of a Star Detect node.
@@ -218,6 +227,7 @@ pub enum Msg {
     Scope {
         id: u64,
         histogram: Vec<u32>,
+        small: Arc<Small>,
     },
     Failed {
         node: NodeId,
@@ -285,9 +295,17 @@ struct Request {
     target: NodeId,
     /// A node to compare the target with.
     reference: Option<NodeId>,
+    /// A mask to lay over the target.
+    mask: Option<NodeId>,
     at: Option<Instant>,
     /// Nothing comparable is on screen: skip the preview and send statistics with the image.
     fresh: bool,
+}
+
+impl Request {
+    fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        [Some(self.target), self.reference, self.mask].into_iter().flatten()
+    }
 }
 
 /// Graph, node, key, and whether the data is linear.
@@ -497,9 +515,8 @@ impl Worker {
             let dear = |key: &&u64| c.map.get(key).is_some_and(|e| e.cost >= DEAR);
             let dear: Vec<u64> = off.iter().filter(dear).copied().collect();
             c.pinned.extend(dear);
-            c.viewed = [Some(req.target), req.reference].into_iter().flatten().collect();
-            c.viewed
-                .extend([req.target].into_iter().chain(req.reference).filter_map(|i| Some(resolve(&req.doc, i)?.1)));
+            c.viewed = req.nodes().collect();
+            c.viewed.extend(req.nodes().filter_map(|i| Some(resolve(&req.doc, i)?.1)));
             c.get(full_key).is_some_and(|i| i.has(Area::ALL))
         };
         let cached = pin(0);
@@ -511,13 +528,13 @@ impl Worker {
             if !k.timed {
                 k.moving = edited.into_iter().map(|key| (key, true)).collect();
             }
-            let (img, reference) = k.pair(req, area)?;
+            let (img, [reference, mask]) = k.pair(req, area)?;
             let stars = k.overlay(req)?;
             let part = (area != Area::ALL).then(|| {
                 let of = |v: u32, i: usize| v as f32 / img.size[i] as f32;
                 [of(area.at[0], 0), of(area.at[1], 1), of(area.to[0], 0), of(area.to[1], 1)]
             });
-            self.post(Msg::Image { id, img: img.clone(), reference, part, stars, at: at.take(), summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, mask, part, stars, at: at.take(), summary: None });
             if !k.timed {
                 let scope = |k: &mut Cooker| -> Cook<()> {
                     let started = Instant::now();
@@ -527,8 +544,8 @@ impl Worker {
                         k.level = small_level(full);
                         k.cook_part(&req.doc, req.target, Area::ALL)?
                     };
-                    let histogram = k.histogram(&whole)?;
-                    self.post(Msg::Scope { id, histogram });
+                    let (histogram, small) = k.histogram(&whole)?;
+                    self.post(Msg::Scope { id, histogram, small });
                     *self.scope.lock().unwrap() = Instant::now() + SCOPE.max(started.elapsed() * 8);
                     Ok(())
                 };
@@ -545,14 +562,14 @@ impl Worker {
             }
         }
         let mut k = cooker(&newer);
-        let (img, reference) = k.pair(req, Area::ALL)?;
+        let (img, [reference, mask]) = k.pair(req, Area::ALL)?;
         let stars = k.overlay(req)?;
         let part = None;
         if req.fresh {
             let summary = Some(k.stats(&img)?);
-            self.post(Msg::Image { id, img, reference, part, stars, at, summary });
+            self.post(Msg::Image { id, img, reference, mask, part, stars, at, summary });
         } else {
-            self.post(Msg::Image { id, img: img.clone(), reference, part, stars, at, summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, mask, part, stars, at, summary: None });
             let s = k.stats(&img)?;
             self.post(Msg::Summary { id, summary: s });
         }
@@ -732,13 +749,14 @@ impl Engine {
         doc: Arc<Doc>,
         target: NodeId,
         reference: Option<NodeId>,
+        mask: Option<NodeId>,
         at: Option<Instant>,
         fresh: bool,
     ) -> u64 {
         let mut w = self.mail.waiting.lock().unwrap();
         // Time from the oldest input not shown yet, and stay fresh if the replaced request was.
         let (old_at, old_fresh) = w.take().map_or((None, false), |r| (r.at, r.fresh));
-        *w = Some(Request { doc, target, reference, at: old_at.or(at), fresh: fresh || old_fresh });
+        *w = Some(Request { doc, target, reference, mask, at: old_at.or(at), fresh: fresh || old_fresh });
         let id = self.mail.latest.fetch_add(1, SeqCst) + 1;
         self.mail.wake.notify_all();
         id

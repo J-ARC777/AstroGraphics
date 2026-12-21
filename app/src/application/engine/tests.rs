@@ -346,7 +346,7 @@ fn a_reference_comes_with_every_image() {
     let d = open(&f);
     for (i, fresh) in [(0, true), (1, false)] {
         let d = with(&d, &[set(1, 0, Value::Float(i as f32 + 0.5))]);
-        e.view(Arc::new(d), 4, Some(1), None, fresh);
+        e.view(Arc::new(d), 4, Some(1), None, None, fresh);
         let mut images = 0;
         loop {
             match next(&e, Duration::from_secs(20)) {
@@ -555,7 +555,7 @@ fn what_is_in_sight_comes_first_and_sharp() {
     let d = busy(&f);
     let want = bits(&render(&engine(2 << 30), &d, 5).unwrap());
     let e = engine(2 << 30);
-    e.view(Arc::new(with(&d, &[set(1, 0, Value::Float(0.5))])), 5, None, None, true);
+    e.view(Arc::new(with(&d, &[set(1, 0, Value::Float(0.5))])), 5, None, None, None, true);
     let Msg::Image { part: None, .. } = next(&e, LONG) else { panic!("the first image is always whole") };
     let read = |img: &Arc<Img>| {
         let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
@@ -564,7 +564,7 @@ fn what_is_in_sight_comes_first_and_sharp() {
     e.look(Look { part: [0.5, 0.25, 0.75, 0.5], zoom: 1.0 });
     for (stops, same) in [(0.9, false), (0.7, true)] {
         let doc = with(&d, &[set(1, 0, Value::Float(stops))]);
-        e.view(Arc::new(doc.clone()), 5, Some(3), None, false);
+        e.view(Arc::new(doc.clone()), 5, Some(3), None, None, false);
         let Msg::Image { img, part: Some(part), reference: Some(r), .. } = next(&e, LONG) else { panic!("no part") };
         assert_eq!((img.reduced, r.reduced), (0, 0), "one to one shows real pixels");
         assert!(part[0] <= 0.5 && part[1] <= 0.25 && part[2] >= 0.75 && part[3] >= 0.5, "{part:?}");
@@ -667,7 +667,7 @@ fn a_drag_keeps_updating_and_ends_on_the_last_value() {
     let (f, img) = image("drag", [3000, 2000], 3);
     let e = engine(1 << 30);
     let d = open(&f);
-    e.view(Arc::new(d.clone()), 1, None, None, true);
+    e.view(Arc::new(d.clone()), 1, None, None, None, true);
     let Msg::Image { img: first, summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
     assert_eq!((first.reduced, first.size), (0, [3000, 2000]));
     let max = img.data[0].iter().copied().fold(0.0, f32::max);
@@ -678,7 +678,7 @@ fn a_drag_keeps_updating_and_ends_on_the_last_value() {
     let (mut previews, mut answered) = (0, 0);
     for i in 1..=100 {
         let doc = with(&d, &[set(1, 0, Value::Float(i as f32 * 0.01))]);
-        e.view(Arc::new(doc), 1, None, Some(Instant::now()), false);
+        e.view(Arc::new(doc), 1, None, None, Some(Instant::now()), false);
         std::thread::sleep(Duration::from_millis(8));
         while let Some(m) = e.poll() {
             if let Msg::Image { img, at, .. } = m {
@@ -712,18 +712,18 @@ fn cancel_and_newer_requests_interrupt_a_slow_cook() {
         d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0 }, set(i, 0, Value::Float(99.0))]);
     }
     let d = Arc::new(d);
-    e.view(d.clone(), 0, None, None, true);
+    e.view(d.clone(), 0, None, None, None, true);
     let Msg::Image { .. } = next(&e, LONG) else { panic!("expected the source") };
 
-    e.view(d.clone(), 10, None, None, true);
+    e.view(d.clone(), 10, None, None, None, true);
     std::thread::sleep(Duration::from_millis(150));
     assert!(e.poll().is_none(), "the cook was meant to be slow");
     let start = Instant::now();
-    e.view(d.clone(), 0, None, None, true);
+    e.view(d.clone(), 0, None, None, None, true);
     let Msg::Image { .. } = next(&e, LONG) else { panic!("expected the source again") };
     let newer = start.elapsed();
 
-    e.view(d.clone(), 10, None, None, true);
+    e.view(d.clone(), 10, None, None, None, true);
     std::thread::sleep(Duration::from_millis(150));
     let start = Instant::now();
     e.cancel();
@@ -906,7 +906,7 @@ fn stars_become_points_and_a_mask() {
         &open(&f),
         &[Edit::Insert { kind: Kind::Stars, after: 0 }, Edit::Insert { kind: Kind::StarMask, after: 6 }],
     );
-    e.view(Arc::new(d.clone()), 6, None, None, true);
+    e.view(Arc::new(d.clone()), 6, None, None, None, true);
     let Msg::Image { img, stars: Some(stars), .. } = next(&e, LONG) else { panic!("expected stars") };
     assert_eq!((img.full, img.channels, stars.list.len()), (size, 3, 60), "the image itself, with its stars");
     for (x, y) in &places {
@@ -1065,7 +1065,7 @@ fn graph_cost() {
         // Until the first picture, or until the full one.
         let ask = |d: &Doc, fresh: bool, all: bool| -> f32 {
             let t = Instant::now();
-            e.view(Arc::new(d.clone()), last, None, None, fresh);
+            e.view(Arc::new(d.clone()), last, None, None, None, fresh);
             let id = e.mail.latest.load(SeqCst);
             loop {
                 match next(&e, LONG) {
@@ -1079,7 +1079,7 @@ fn graph_cost() {
                 }
             }
         };
-        e.view(Arc::new(d.clone()), 0, None, None, true);
+        e.view(Arc::new(d.clone()), 0, None, None, None, true);
         while !matches!(next(&e, LONG), Msg::Image { .. }) {}
         println!("{count} nodes: first cook {:.0} ms", ask(&d, true, true));
         let last_exposure = (count as u32 - 2) / 10 * 10 + 1;
@@ -1529,7 +1529,7 @@ fn the_properties_get_a_histogram_and_a_picture() {
     let d = Arc::new(d);
     // An image asked for at the same time must not lose it.
     e.plot(d.clone(), id, 7);
-    e.view(d.clone(), id, None, None, true);
+    e.view(d.clone(), id, None, None, None, true);
     let plot = loop {
         if let Msg::Plot { key: 7, plot } = next(&e, LONG) {
             break plot;
@@ -1624,12 +1624,12 @@ fn the_scope_follows_a_drag() {
     let e = engine(1 << 30);
     let d = open(&f);
     let share = |h: &[u32]| h[..128].iter().sum::<u32>() as f32 / h.iter().sum::<u32>() as f32;
-    e.view(Arc::new(d.clone()), 1, None, None, true);
+    e.view(Arc::new(d.clone()), 1, None, None, None, true);
     let Msg::Image { summary: Some(_), .. } = next(&e, LONG) else { panic!("expected an image") };
     let mut scopes = 0;
     for i in 1..=100 {
         let doc = with(&d, &[set(1, 0, Value::Float(i as f32 * -0.03))]);
-        e.view(Arc::new(doc), 1, None, None, false);
+        e.view(Arc::new(doc), 1, None, None, None, false);
         std::thread::sleep(Duration::from_millis(10));
         while let Some(m) = e.poll() {
             scopes += matches!(m, Msg::Scope { .. }) as u32;
@@ -1981,7 +1981,7 @@ fn bypass_and_back_makes_nothing_again() {
     d.node_mut(after).unwrap().params[0] = F(0.5);
     let off = with(&d, &[Edit::Bypass(hdr)]);
     let whole = |e: &Engine, d: &Doc, id| {
-        e.view(Arc::new(d.clone()), id, None, None, false);
+        e.view(Arc::new(d.clone()), id, None, None, None, false);
         loop {
             match next(e, LONG) {
                 Msg::Summary { .. } => return,
@@ -2042,4 +2042,30 @@ fn the_color_mode_keeps_the_brightness_below_it() {
         other = other.max((out.data[0][i] - below.data[0][i]).abs());
     }
     assert!(other > 0.01, "the color is another one");
+}
+
+#[test]
+fn a_mask_comes_along_with_the_image_it_lies_over() {
+    let (f, _) = image("cover", [300, 200], 3);
+    let mut d = Doc::default();
+    let read = d.add(Kind::Read, egui::pos2(0.0, 0.0));
+    let mask = d.add(Kind::Luma, egui::pos2(300.0, 0.0));
+    let small = d.add(Kind::Crop, egui::pos2(300.0, 300.0));
+    let empty = d.add(Kind::Read, egui::pos2(0.0, 300.0));
+    d.node_mut(read).unwrap().params[0] = Value::Path(f.0.clone());
+    d.node_mut(mask).unwrap().inputs[0] = Some(read);
+    d.node_mut(small).unwrap().inputs[0] = Some(read);
+    let left = d.nodes[&small].kind.spec().params.iter().position(|p| p.name == "left").unwrap();
+    d.node_mut(small).unwrap().params[left] = Value::Float(0.2);
+    let (d, e) = (Arc::new(d), engine(1 << 30));
+    let seen = |over| {
+        e.view(d.clone(), read, None, Some(over), None, true);
+        let Msg::Image { img, mask, summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
+        assert_eq!((img.full, s.small.size, s.small.channels.len()), ([300, 200], [300, 200], 3));
+        mask.map(|m| (m.full, m.channels))
+    };
+    assert_eq!(seen(mask), Some(([300, 200], 1)));
+    // One of another size, or none because of an error. The image shows all the same.
+    assert_eq!(seen(small), None);
+    assert_eq!(seen(empty), None);
 }

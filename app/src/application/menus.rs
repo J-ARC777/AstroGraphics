@@ -48,6 +48,11 @@ pub enum Cmd {
     Filmstrip,
     Properties,
     Console,
+    Scopes,
+    /// The viewer stays on its node, or follows again.
+    Pin,
+    /// Lays a mask over the image in a color.
+    MaskOverlay,
     ResetLayout,
     /// Size of the interface, in steps. 0 is the usual size.
     Scale(i8),
@@ -159,9 +164,13 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("pop_properties", Cmd::Pop(2)),
     ("pop_filmstrip", Cmd::Pop(3)),
     ("pop_console", Cmd::Pop(4)),
+    ("pop_scopes", Cmd::Pop(5)),
     ("filmstrip", Cmd::Filmstrip),
     ("properties", Cmd::Properties),
     ("console", Cmd::Console),
+    ("scopes", Cmd::Scopes),
+    ("pin", Cmd::Pin),
+    ("mask_overlay", Cmd::MaskOverlay),
     ("reset_layout", Cmd::ResetLayout),
     ("larger_interface", Cmd::Scale(1)),
     ("smaller_interface", Cmd::Scale(-1)),
@@ -186,12 +195,13 @@ pub const NAMES: &[(&str, Cmd)] = &[
 ];
 
 /// The panels that can be windows of their own, with their first size.
-pub const POPS: [(&str, [f32; 2]); 5] = [
+pub const POPS: [(&str, [f32; 2]); 6] = [
     ("Viewer", [900.0, 640.0]),
     ("Graph", [1000.0, 560.0]),
     ("Properties", [340.0, 700.0]),
     ("Filmstrip", [260.0, 640.0]),
     ("Console", [760.0, 260.0]),
+    ("Scopes", [640.0, 520.0]),
 ];
 
 pub type Item = (&'static str, &'static str, Option<Cmd>);
@@ -226,12 +236,12 @@ pub const MENUS: [(&str, &[Item]); 8] = [
     (NODES, &[SEP, i(RECIPES, "")]),
     ("View", &[i("View stretch", ""), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
         c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit), c("Fit graph", "C", Cmd::FitGraph),
-        c("Actual pixels 1:1", "1", Cmd::Actual), SEP, c("Next channel", "]", Cmd::Channel(1)), c("Previous channel", "[", Cmd::Channel(-1)), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),
+        c("Actual pixels 1:1", "1", Cmd::Actual), SEP, c("Next channel", "]", Cmd::Channel(1)), c("Previous channel", "[", Cmd::Channel(-1)), SEP, i("Dim theme", "")]),
     ("Preview", &[c("Preview Selected", "", Cmd::PreviewSelected), SEP, c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Move REF to node", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
-        c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
+        c("Step forward", "Right", Cmd::StepForward), c("Pin viewed node", "P", Cmd::Pin), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), SEP, c("Mask overlay", "M", Cmd::MaskOverlay)]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
-        i("Scopes", ""), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
-        c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
+        c("Scopes", "F6", Cmd::Scopes), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
+        c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), c("Scopes window", "", Cmd::Pop(5)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
         c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "Shift+1", Cmd::Layout(false)), c("Graph layout", "Shift+2", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
     ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
 ];
@@ -301,5 +311,8 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(NONE, Key::F1, Cmd::Filmstrip),
     k(NONE, Key::F3, Cmd::Properties),
     k(NONE, Key::F4, Cmd::Console),
+    k(NONE, Key::F6, Cmd::Scopes),
+    k(NONE, Key::P, Cmd::Pin),
+    k(NONE, Key::M, Cmd::MaskOverlay),
     k(NONE, Key::F12, Cmd::Keys),
 ];

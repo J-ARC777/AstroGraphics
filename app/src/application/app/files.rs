@@ -85,7 +85,7 @@ impl App {
         self.written.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
-        self.against = None;
+        (self.against, self.pin, self.mask) = (None, None, None);
         self.close_menu();
         let mut reads = self.live.flat.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
         match reads.find(|p| !p.as_os_str().is_empty()) {

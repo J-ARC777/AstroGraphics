@@ -35,6 +35,14 @@ impl Area {
         p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         Self { r, resp, p, clip, wide, color: TEXT }
     }
+    /// Only to look at, in a place that is there already.
+    pub fn within(ui: &Ui, r: Rect) -> Self {
+        let resp = ui.interact(r, ui.scope_id().with("scope"), Sense::hover());
+        let clip = ui.clip_rect();
+        let p = ui.painter().with_clip_rect(r.intersect(clip));
+        p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        Self { r, resp, p, clip, wide: 1.0, color: TEXT }
+    }
     /// For a curve over brightness, with buttons that spread out the dark end. Shows the histogram of what the node
     /// makes, and a line for that of its input, as the handles lie at values of the input.
     /// `channel` is 0 for all of them, or 1 to 3.
@@ -112,7 +120,7 @@ impl Area {
     }
     /// Logarithmic height: linear astro data has nearly every pixel at the dark end. The columns are two points
     /// wide: steps in the data would show as gaps in narrower ones.
-    fn bars(&self, all: &[Vec<f32>], channel: usize) {
+    pub fn bars(&self, all: &[Vec<f32>], channel: usize) {
         // One height for all channels, so that they compare.
         let log = |v: f32| (v + 1.0).ln();
         let top = log(all.iter().flatten().copied().fold(0.0, f32::max)).max(1.0);

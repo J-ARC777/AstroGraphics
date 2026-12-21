@@ -1134,13 +1134,13 @@ impl<'a> Cooker<'a> {
         });
         stats.iter_mut().zip(top).for_each(|(s, t)| s.max = t);
         let histogram = histogram(stats.iter().map(|s| s.max), &all);
-        Ok(Summary { stats, histogram })
+        Ok(Summary { stats, histogram, small: small(&all, size) })
     }
 
-    /// Only the histogram, for a drag.
-    pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<Vec<u32>> {
-        let (top, all, _) = self.samples(img)?;
-        Ok(histogram(top.into_iter().take(img.channels as usize), &all))
+    /// Only what the scopes show, for a drag.
+    pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<(Vec<u32>, Arc<Small>)> {
+        let (top, all, size) = self.samples(img)?;
+        Ok((histogram(top.into_iter().take(img.channels as usize), &all), small(&all, size)))
     }
 
     pub(super) fn plot(&mut self, doc: &Doc, id: NodeId) -> Cook<Plot> {
@@ -1248,6 +1248,18 @@ pub(super) fn slot(buffer: &wgpu::Buffer, size: usize) -> wgpu::BindingResource<
     wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size })
 }
 
+/// An image, with its reference and the mask over it.
+type Shown = (Arc<Img>, [Option<Arc<Img>>; 2]);
+
+/// Evenly spaced samples, few enough to draw again for each move of a drag.
+fn small(all: &[f32], [w, h]: [usize; 2]) -> Arc<Small> {
+    let [dx, dy] = [w.div_ceil(400).max(1), h.div_ceil(260).max(1)];
+    let rows =
+        |plane: &[f32]| (0..h).step_by(dy).flat_map(|y| plane[y * w..][..w].iter().step_by(dx).copied()).collect();
+    let channels = if w * h == 0 { vec![] } else { all.chunks_exact(w * h).map(rows).collect() };
+    Arc::new(Small { size: [w.div_ceil(dx), h.div_ceil(dy)], channels })
+}
+
 /// A file's identity: rewriting it changes the key, so the old pixels are not reused.
 pub(super) fn stat(path: &Path) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1259,26 +1271,32 @@ pub(super) fn stat(path: &Path) -> u64 {
 }
 
 impl Cooker<'_> {
-    /// The requested image and its reference, ready for the viewer. The reference is usually
-    /// upstream, so by then it is in the cache.
-    pub(super) fn pair(&mut self, req: &Request, area: Area) -> Cook<(Arc<Img>, Option<Arc<Img>>)> {
-        let wanted: Vec<NodeId> = [req.target].into_iter().chain(req.reference).collect();
+    /// The requested image, and its reference and the mask over it, ready for the viewer. Those are usually
+    /// upstream, so by then they are in the cache.
+    pub(super) fn pair(&mut self, req: &Request, area: Area) -> Cook<Shown> {
+        let wanted: Vec<NodeId> = req.nodes().collect();
         self.count(&req.doc, &wanted);
-        let mut images = vec![];
-        for id in wanted {
-            let img = self.cook_part(&req.doc, id, area)?;
-            if area == Area::ALL {
-                self.mips(id, &img)?;
-            } else {
-                // The viewer shows a part at its own size only, so that needs no smaller versions.
-                self.held.push(img.clone());
-                self.flush(2)?;
-            }
-            images.push(img);
-        }
+        let first = self.ready(req, req.target, area)?;
         // Two images of different sizes cannot lie on top of each other.
-        let reference = if images.len() > 1 { images.pop() } else { None }.filter(|r| r.full == images[0].full);
-        Ok((images.remove(0), reference))
+        let fits = |i: &Arc<Img>| i.full == first.full;
+        let reference = req.reference.map(|r| self.ready(req, r, area)).transpose()?.filter(fits);
+        let mask = match req.mask.map(|m| self.ready(req, m, area)).transpose() {
+            Err(Fail::Node(..)) => None, // without its mask, the image still shows
+            mask => mask?.filter(fits),
+        };
+        Ok((first, [reference, mask]))
+    }
+
+    fn ready(&mut self, req: &Request, id: NodeId, area: Area) -> Cook<Arc<Img>> {
+        let img = self.cook_part(&req.doc, id, area)?;
+        if area == Area::ALL {
+            self.mips(id, &img)?;
+        } else {
+            // The viewer shows a part at its own size only, so that needs no smaller versions.
+            self.held.push(img.clone());
+            self.flush(2)?;
+        }
+        Ok(img)
     }
 
     /// The stars to draw over the image.
