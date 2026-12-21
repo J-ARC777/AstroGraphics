@@ -116,45 +116,139 @@ fn open_tiff(path: &Path) -> Result<(Decoder<BufReader<std::fs::File>>, Info), S
     Ok((dec, Info { size: [w, h], channels, depth, middle: None }))
 }
 
-pub fn read_tiff(path: &Path, report: Report) -> Result<Planes, String> {
+/// Some pixels of a TIFF: `height` rows of `width` pixels that start at `at`. Each pixel takes `stride`
+/// numbers, which are its channels, or only the one of `plane`.
+struct Chunk<'a> {
+    values: &'a [f32],
+    plane: Option<usize>,
+    at: [usize; 2],
+    width: usize,
+    height: usize,
+    stride: usize,
+}
+
+/// Hands out all chunks of a TIFF one after another.
+fn tiff_chunks(path: &Path, report: Report, each: &mut dyn FnMut(Chunk)) -> Result<Info, String> {
     let err = |e: tiff::TiffError| format!("{}: {e}", path.display());
     let (mut dec, info) = open_tiff(path)?;
-    let ([w, h], channels) = (info.size, info.channels as usize);
+    let [w, h] = info.size;
     let samples = dec.colortype().map_err(err)?.num_samples() as usize;
     let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).map_err(err)? == Some(2);
     let (cw, ch) = dec.chunk_dimensions();
     let across = w.div_ceil(cw);
     let per_plane = across * h.div_ceil(ch);
-    let total = if planar { per_plane * channels as u32 } else { per_plane };
-
-    let mut data = vec![vec![0f32; w as usize * h as usize]; channels];
+    let total = if planar { per_plane * info.channels } else { per_plane };
     let mut depth = "32F";
     for i in 0..total {
         let (dw, dh) = dec.chunk_data_dimensions(i);
         let (values, d) = to_f32(dec.read_chunk(i).map_err(err)?)?;
         depth = d;
-        let (plane0, idx) = if planar { ((i / per_plane) as usize, i % per_plane) } else { (0, i) };
-        let (x0, y0) = ((idx % across * cw) as usize, (idx / across * ch) as usize);
-        let (dw, stride) = (dw as usize, if planar { 1 } else { samples });
-        if values.len() < dw * dh as usize * stride {
+        let (plane, idx) = if planar { (Some((i / per_plane) as usize), i % per_plane) } else { (None, i) };
+        let at = [(idx % across * cw) as usize, (idx / across * ch) as usize];
+        let (width, height, stride) = (dw as usize, dh as usize, if planar { 1 } else { samples });
+        if values.len() < width * height * stride {
             return Err(format!("{}: chunk {i} is shorter than expected", path.display()));
         }
-        for y in 0..dh as usize {
-            let row = &values[y * dw * stride..][..dw * stride];
-            let at = (y0 + y) * w as usize + x0;
-            if stride == 1 {
-                data[plane0][at..at + dw].copy_from_slice(row);
+        each(Chunk { values: &values, plane, at, width, height, stride });
+        report((i + 1) as f32 / total as f32)?;
+    }
+    Ok(Info { depth, ..info })
+}
+
+pub fn read_tiff(path: &Path, report: Report) -> Result<Planes, String> {
+    let (_, Info { size, channels, .. }) = open_tiff(path)?;
+    let w = size[0] as usize;
+    let mut data = vec![vec![0f32; w * size[1] as usize]; channels as usize];
+    let info = tiff_chunks(path, report, &mut |c| {
+        for y in 0..c.height {
+            let row = &c.values[y * c.width * c.stride..][..c.width * c.stride];
+            let at = (c.at[1] + y) * w + c.at[0];
+            if c.stride == 1 {
+                data[c.plane.unwrap_or(0)][at..at + c.width].copy_from_slice(row);
             } else {
-                for (c, plane) in data.iter_mut().enumerate() {
-                    for (out, px) in plane[at..at + dw].iter_mut().zip(row.chunks_exact(stride)) {
-                        *out = px[c];
+                for (c_, plane) in data.iter_mut().enumerate() {
+                    for (out, px) in plane[at..at + c.width].iter_mut().zip(row.chunks_exact(c.stride)) {
+                        *out = px[c_];
                     }
                 }
             }
         }
-        report((i + 1) as f32 / total as f32)?;
+    })?;
+    Ok(Planes { size, data, depth: info.depth })
+}
+
+/// Averages blocks of pixels as they come in, so that a large file needs little memory.
+struct Shrink {
+    step: usize,
+    size: [usize; 2],
+    sums: Vec<Vec<[f32; 2]>>,
+}
+
+impl Shrink {
+    fn new(size: [u32; 2], channels: u32, most: u32) -> Self {
+        let step = size[0].max(size[1]).div_ceil(most).max(1) as usize;
+        let size = size.map(|v| (v as usize).div_ceil(step));
+        Self { step, size, sums: vec![vec![[0.0; 2]; size[0] * size[1]]; channels as usize] }
     }
-    Ok(Planes { size: [w, h], data, depth })
+
+    fn add(&mut self, channel: usize, [x, y]: [usize; 2], row: impl Iterator<Item = f32>) {
+        let at = y / self.step * self.size[0];
+        let sums = &mut self.sums[channel][at..at + self.size[0]];
+        for (i, v) in row.enumerate().filter(|(_, v)| v.is_finite()) {
+            let s = &mut sums[(x + i) / self.step];
+            *s = [s[0] + v, s[1] + 1.0];
+        }
+    }
+
+    fn done(self, depth: &'static str) -> Planes {
+        let mean = |p: Vec<[f32; 2]>| p.into_iter().map(|[sum, n]| if n > 0.0 { sum / n } else { 0.0 }).collect();
+        Planes { size: self.size.map(|v| v as u32), data: self.sums.into_iter().map(mean).collect(), depth }
+    }
+}
+
+impl Planes {
+    /// Smaller, until no side has more than `most` pixels.
+    pub fn shrunk(&self, most: u32) -> Self {
+        let mut small = Shrink::new(self.size, self.data.len() as u32, most);
+        for (c, plane) in self.data.iter().enumerate() {
+            let rows = plane.chunks_exact(self.size[0] as usize).enumerate();
+            rows.for_each(|(y, row)| small.add(c, [0, y], row.iter().copied()));
+        }
+        small.done(self.depth)
+    }
+
+    /// Guesses as [`Info::linear`] does.
+    pub fn linear(&self) -> Option<bool> {
+        let all = (0..self.data[0].len()).map(|i| brightness(&self.data, i)).collect();
+        Info { size: self.size, channels: self.data.len() as u32, depth: self.depth, middle: middle(all) }.linear()
+    }
+}
+
+/// An image whose longest side has at most `most` pixels, each the mean of those that it stands for.
+pub fn small(path: &Path, most: u32) -> Result<Planes, String> {
+    let go = |_: f32| Ok(());
+    if has_extension(path, FITS) {
+        let (_, info, _) = open_fits(path)?;
+        let mut small = Shrink::new(info.size, info.channels, most);
+        fits_rows(path, &go, &mut |c, y, row| small.add(c, [0, y], row))?;
+        return Ok(small.done(info.depth));
+    }
+    if has_extension(path, TIFF) {
+        let (_, info) = open_tiff(path)?;
+        let mut small = Shrink::new(info.size, info.channels, most);
+        let info = tiff_chunks(path, &go, &mut |c| {
+            for (y, row) in c.values.chunks_exact((c.width * c.stride).max(1)).take(c.height).enumerate() {
+                let at = [c.at[0], c.at[1] + y];
+                match c.plane {
+                    Some(plane) => small.add(plane, at, row.iter().copied()),
+                    None => (0..info.channels as usize)
+                        .for_each(|k| small.add(k, at, row.iter().skip(k).step_by(c.stride).copied())),
+                }
+            }
+        })?;
+        return Ok(small.done(info.depth));
+    }
+    Ok(read_photo(path, &go)?.shrunk(most))
 }
 
 /// Floats pass through untouched. Integers map to 0..1.
@@ -176,21 +270,99 @@ fn has_extension(p: &Path, list: &[&str]) -> bool {
 pub const TIFF: &[&str] = &["tif", "tiff"];
 pub const FITS: &[&str] = &["fits", "fit", "fts"];
 
+pub const PNG: &[&str] = &["png"];
+pub const JPG: &[&str] = &["jpg", "jpeg"];
+
+/// Endings of all files that open.
+pub fn endings() -> Vec<&'static str> {
+    [TIFF, FITS, PNG, JPG].concat()
+}
+
 pub fn is_image(p: &Path) -> bool {
-    has_extension(p, TIFF) || has_extension(p, FITS)
+    has_extension(p, &endings())
+}
+
+/// The depth a file gets when this one is wanted. PNG has no floats, and JPG has 8 bits only.
+pub fn holds(path: &Path, depth: &'static str) -> &'static str {
+    match depth {
+        _ if has_extension(path, JPG) => "8",
+        "8" => "8",
+        _ if has_extension(path, PNG) => "16",
+        d => d,
+    }
 }
 
 pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
-    if has_extension(path, FITS) { read_fits(path, report) } else { read_tiff(path, report) }
+    if has_extension(path, FITS) {
+        read_fits(path, report)
+    } else if has_extension(path, TIFF) {
+        read_tiff(path, report)
+    } else {
+        read_photo(path, report)
+    }
+}
+
+/// The decoder of a PNG or JPG, how the camera was held, and what the file holds.
+fn open_photo(path: &Path) -> Result<(impl image::ImageDecoder, image::metadata::Orientation, Info), String> {
+    use image::ImageDecoder;
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let mut reader = image::ImageReader::open(path).map_err(|e| err(&e))?.with_guessed_format().map_err(|e| err(&e))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(4 << 30);
+    reader.limits(limits);
+    let mut dec = reader.into_decoder().map_err(|e| err(&e))?;
+    let turn = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let (mut w, mut h) = dec.dimensions();
+    if turn.to_exif() > 4 {
+        (w, h) = (h, w);
+    }
+    let color = dec.color_type();
+    let channels = if color.has_color() { 3 } else { 1 };
+    let depth = if color.bytes_per_pixel() / color.channel_count() > 1 { "16" } else { "8" };
+    Ok((dec, turn, Info { size: [w, h], channels, depth, middle: None }))
+}
+
+/// PNG and JPG, turned the way the camera was held.
+fn read_photo(path: &Path, report: Report) -> Result<Planes, String> {
+    let (dec, turn, Info { size, channels, depth, .. }) = open_photo(path)?;
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("{}: {e}", path.display()))?;
+    img.apply_orientation(turn);
+    report(0.5)?;
+    let split = |n: usize, v: &[f32]| -> Vec<Vec<f32>> {
+        (0..n).map(|c| v.iter().skip(c).step_by(n).copied().collect()).collect()
+    };
+    // The same numbers as in a TIFF.
+    let bytes = |v: Vec<u8>| v.into_iter().map(|x| x as f32 / 255.0).collect::<Vec<_>>();
+    let words = |v: Vec<u16>| v.into_iter().map(|x| x as f32 / 65535.0).collect::<Vec<_>>();
+    let all = match (channels, depth) {
+        (1, "8") => bytes(img.into_luma8().into_raw()),
+        (1, _) => words(img.into_luma16().into_raw()),
+        (_, "8") => bytes(img.into_rgb8().into_raw()),
+        _ => words(img.into_rgb16().into_raw()),
+    };
+    Ok(Planes { size, data: split(channels as usize, &all), depth })
 }
 
 /// Looks at the header and at a few pixels.
 pub fn info(path: &Path) -> Result<Info, String> {
     if has_extension(path, FITS) {
         let (mut f, info, stored) = open_fits(path)?;
-        return Ok(Info { middle: stored.some(&mut f, info.size).and_then(middle), ..info });
+        return Ok(Info { middle: stored.some(&mut f, &info).and_then(middle), ..info });
+    }
+    if !has_extension(path, TIFF) {
+        let (_, _, info) = open_photo(path)?;
+        // With 8 bits it cannot be linear anyway, so only the others are worth the time.
+        if info.depth == "8" {
+            return Ok(info);
+        }
+        let img = read_photo(path, &|_| Ok(()))?;
+        let step = img.data[0].len() / 20_000 + 1;
+        let some = (0..img.data[0].len()).step_by(step | 1).map(|i| brightness(&img.data, i)).collect();
+        return Ok(Info { middle: middle(some), ..info });
     }
     let (mut dec, info) = open_tiff(path)?;
+    let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).ok().flatten() == Some(2);
+    let samples = if planar { 1 } else { dec.colortype().map_or(1, |c| c.num_samples() as usize) };
     let (w, h) = dec.chunk_dimensions();
     let count = match &info.size {
         // A file in one piece would have to be read whole.
@@ -206,14 +378,26 @@ pub fn info(path: &Path) -> Result<Info, String> {
         else {
             continue;
         };
-        let step = v.len() / 2000 + 1;
-        some.extend(v.into_iter().step_by(step | 1));
+        let step = v.len() / samples / 2000 + 1;
+        some.extend(v.chunks_exact(samples).step_by(step | 1).map(luminance));
     }
     Ok(Info { middle: middle(some), ..info })
 }
 
+/// The brightness of a pixel: of its first three numbers, or of the only one.
+fn luminance(v: &[f32]) -> f32 {
+    if let [r, g, b, ..] = v { 0.2126 * r + 0.7152 * g + 0.0722 * b } else { v[0] }
+}
+fn brightness(planes: &[Vec<f32>], i: usize) -> f32 {
+    if let [r, g, b] = planes { luminance(&[r[i], g[i], b[i]]) } else { planes[0][i] }
+}
+
 fn middle(mut v: Vec<f32>) -> Option<f32> {
     v.retain(|v| v.is_finite());
+    // A black border, as alignment leaves it, says nothing about the image.
+    if v.iter().filter(|v| **v != 0.0).count() > v.len() / 10 {
+        v.retain(|v| *v != 0.0);
+    }
     let at = v.len() / 2;
     (!v.is_empty()).then(|| *v.select_nth_unstable_by(at, f32::total_cmp).1)
 }
@@ -230,9 +414,10 @@ pub fn list_folder(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![] };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).take(200).collect())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect())
         .unwrap_or_default();
     v.sort();
+    v.truncate(5000);
     v
 }
 
@@ -293,17 +478,22 @@ impl Stored {
         ((self.zero + self.scale * raw) / range) as f32
     }
 
-    /// Numbers from a few rows.
-    fn some(&self, f: &mut BufReader<std::fs::File>, [w, h]: [u32; 2]) -> Option<Vec<f32>> {
+    /// The brightness of pixels from a few rows.
+    fn some(&self, f: &mut BufReader<std::fs::File>, info: &Info) -> Option<Vec<f32>> {
+        let [w, h] = info.size;
         let bytes = self.bitpix.unsigned_abs() as usize / 8;
         let at = f.stream_position().ok()?;
         let mut row = vec![0u8; w as usize * bytes];
         let mut all = vec![];
         for i in 0..9u64 {
             let y = (2 * i + 1) * h as u64 / 18;
-            f.seek(std::io::SeekFrom::Start(at + y * row.len() as u64)).ok()?;
-            f.read_exact(&mut row).ok()?;
-            all.extend(row.chunks_exact(bytes).step_by(w as usize / 2000 + 1).map(|b| self.value(b)));
+            let mut planes: Vec<Vec<f32>> = vec![];
+            for c in 0..info.channels as u64 {
+                f.seek(std::io::SeekFrom::Start(at + (c * h as u64 + y) * row.len() as u64)).ok()?;
+                f.read_exact(&mut row).ok()?;
+                planes.push(row.chunks_exact(bytes).step_by(w as usize / 2000 + 1).map(|b| self.value(b)).collect());
+            }
+            all.extend((0..planes[0].len()).map(|i| brightness(&planes, i)));
         }
         Some(all)
     }
@@ -367,38 +557,50 @@ fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), St
     unreachable!()
 }
 
-/// Reads the first image. Integers map to 0..1 like TIFF; floats pass through untouched.
-pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
-    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let (mut f, Info { size, channels, depth, .. }, stored) = open_fits(path)?;
-    let (w, h, channels) = (size[0] as usize, size[1] as usize, channels as usize);
-    let bytes = stored.bitpix.unsigned_abs() as u64 / 8;
-    let mut data = vec![vec![0f32; w * h]; channels];
-    let mut row = vec![0u8; w * bytes as usize];
-    for (c, plane) in data.iter_mut().enumerate() {
+/// Hands out the rows of the first image: the channel, the row from the top, and its numbers.
+fn fits_rows(
+    path: &Path,
+    report: Report,
+    each: &mut dyn FnMut(usize, usize, &mut dyn Iterator<Item = f32>),
+) -> Result<Info, String> {
+    let (mut f, info, stored) = open_fits(path)?;
+    let ([w, h], channels) = (info.size.map(|v| v as usize), info.channels as usize);
+    let bytes = stored.bitpix.unsigned_abs() as usize / 8;
+    let mut row = vec![0u8; w * bytes];
+    for c in 0..channels {
         for y in 0..h {
-            f.read_exact(&mut row).map_err(|e| err(&e))?;
-            let y_out = if stored.top_down { y } else { h - 1 - y };
-            for (o, b) in plane[y_out * w..][..w].iter_mut().zip(row.chunks_exact(bytes as usize)) {
-                *o = stored.value(b);
-            }
+            f.read_exact(&mut row).map_err(|e| format!("{}: {e}", path.display()))?;
+            let from_top = if stored.top_down { y } else { h - 1 - y };
+            each(c, from_top, &mut row.chunks_exact(bytes).map(|b| stored.value(b)));
             if y % 64 == 0 {
                 report((c * h + y) as f32 / (channels * h) as f32)?;
             }
         }
     }
+    Ok(info)
+}
+
+/// Reads the first image. Integers map to 0..1 like TIFF; floats pass through untouched.
+pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
+    let (_, Info { size, channels, depth, .. }, _) = open_fits(path)?;
+    let w = size[0] as usize;
+    let mut data = vec![vec![0f32; w * size[1] as usize]; channels as usize];
+    fits_rows(path, report, &mut |c, y, row| data[c][y * w..][..w].iter_mut().zip(row).for_each(|(o, v)| *o = v))?;
     Ok(Planes { size, data, depth })
 }
 
-/// Writes TIFF or FITS, by extension. `depth` is "32F", "16" or "8". Integers clamp and round;
+/// Writes TIFF, FITS, PNG or JPG, by extension. `depth` is "32F", "16" or "8"; PNG and JPG make the best of
+/// it, see [`holds`]. Integers clamp and round;
 /// floats are written as they are. The file appears under its name only once it is complete.
 pub fn write(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
     if !is_image(path) {
-        return Err(format!("{}: use a .tif or .fits file name", path.display()));
+        return Err(format!("{}: use a .tif, .fits, .png or .jpg file name", path.display()));
     }
     let part = path.with_added_extension(format!("{}.part", std::process::id()));
     let result = if has_extension(path, FITS) {
         write_fits(&part, img, depth, report)
+    } else if !has_extension(path, TIFF) {
+        write_photo(&part, img, has_extension(path, PNG), depth, report)
     } else {
         write_tiff(&part, img, depth, report)
     };
@@ -448,6 +650,37 @@ fn write_tiff(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<
     };
     saved?;
     file.flush().map_err(|e| e.to_string()) // a full disk shows up here
+}
+
+fn write_photo(path: &Path, img: &Planes, png: bool, depth: &str, report: Report) -> Result<(), String> {
+    use image::{ExtendedColorType as Color, ImageEncoder, codecs};
+    let err = |e: image::ImageError| e.to_string();
+    let [w, h] = img.size;
+    let mono = img.data.len() == 1;
+    let values = || (0..img.data[0].len()).flat_map(|i| img.data.iter().map(move |p| p[i]));
+    let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
+    if !png && w.max(h) > 65535 {
+        return Err("a JPG cannot have more than 65535 pixels along a side".into());
+    }
+    if png && depth != "8" {
+        // The encoder takes words in the order of this computer.
+        let words: Vec<u16> = values().map(|v| quantize(v, 65535.0) as u16).collect();
+        report(0.3)?;
+        let color = if mono { Color::L16 } else { Color::Rgb16 };
+        let enc = codecs::png::PngEncoder::new(&mut file);
+        enc.write_image(bytemuck::cast_slice(&words), w, h, color).map_err(err)?;
+    } else {
+        let bytes: Vec<u8> = values().map(|v| quantize(v, 255.0) as u8).collect();
+        report(0.3)?;
+        let color = if mono { Color::L8 } else { Color::Rgb8 };
+        if png {
+            codecs::png::PngEncoder::new(&mut file).write_image(&bytes, w, h, color).map_err(err)?;
+        } else {
+            codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95).write_image(&bytes, w, h, color).map_err(err)?;
+        }
+    }
+    report(1.0)?;
+    file.flush().map_err(|e| e.to_string())
 }
 
 fn write_fits(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
@@ -661,6 +894,71 @@ mod tests {
     fn stats_ignore_non_finite() {
         let s = stats(&[1.0, 2.0, 3.0, f32::NAN, f32::INFINITY]);
         assert_eq!((s.median, s.max), (2.0, 3.0));
+    }
+
+    #[test]
+    fn png_and_jpg_go_out_and_come_back() {
+        for channels in [1, 3] {
+            let data: Vec<Vec<f32>> =
+                (0..channels).map(|c| (0..60 * 40).map(|i| (i + c * 500) as f32 / 4000.0).collect()).collect();
+            let img = Planes { size: [60, 40], data, depth: "32F" };
+            for (ext, depth, want, off) in
+                [("png", "32F", "16", 1.0 / 65535.0), ("png", "8", "8", 1.0 / 255.0), ("jpg", "16", "8", 0.03)]
+            {
+                let path = std::env::temp_dir().join(format!("photo-{}-{channels}-{depth}.{ext}", std::process::id()));
+                write(&path, &img, depth, &|_| Ok(())).unwrap();
+                let (i, got) = (info(&path), read(&path, &|_| Ok(())));
+                std::fs::remove_file(&path).unwrap();
+                let (i, got) = (i.unwrap(), got.unwrap());
+                assert_eq!((i.size, i.channels, i.depth), ([60, 40], channels as u32, want));
+                assert_eq!(
+                    (got.size, got.data.len(), got.depth, holds(&path, "32F")),
+                    ([60, 40], channels, want, if ext == "png" { "16" } else { "8" })
+                );
+                for (a, b) in img.data.iter().flatten().zip(got.data.iter().flatten()) {
+                    assert!((a - b).abs() <= off, "{ext} {depth}: {a} {b}");
+                }
+                assert_eq!(i.linear(), Some(false));
+            }
+        }
+    }
+
+    #[test]
+    fn small_images_are_means_of_blocks() {
+        let data: Vec<Vec<f32>> =
+            (0..3).map(|c| (0..700 * 300).map(|i| ((i * 7 + c * 13) % 101) as f32 / 101.0).collect()).collect();
+        let img = Planes { size: [700, 300], data, depth: "32F" };
+        for ext in ["tif", "fits", "png"] {
+            let path = std::env::temp_dir().join(format!("small-{}.{ext}", std::process::id()));
+            write(&path, &img, "32F", &|_| Ok(())).unwrap();
+            let got = small(&path, 100);
+            std::fs::remove_file(&path).unwrap();
+            let got = got.unwrap();
+            assert_eq!((got.size, got.data.len()), ([100, 43], 3), "{ext}");
+            for (c, x, y) in [(0, 0, 0), (1, 99, 20), (2, 50, 42)] {
+                let rows = (y * 7..(y * 7 + 7).min(300)).flat_map(|r| (x * 7..x * 7 + 7).map(move |q| r * 700 + q));
+                let all: Vec<f32> = rows.map(|i| img.data[c][i]).collect();
+                let mean = all.iter().sum::<f32>() / all.len() as f32;
+                assert!((got.data[c][y * 100 + x] - mean).abs() < 1e-4, "{ext} {c} {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_black_border_and_a_single_color_do_not_fool_the_guess() {
+        // Bright, but half of it is an empty border. Then one with nothing but blue, which is dark to the eye.
+        let border = vec![(0..40_000).map(|i| if i % 200 < 120 { 0.0 } else { 0.4 }).collect(); 3];
+        let blue = vec![vec![0.01; 40_000], vec![0.01; 40_000], vec![0.6; 40_000]];
+        for (data, linear) in [(border, false), (blue, true)] {
+            for ext in ["tif", "fits"] {
+                let path = std::env::temp_dir().join(format!("border-{}-{linear}.{ext}", std::process::id()));
+                write(&path, &Planes { size: [200, 200], data: data.clone(), depth: "32F" }, "32F", &|_| Ok(()))
+                    .unwrap();
+                let i = info(&path);
+                std::fs::remove_file(&path).unwrap();
+                assert_eq!(i.unwrap().linear(), Some(linear), "{ext}");
+            }
+        }
     }
 
     #[test]

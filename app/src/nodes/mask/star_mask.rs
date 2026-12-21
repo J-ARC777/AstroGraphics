@@ -8,6 +8,6 @@ pub const NODE: Spec = Spec {
     words: "points",
     inputs: &[Ty::Points],
     params: &[float("size", 0.2, 5.0, 1.5, 2), float("softness", 0.0, 1.0, 0.5, 2)],
-    work: Work::StarMask,
+    work: Work::Drawn(|n, stars, size, scale| star_disc(stars, size, scale, n.float(0), n.float(1))),
     ..MASK
 };

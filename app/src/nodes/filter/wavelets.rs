@@ -4,7 +4,8 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "WAVELET SHARPEN",
     group: "FILTER",
-    about: "Strengthens or weakens detail of each size by itself. 1 leaves it alone, 0 takes it out.",
+    about: "Strengthens or weakens detail of each size by itself. 1 leaves it alone, 0 takes it out. \
+            Detail weaker than the noise setting is not strengthened; at 0 the noise grows too.",
     words: "atrous multiscale layers detail",
     params: &[
         scaled("1px", 0.0, 50.0, 1.0, 2, Scale::Wide),
@@ -13,7 +14,7 @@ pub const NODE: Spec = Spec {
         scaled("8px", 0.0, 50.0, 1.0, 2, Scale::Wide),
         scaled("16px", 0.0, 50.0, 1.0, 2, Scale::Wide),
         scaled("32px", 0.0, 50.0, 1.0, 2, Scale::Wide),
-        float("noise", 0.0, 5.0, 0.0, 1),
+        float("noise", 0.0, 5.0, 3.0, 1),
     ],
     work: Work::Passes(passes),
     detail: Some(|n| {
@@ -35,7 +36,8 @@ const MOST: f32 = 50.0;
 
 fn passes(n: &Node, at: &At, c: &mut Chain) {
     let threshold = n.float(LAYERS);
-    let noise = if threshold > 0.0 { Noise::of(c, at) } else { Noise::default() };
+    let sharpens = (0..LAYERS).any(|i| n.float(i) > 1.0);
+    let noise = if threshold > 0.0 && sharpens { Noise::of(c, at) } else { Noise::default() };
     // The last size, and the result so far.
     let (mut from, mut sum) = (0, 0);
     for i in 0..LAYERS {
@@ -49,7 +51,9 @@ fn passes(n: &Node, at: &At, c: &mut Chain) {
         }
         let next = c.atrous(from, step.round());
         if gain != 1.0 {
-            sum = c.layer(sum, [from, next], step, Some(gain), [threshold; 2], &noise);
+            // What is weakened goes with its noise.
+            let limit = if gain > 1.0 { threshold } else { 0.0 };
+            sum = c.layer(sum, [from, next], step, Some(gain), [limit; 2], &noise);
         }
         from = next;
     }

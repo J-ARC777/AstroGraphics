@@ -14,6 +14,8 @@ unsafe extern "system" {
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     fn GetLocalTime(time: *mut [u16; 8]);
     fn GetCurrentProcess() -> isize;
+    fn GetCurrentThread() -> isize;
+    fn SetThreadPriority(thread: isize, priority: i32) -> i32;
     fn SetProcessInformation(process: isize, class: i32, info: *const [u32; 3], size: u32) -> i32;
 }
 
@@ -49,6 +51,13 @@ pub fn full_speed() {
     unsafe { SetProcessInformation(GetCurrentProcess(), POWER_THROTTLING, &state, size_of_val(&state) as u32) };
 }
 
+/// Lets this thread work only where others leave time for it, on the disk too.
+pub fn stay_behind() {
+    const BACKGROUND: i32 = 0x10000;
+    // SAFETY: takes the handle of the current thread, which is always valid, and a documented mode.
+    unsafe { SetThreadPriority(GetCurrentThread(), BACKGROUND) };
+}
+
 /// System memory in GB: (used, total).
 pub fn memory_gb() -> Option<(f32, f32)> {
     let mut m = MemoryStatusEx { length: size_of::<MemoryStatusEx>() as u32, ..Default::default() };
@@ -58,11 +67,11 @@ pub fn memory_gb() -> Option<(f32, f32)> {
     ok.then(|| (gb(m.total_phys - m.avail_phys), gb(m.total_phys)))
 }
 
-/// Local time like `6:24:15 PM`.
+/// Local time like `18:24:15`.
 pub fn clock() -> String {
     let mut t = [0u16; 8];
     // SAFETY: SYSTEMTIME is eight consecutive u16 values.
     unsafe { GetLocalTime(&mut t) };
     let (h, m, s) = (t[4], t[5], t[6]);
-    format!("{}:{m:02}:{s:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+    format!("{h:02}:{m:02}:{s:02}")
 }

@@ -2,19 +2,23 @@
 
     cargo run --release -- image.tif
 
-A node-based image editor for TIFF and FITS, at milestone M5: the nodes for single images, and controls to grab in
-their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
+A node-based image editor for TIFF, FITS, PNG and JPG, at milestone M5: the nodes for single images, and controls to
+grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
+
+Every node, with its inputs, outputs and parameter ranges, is in [docs/nodes](docs/nodes/README.md), and the console
+commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? next to a node's name.
 
 | Group | Nodes |
 | --- | --- |
-| BUFFER / IO | Read File, Input (inside subgraphs), Write |
-| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Bit Depth |
-| FILTER | Gauss, Box, Motion and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow |
+| BUFFER / IO | Read File, Write, Switch, Input and Output (inside subgraphs) |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold |
+| FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Synthetic Stars, Diffraction Spikes |
 | NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |
-| CHANNEL | Layer Blend, Extract Channel, Combine RGB, Channel Mixer, Luminance Insert |
-| MASK | Star Mask, Lum Range, Mask Merge, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
+| CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert |
+| MASK | Star Mask, Luminance Mask, Combine Mask, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
 | ANALYSIS | Star Detect |
+| DATA | Float, Int, Bool, Enum, Vector, Color, Curve, Path |
 
 ## Use
 
@@ -22,49 +26,78 @@ their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a c
   whole interface (Window menu), and the app remembers it. It starts at 87 % of the design.
 - Drop an image on the window or press Ctrl+O. It gets a subgraph of its own, named after the file, and that opens.
   The main graph shows one node per image. Dropping an image that is already there opens its subgraph again.
-- A new project has an empty Read File node, wired to Write. The first image takes its place.
+- A new project is empty. Press Tab over the graph to add nodes, or drop an image there.
 - Read File shows what the file holds. Its "data" says whether that is linear, as from a camera, or normalized, so
-  already stretched. Auto guesses: linear if the middle of some pixels is below 0.1 and the file has more than 8 bits.
-  This changes no pixel. The viewer and StarNet use it for their hints.
+  already stretched. Auto guesses: linear if the median brightness is below 0.1 and the file has more than 8 bits.
+  This changes no pixel. On normalized images the viewer stays in LINEAR, and AUTOSTRETCH leaves them as they are.
 - The viewer starts in LINEAR and shows the values as they are. Linear data is nearly black then, and a button in
   the viewer offers AUTOSTRETCH.
 - To read a file directly where you are, add a Read File node and press OPEN FILE.
 - Drag from socket to socket to wire nodes. Drag a wire off an input to disconnect it. Right-click to add a node.
+- Put a new node on a wire, or drag a node without wires onto one, and it goes into that wire. The wire lights up first.
   Let go of a new wire over empty graph to choose a node for its end.
-- Blue sockets and wires are RGB, white ones are mono, and round sockets are masks. Point at a socket to read its type.
+- Orange nodes are files and baked pixels, white nodes make masks. Blue sockets and wires are RGB, grey ones are mono,
+  white ones are masks and violet ones are data. Point at a socket
+  to read its type. A wire that fades from grey to blue takes a mono image into a node that works on colors, such as
+  Saturation, which then does nothing. The number on a wire is its bit depth.
+- Drag with the right button over empty graph to select nodes in a box and open a menu for them. A right-click on a
+  node opens the same menu: Combine into Subgraph, Bake to Image and more.
 - Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group.
   After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the
   selected node. The viewer moves to a new node as soon as it has an image.
-- V, B and F view, bypass and freeze the selected node; so do the flags on it. A frozen node keeps its result while you change things above it.
+- V and B view and bypass the selected node, and the V and B flags on a node do the same. A light bar under the flags
+  marks the viewed node, and an orange one a bypassed node. V on the viewed node goes back to the node that was viewed
+  before. A node is never both: a bypass moves the view to what feeds the node, and back when it is turned on again.
+- Graph › Freeze node freezes the selected node, which gets a FREEZE tag, and unfreezes it again.
+- F2, or Rename in a node's menu, gives a node another name. C brings the whole graph into sight.
+- A click on an output, or on an empty input, picks up a wire. The next click puts it down; Esc or a right-click drops
+  it. Dragging works, too.
+- With PREVIEW SELECTED over the image, a node is viewed as soon as you select it. Otherwise only V changes the view.
+- With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V
+  and B work on it.
+- A frozen node keeps its result while you change things above it, for example to compare with it or to try
+  something upstream without moving what is below. It does not make cooking faster: unchanged results are kept anyway.
 - Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else
   under the image's name with `_edit`. If there is such a file already, the new one gets a number.
-- Ctrl+Z undoes every graph change; a whole drag is one step. F5 cooks again and rereads changed files. Esc cancels.
+- Ctrl+Z undoes every graph change; a whole drag is one step. F5 bakes the selected nodes. Esc cancels.
 - \ compares the viewed node with the one that has the REF flag: drag the line, which keeps its place on the image.
   When it is out of sight, a tab at the edge brings it back; a double-click puts it in the middle of the view.
   REF is on the Read File that the viewed node comes from. T puts it on the selected node, where it stays, and T
   again sends it back. Left and Right move it along the chain while you compare.
   `compare_halves` shows both side by side instead.
-- Alt+Shift+A shows the selected node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
+- Alt+Shift+A shows the viewed node inside a region, over its input. Drag the tab to move the region, the edges to resize it.
 - Ctrl+S saves a project (`.nodegraph`, a text file). Images are linked, not copied.
 
-- H fits the image and the graph. The arrow keys select the next node, except Left and Right during A/B.
+- ] and [ step through the channels of the viewed image: RGB, red, green, blue. The box at the top left of the viewer
+  says which one you see, or MONO or MASK.
+- AUTOSTRETCH stretches all channels with one black point and one curve, which keeps the colors.
+- F shows the image on the whole window until you press it again, and Space while you hold it. G does the same as F
+  for the graph.
+- GRID above the graph sets how strong the dots behind the nodes are, from 0 to 100. Nodes snap to the dots when
+  you drag or place them; hold Alt to move them freely.
+- The Window menu has two layouts (Shift+1 and Shift+2), one with the image in the middle and one with the graph. In the second one the image
+  never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.
+- H fits the image. The arrow keys select the next node, except Left and Right during A/B.
 - Click with Shift, or drag with Shift over empty graph, to select several nodes.
 - APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.
 
 ## Controls in the properties
 
-- Double-click a slider, a name or a handle to get its default back. ÷10 next to a slider, or Shift while you drag,
+- Double-click a slider, a name or a handle to get its default back. F (fine) next to a slider, or Shift while you drag,
   makes it ten times finer.
 - Curves has four curves: RGB for all channels, then one each for R, G and B. The buttons only choose which one you edit.
 - Levels has the same four sets: black, gamma, white and the range to put out.
 - HSL shifts hue, saturation and lightness for all colors, and for eight regions of hue. Drag a region's handles to
   change where it begins and ends.
 - Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.
-- The stretches, Levels and Lum Range show their curve over the histogram of the node's input. Drag its handles.
+- The stretches, Levels and Luminance Mask show their curve over the histogram of the node's input. Drag its handles.
   DARK END spreads out the dark values, where linear data is.
 - Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
-- Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens.
-- Crop, the gradients and Vignette: drag the frame on the small picture of the input.
+- Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest
+  size is mostly noise, so detail weaker than `noise` times the measured noise is not strengthened. At 0 everything is.
+- Crop, the gradients and Vignette: drag the frame on the small picture of the input. So for the center of Radial Blur.
+- Retouch: ADD SPOT, then drag its big ring onto the spot to cover and its small ring to where the pixels come from.
+  Heal takes only the detail from there, Clone the pixels themselves.
 
 The sliders below do the same, and a drag is one undo step.
 
@@ -79,33 +112,64 @@ The sliders below do the same, and a drag is one undo step.
   halved image can differ a little from the full one.
 - Crop, Rotate and Resample change the image's size, so A/B cannot lay such a result over its source. Both images of
   a blend must have one size.
-- Bit Depth is the only node that cuts off values below 0 and above 1 in images.
+- Bit Depth converts to 8, 16 or 32 bits, and cuts off values below 0 and above 1 for the first two. Threshold has the
+  steps and the hard cut to black and white.
+- Channel Extract has a switch for each channel. One gives a mono image, several give a color image without the others.
+- RGB to Luminance takes the luminance weights, the average, the maximum, or your own weights, and shows them.
+- Synthetic Stars and Diffraction Spikes take the stars of a Star Detect node and draw a mono layer. Lay it over the
+  image, or over a starless one, with Layer Merge in Screen or Add mode.
+- Lens Profile takes the numbers k1 and k2 of a lens profile, as other programs and lens databases give them; the app
+  has no database. Chromatic Aberration moves red and blue by pixels at the corners.
+- LUT reads .cube files, 1D and 3D. Convolve takes a square of numbers, such as `1 2 1; 2 4 2; 1 2 1`.
+- Switch passes on one of four inputs. An Int or Enum node can choose it.
+- CLAHE equalizes each tile of the image by itself; "limit" caps the contrast it adds. HDR Multiscale brings down bright
+  areas larger than its radius and keeps their detail. Dehaze takes off what even the darkest places nearby have.
+- Data nodes hold a value that drives parameters of other nodes. Drag their wire onto a node and choose the parameter,
+  or type `bind`. They work within one graph.
 
 ## Subgraphs
 
-I or a double-click opens the selected subgraph, and U goes back out. The names above the graph show where you are.
-Every level has its own viewed node. From outside, a subgraph shows only its output: the last node of the stack,
-marked OUT. "Set as output" on a node inside chooses another one, and the same again returns to the last one.
-What comes in from outside arrives at Input nodes; add or delete them to change the subgraph's inputs. Write nodes
-exist in the main graph only. The filmstrip lists every subgraph at every level: click to view, double-click to open.
+I or a double-click opens the selected subgraph, and U goes back out. The tabs above the graph show the open graphs; +
+makes a new one, which is a subgraph in MAIN, and × only closes the tab.
+Every level has its own viewed node. From outside, a subgraph shows only its output: its Output node, or else the last
+node of the stack, marked OUT. SUBGRAPH OUTPUT on a node inside chooses another one, and the same again returns to
+that. What comes in from outside arrives at Input nodes. Write nodes exist in the main graph only.
 
-A merged subgraph opens too. Inside, you see its live nodes; outside it keeps its pixels until RE-RUN.
+Ctrl+G makes a subgraph of the selected nodes. If several of them have an output, it shows the one you selected last, and
+you connect its Output node as you like.
 
-## Merging
+## Baking
 
-F9 merges the selected nodes into one that keeps its pixels, and Ctrl+G makes a live subgraph. The selection must
-have one output. A merged node is marked STALE when something above it changes; it never cooks again by itself.
-RE-RUN (or Shift+F5 for all) does that. Unpack it as a live subgraph, or back into the graph.
+F5 bakes the selected nodes into one that keeps its pixels. With several outputs it bakes what is viewed. A baked
+node is marked STALE when something above it changes; it never cooks again by itself. RE-RUN (or Shift+F5 for all) does
+that. It opens like a subgraph and can be unpacked, so nothing is lost.
+
+The pixels go into a 32-bit TIFF in the `results` folder, see below, and come from there from then on, even without the image
+they were made from. The operations stay in the project only to unpack or run again. If the file is
+gone when a project opens, it is made again from them. A baked list of stars has no file.
+
+## Filmstrip
+
+FILES shows the images in the folder of the open one, SUBGRAPHS every subgraph at every level with its current output.
+The pictures are always stretched, except normalized images and masks, and they change shortly after you stop editing.
+
+- Click a file to open it. Drag it onto the graph to add it there as a subgraph, or onto a Read File node to change its
+  file. Esc, or a drop elsewhere, leaves things as they are.
+- Click a subgraph to view it, double-click to open it.
+
+The pictures are kept in the `thumbs` folder next to the results. When the app starts it deletes the oldest ones above 200 MB.
 
 ## StarNet
 
-The app contains no StarNet. Get the command-line version yourself, press CHOOSE PROGRAM on a StarNet node, then
-RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result merges
-by itself. Mix, mask and output (starless or stars) change without a new run.
+The app contains no StarNet. Install the command-line version of StarNet2 from <https://starnetastro.com/>. The app
+finds it in the PATH or in its usual folder, and a STARNET node says NO STARNET if there is none. CHOOSE PROGRAM takes
+another copy or an older version. Then press RUN. The image goes out and comes back as 16-bit TIFF, so it
+loses depth, and the node says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.
 
-StarNet has its own license: not open source, and for astrophotography only. Read it before use.
+StarNet has its own license: not open source, and for astrophotography only. STARNET2 LICENSE in the properties
+opens it. Read it before use.
 
-Results are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
+Results of StarNet and of baking are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
 The program's path is in `%APPDATA%\astrographics\settings.txt`. Set `ASTROGRAPHICS_DATA` to use another folder for both.
 Settings from when the app was called node-editor are copied once. Older results stay in the old folder, because projects
 link to them there.
@@ -132,6 +196,7 @@ The ` key moves to it. The console shows every edit as a command, and each can b
     import "D:\images\m42.tif"
     into
     up
+    clear
 
 ## How it works
 
@@ -144,13 +209,14 @@ its own controls if it has any. `src/application` is the app around them, and kn
 | `math.rs` | Formulas that nodes, engine and window share |
 | `graph/doc.rs` | Graph, graph commands with undo, cache keys |
 | `graph/expr.rs` | Pixel Math parser, with a CPU evaluator and a WGSL translation |
-| `graph/merge.rs` | Subgraphs, their levels, merged nodes, and the flat graph the engine gets |
+| `graph/merge.rs` | Subgraphs, their levels, baked nodes, and the flat graph the engine gets |
 | `graph/project.rs`, `settings.rs` | Project files (version 4; older ones are converted when opened), and what the app remembers on this computer |
 | `app.rs`, `app/*.rs` | The window: files, panels, sizes, scripted runs |
 | `engine/*.rs` | Cooks on two threads (viewer and export): `cook.rs` makes a node's result, `cache.rs` keeps it, `gpu.rs` runs it |
 | `engine/kernels.rs`, `*.wgsl` | Puts the nodes' code into shaders, and the passes that several nodes use |
 | `engine/stars.rs`, `starnet.rs` | Star detection and star masks on the CPU; runs the user's StarNet |
-| `io/image_io.rs` | TIFF and FITS |
+| `io/image_io.rs` | TIFF, FITS, PNG and JPG |
+| `thumbs.rs`, `app/strip.rs` | Pictures for the filmstrip, and the filmstrip |
 | `ui/graph_view.rs`, `canvas.rs` | Node canvas |
 | `ui/viewer.rs` | Image view, A/B and AOI |
 | `ui/props.rs`, `slider.rs`, `plots.rs` | Draws the parameters; curves, wheels and frames for the nodes' own controls |
@@ -202,6 +268,7 @@ single submission: that panics when another thread polls at the same moment.
 | Option | Effect |
 | --- | --- |
 | `--play script.txt` | Feeds scripted mouse and key input to the app and saves screenshots. Repeat it to play more scripts in the same window, which stays behind the others. See `src/application/play.rs` |
+| `--windows` | With `--play`, opens copies of panels as real windows and takes pictures of them too |
 | `--make-sample out.tif` | Writes a synthetic 6000 x 4000 RGB 32-bit float TIFF (288 MB) |
 | `--bench --size 2560x1440 --scale 1 --report out.txt` | Runs the scripted benchmark at 2560 x 1440 (about 40 s) and writes the results |
 | `--nodes 200` | A chain of that many nodes for `--bench`, instead of 50 nodes in branches |
@@ -256,8 +323,8 @@ Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and abou
 These nodes of the design do not exist yet:
 
 - for a later astro pass: SPCC, plate solving, align to a reference node. Stacking is not planned.
-- local histogram equalization (CLAHE), HDR multiscale, dehaze, LUT, gradient map, lens profiles and chromatic aberration,
-  radial and lens blur, free convolution kernels, synthetic stars, diffraction spikes, the DATA group, switches, retouching.
+- more of the design's menus: for example Orton, halation, smart sharpen, selective color, color wheels. Ask for them.
 
-The disabled items arrive with their milestones. StarNet was tested only with a stand-in program so far.
+The disabled items arrive with their milestones. The app finds StarNet2 2.6.2, but runs were
+tested only with a stand-in program so far.
 Compressed FITS does not load.

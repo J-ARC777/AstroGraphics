@@ -6,26 +6,28 @@ use std::time::Instant;
 
 use eframe::{egui_wgpu, wgpu};
 use egui::{
-    Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, Frame, Key, Margin, Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportId,
+    pos2, vec2,
 };
 
 use crate::Args;
 use crate::application::bench::Bench;
 use crate::application::cli::{self, Line};
+use crate::application::engine::starnet;
 use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::application::graph::doc::{
-    Channels, Depths, Doc, Edit, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
+    Channels, Depths, Doc, Edit, Frozen, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
 };
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
-use crate::application::menus::{Cmd, MENUS, NODES, SHORTCUTS};
+use crate::application::menus::{Cmd, MENUS, NODES, POPS};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
 use crate::application::settings::{Settings, USUAL_SCALE};
-use crate::application::spec::{self, Behind, Class, Ty};
+use crate::application::spec::{Behind, Class, Ty};
 use crate::application::ui::graph_view::{Ghost, Graph, Node, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
 use crate::application::ui::search::{Did, Search};
@@ -34,11 +36,14 @@ use crate::application::ui::viewer::{self, Compare, Layout, Mode, Stretch, View}
 use crate::application::win;
 
 mod files;
+mod keys_window;
 mod panels;
 mod script;
 mod sizes;
+mod strip;
 
 use sizes::*;
+use strip::Strip;
 
 pub struct App {
     gpu: egui_wgpu::RenderState,
@@ -47,6 +52,8 @@ pub struct App {
     doc: Doc,
     /// The subgraphs one is in: numbers from the main graph inwards.
     path: Vec<NodeId>,
+    /// The graphs with a tab. The first one is the main graph.
+    tabs: Vec<Tab>,
     /// The graph on the canvas: a copy of the one at `path`.
     level: Doc,
     live: Live,
@@ -92,12 +99,19 @@ pub struct App {
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
+    /// The bypassed nodes at the last cook. When they change, HI may have to come down again.
+    skipped: Vec<NodeId>,
+    lower: bool,
     /// What went wrong, and whether it was in an export or a StarNet run. Those stay until the next try.
     errors: HashMap<Vec<NodeId>, (String, bool)>,
     /// Key of the pixels each Write node last exported.
     written: HashMap<NodeId, u64>,
     /// The last log line is an edit that the current gesture may still change.
     log_open: bool,
+    /// The console scrolls down to a new line.
+    log_grew: bool,
+    /// The node that gets another name, and what is typed so far. None before the first frame.
+    renaming: Option<(Vec<NodeId>, NodeId, Option<String>)>,
     /// Results of dialogs and file work on other threads, and how many are open.
     done: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
     busy: usize,
@@ -108,8 +122,14 @@ pub struct App {
     /// The project file, and the graph as it was last saved or opened.
     project: Option<PathBuf>,
     saved: Doc,
+    /// Baked nodes whose files were not there yet when the project was saved, so it does not link to them.
+    unlinked: usize,
+    /// Baked nodes whose files are being made, or could not be made.
+    baking: Vec<Frozen>,
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
+    /// The keyboard shortcuts window.
+    keys: keys_window::KeysWindow,
     /// Goes on once the project is saved.
     after_save: Option<Leave>,
     quitting: bool,
@@ -122,6 +142,13 @@ pub struct App {
     channels: HashMap<NodeId, u32>,
     /// The same for the bit depth of the files they come from.
     depths: HashMap<NodeId, &'static str>,
+    /// The StarNet2 program, and whether somebody has looked for it.
+    starnet: Option<starnet::Program>,
+    starnet_sought: bool,
+    /// What was viewed at each level. The last one is viewed now.
+    views: HashMap<Vec<NodeId>, Vec<NodeId>>,
+    /// The selected node that Preview Selected has dealt with.
+    followed: Option<NodeId>,
     /// How long the last StarNet run of a node took, in seconds.
     took: HashMap<NodeId, f32>,
     /// A node that was added before it had an image to show.
@@ -140,7 +167,26 @@ pub struct App {
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
     show: [bool; 3], // filmstrip, properties, console
+    /// Only the graph shows. These panels come back after that.
+    graph_only: Option<[bool; 3]>,
+    /// The image fills the window. The view that comes back after that.
+    full: Option<View>,
+    /// When F went down, in the time of egui. Held long enough, it fills the window with the image.
+    /// The window in which Space is held.
+    space_down: Option<ViewportId>,
+    peek: bool,
+    /// Which panels have a copy in a window of its own, see `POPS`. The image and the graph are moved and
+    /// zoomed there on their own.
+    pops: [bool; POPS.len()],
+    pop_view: View,
+    /// A script wants pictures of these windows too, next to this file.
+    pop_shot: Option<PathBuf>,
+    pop_graph: Graph,
+    /// The window with the menu for new nodes.
+    search_in: ViewportId,
     graph_rect: Rect,
+    image_rect: Rect,
+    strip: Strip,
     bench: Option<Bench>,
     play: Option<Play>,
     args: Args,
@@ -161,6 +207,13 @@ struct Live {
     stale: HashSet<Vec<NodeId>>,
 }
 
+/// A graph that is a click away, and how one last looked at it: its zoom, and where it was.
+#[derive(Clone, Default)]
+struct Tab {
+    path: Vec<NodeId>,
+    view: Option<(f32, Vec2)>,
+}
+
 fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
     path.iter().copied().chain([id]).collect()
 }
@@ -177,6 +230,8 @@ enum Pick {
     },
     Project,
     SaveProject,
+    /// A color lookup table for the node at this path.
+    Lut(Vec<NodeId>),
     /// The StarNet program; then runs a node.
     StarNet(Option<Vec<NodeId>>),
 }
@@ -187,6 +242,7 @@ enum Done {
     Dismissed,
     Listed(Vec<PathBuf>),
     Info(PathBuf, Option<image_io::Info>),
+    StarNet(Option<starnet::Program>),
     Saved(PathBuf, Doc),
     Loaded(PathBuf, Doc),
     Failed(String),
@@ -213,12 +269,16 @@ struct Cli {
     focus: bool,
 }
 
-const WELCOME: &str = "Drop a TIFF or FITS image here, or press Ctrl+O. It gets a subgraph of its own";
+const WELCOME: &str = "Drop an image here, or press Ctrl+O. It gets a subgraph of its own";
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: Args) -> Self {
         theme::apply(&cc.egui_ctx);
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        // Scripts count on the usual places.
+        settings.graph_first &= args.play.is_empty() && !args.bench;
+        let graph_first = settings.graph_first;
+        cc.egui_ctx.set_embed_viewports(!args.play.is_empty() && !args.windows); // scripts stay in one window
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false); // it has commands of its own, and is remembered
         cc.egui_ctx.set_zoom_factor(args.scale.unwrap_or(settings.scale));
         let gpu = cc.wgpu_render_state.clone().expect("started with the wgpu renderer");
@@ -245,27 +305,30 @@ impl App {
         }));
         let ctx = cc.egui_ctx.clone();
         let wake = Arc::new(move || ctx.request_repaint());
+        let strip = Strip::new(settings.thumbs.clone(), wake.clone());
         let mut app = Self {
             engine: Engine::new(gpu.device.clone(), gpu.queue.clone(), budget, wake, gate.clone()),
             gate,
             size: [0; 2],
             doc: match args.nodes {
-                _ if !args.bench => Doc::blank(),
+                _ if !args.bench => Doc::default(),
                 Some(n) => Doc::long(n),
                 None => Doc::fifty(),
             },
             path: vec![],
+            tabs: vec![Tab::default()],
             level: Doc::default(),
             live: Live::default(),
             settings,
-            sizes: Sizes::default(),
+            keys: Default::default(),
+            sizes: if graph_first { Sizes::graph_first() } else { Sizes::default() },
             history: History::default(),
             status: Status::default(),
             shown: None,
             part: None,
             reference: None,
             stars: None,
-            layout: Layout::default(),
+            layout: Layout { tight: graph_first, ..Default::default() },
             split: Compare::Wipe,
             against: None,
             summary: None,
@@ -281,12 +344,18 @@ impl App {
             looked: None,
             subject: Default::default(),
             restretch: true,
+            skipped: vec![],
+            lower: false,
             errors: HashMap::new(),
             written: HashMap::new(),
             log_open: false,
+            log_grew: false,
+            renaming: None,
             folder: Default::default(),
             project: None,
             saved: Doc::default(),
+            unlinked: 0,
+            baking: vec![],
             asking: None,
             after_save: None,
             quitting: false,
@@ -296,6 +365,10 @@ impl App {
             channels: HashMap::new(),
             depths: HashMap::new(),
             took: HashMap::new(),
+            starnet: None,
+            starnet_sought: false,
+            views: HashMap::new(),
+            followed: None,
             fresh: None,
             tab: false,
             cli: Cli::default(),
@@ -315,6 +388,17 @@ impl App {
             memory_at: Instant::now(),
             log: vec![],
             show: [true; 3],
+            graph_only: None,
+            full: None,
+            space_down: None,
+            peek: false,
+            pops: [false; POPS.len()],
+            pop_view: View { copy: true, ..View::start() },
+            pop_graph: Graph::new(None),
+            pop_shot: None,
+            search_in: ViewportId::ROOT,
+            image_rect: Rect::NOTHING,
+            strip,
             graph_rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 300.0)),
             bench: args.bench.then(Bench::new),
             play: (!args.play.is_empty()).then(|| Play::load(&args.play.remove(0))),
@@ -328,6 +412,7 @@ impl App {
             app.stretch.mode = Mode::Autostretch; // as it always was measured
         } else {
             app.graph.select(app.doc.viewed);
+            app.seek_starnet(&cc.egui_ctx);
         }
         match app.args.file.clone() {
             // The benchmark graphs have their own Read File node.
@@ -340,6 +425,7 @@ impl App {
 
     fn log(&mut self, text: String, color: Color32) {
         self.log_open = false;
+        self.log_grew = true;
         self.log.push((win::clock(), text, color));
         if self.log.len() > 2000 {
             self.log.drain(..500);
@@ -352,6 +438,7 @@ impl App {
         while self.doc.level(&self.path).is_none() {
             self.path.pop();
         }
+        self.tabs.retain(|t| t.path.is_empty() || self.doc.group_at(&t.path).is_some());
         self.level = self.doc.level(&self.path).unwrap().clone();
         // Inside, the output shows until somebody views another node.
         self.level.viewed = self.level.viewed.or(self.doc.group_at(&self.path).map(|g| g.out));
@@ -371,7 +458,35 @@ impl App {
             (seen, places) = (Arc::new(doc), all);
         }
         self.live = Live { flat, seen, places, stale };
+        let past = self.views.entry(self.path.clone()).or_default();
+        if let Some(now) = self.level.viewed.filter(|v| past.last() != Some(v)) {
+            past.push(now);
+            if past.len() > 100 {
+                past.remove(0);
+            }
+        }
         self.foretell();
+        self.store_bakes();
+    }
+
+    /// Has the pixels of new baked nodes written to files.
+    fn store_bakes(&mut self) {
+        self.baking.retain(|f| f.file().is_none());
+        let mut new: Vec<(NodeId, Frozen)> = vec![];
+        for (path, flat) in &self.live.places.at {
+            let (id, above) = path.split_last().unwrap();
+            let node = self.doc.level(above).and_then(|d| d.nodes.get(id));
+            let Some(f) = node.and_then(|n| n.unstored()) else { continue };
+            if !self.baking.iter().chain(new.iter().map(|n| &n.1)).any(|b| b.same(f)) {
+                new.push((*flat, f.clone()));
+            }
+        }
+        new.sort_by_key(|n| n.0);
+        for (flat, f) in new {
+            self.engine.bake(self.live.seen.clone(), flat, f.clone(), self.settings.results.clone());
+            self.baking.push(f);
+            self.status = self.engine.status();
+        }
     }
 
     /// Works out how many channels each node will have.
@@ -410,11 +525,41 @@ impl App {
     /// Shows another level of the graph.
     fn go(&mut self, path: Vec<NodeId>, select: Option<NodeId>) {
         self.history.end_gesture();
+        self.switch(path);
+        self.graph.select(select.or(self.level.viewed));
+        self.close_menu();
+    }
+
+    /// Puts another level on the canvas, the way it was left. It gets a tab if it has none.
+    fn switch(&mut self, path: Vec<NodeId>) {
+        let g = &self.graph;
+        let view = (!g.fit).then_some((g.zoom, g.pan));
+        self.tabs.iter_mut().filter(|t| t.path == self.path).for_each(|t| t.view = view);
+        self.add_tab(path.clone());
         self.path = path;
         self.refresh();
-        self.graph.select(select.or(self.level.viewed));
-        self.graph.fit = true;
-        self.close_menu();
+        let view = self.tabs.iter().find(|t| t.path == self.path).and_then(|t| t.view);
+        self.graph.fit = view.is_none();
+        if let Some(view) = view {
+            (self.graph.zoom, self.graph.pan) = view;
+        }
+    }
+
+    fn add_tab(&mut self, path: Vec<NodeId>) {
+        if !self.tabs.iter().any(|t| t.path == path) {
+            self.tabs.push(Tab { path, view: None });
+        }
+    }
+
+    /// The graph itself stays.
+    fn close_tab(&mut self, at: usize) {
+        if at > 0 && at < self.tabs.len() {
+            if self.tabs[at].path == self.path {
+                let to = self.tabs[at - 1].path.clone();
+                self.go(to, None);
+            }
+            self.tabs.remove(at);
+        }
     }
 
     /// Closes the Tab menu and forgets the node or wire that waits for its place.
@@ -424,11 +569,22 @@ impl App {
 
     /// Opens a subgraph on the canvas.
     fn enter(&mut self, id: NodeId) {
-        if self.level.nodes.get(&id).is_some_and(|n| n.group.is_some()) {
-            self.go(join(&self.path, id), None);
+        if self.is_baked(id) {
+            self.log("error a baked image has no graph to open; unpack it first".into(), ERROR);
+        } else if self.level.nodes.get(&id).is_some_and(|n| n.group.is_some()) {
+            let path = join(&self.path, id);
+            // What the subgraph makes shows first, whatever was viewed in it before.
+            if let Some(end) = self.doc.group_at(&path).map(|g| g.out) {
+                self.history.look(&mut self.doc, &path, end);
+            }
+            self.go(path, None);
         } else {
             self.log("error select a subgraph to open it".into(), ERROR);
         }
+    }
+
+    fn is_baked(&self, id: NodeId) -> bool {
+        self.level.nodes.get(&id).is_some_and(|n| n.group.is_some() && n.is_merged())
     }
 
     /// Goes back out of a subgraph.
@@ -446,16 +602,40 @@ impl App {
     /// Everything that changes the graph goes through here.
     fn edit_at(&mut self, path: Vec<NodeId>, edit: Edit) -> bool {
         use Edit::*;
-        let path = if matches!(edit, Import(_)) { vec![] } else { path };
+        let path = if matches!(edit, Import(_, None)) { vec![] } else { path };
         let here = path == self.path;
+        let edit = match edit {
+            // Where several outputs leave the nodes, the last one named counts: what one sees, or else the
+            // node that was selected last. Write nodes stay outside.
+            Merge { ids, bake: true } if here && matches!(ids[..], [id] if self.is_baked(id)) => {
+                self.log("error this node is a baked image already".into(), ERROR);
+                return false;
+            }
+            Merge { mut ids, bake } if here => {
+                let write = |i: &NodeId| self.level.nodes.get(i).is_some_and(|n| n.kind == Kind::Write);
+                if !ids.iter().all(write) {
+                    ids.retain(|i| !write(i));
+                }
+                let seen = [self.graph.selected, self.level.viewed];
+                for id in seen.into_iter().flatten() {
+                    if let Some(at) = ids.iter().position(|i| *i == id) {
+                        let id = ids.remove(at);
+                        ids.push(id);
+                    }
+                }
+                Merge { ids, bake }
+            }
+            e => e,
+        };
         if here && self.colors_a_mask(&edit) {
             self.log(format!("error {}", crate::application::ui::graph_view::NO_MASK), ERROR);
             return false;
         }
+        let folds = matches!(edit, Merge { bake: false, .. } | Add { kind: Kind::Group, .. } | Import(..));
         let added = here
             && matches!(
                 edit,
-                Add { .. } | Insert { .. } | Place { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(_)
+                Add { .. } | Insert { .. } | Place { .. } | Stretch { .. } | Duplicate(_) | Merge { .. } | Import(..)
             );
         // A new node is shown as soon as it has an image.
         let new = here && matches!(edit, Add { .. } | Insert { .. } | Place { .. });
@@ -490,6 +670,13 @@ impl App {
         if added {
             self.graph.select(self.level.last_added());
         }
+        // A new subgraph gets a tab.
+        if folds && let Some(id) = self.doc.level(&path).and_then(|d| d.last_added()) {
+            let path = join(&path, id);
+            if self.doc.group_at(&path).is_some() {
+                self.add_tab(path);
+            }
+        }
         if let Some(before) = before {
             let new: Vec<_> = self.level.nodes.keys().copied().filter(|i| !before.contains(i)).collect();
             if !new.is_empty() {
@@ -523,6 +710,7 @@ impl App {
             Cmd::StepForward => self.step(false),
             Cmd::Help => cli::help().into_iter().for_each(|l| self.log(l, QUIET)),
             Cmd::Syntax => expr::syntax().into_iter().for_each(|l| self.log(l, QUIET)),
+            Cmd::Keys => self.keys.open ^= true,
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::Export => {
                 let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
@@ -582,14 +770,13 @@ impl App {
                 self.graph.select_all(self.level.nodes.keys().copied().filter(linked));
             }
             Cmd::ApplyView => {
-                if let Some(after) = self.level.viewed.filter(|_| self.shown.is_some()) {
-                    if !self.stretch.linked {
-                        self.log("warn  the node uses one curve for all channels".into(), WARN);
-                    }
-                    if self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() }) {
-                        // Or the image would be stretched twice.
-                        self.stretch.mode = Mode::Linear;
-                    }
+                if let Some(after) = self.level.viewed.filter(|_| self.shown.is_some())
+                    && self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() })
+                    // Or the image would be stretched twice. Where it is known to be linear, the view finds out
+                    // by itself that it no longer is.
+                    && self.linear(after) != Some(true)
+                {
+                    self.stretch.mode = Mode::Linear;
                 }
             }
             Cmd::Add(kind) => {
@@ -597,11 +784,11 @@ impl App {
             }
             Cmd::View | Cmd::Bypass | Cmd::Freeze => {
                 if let Some(id) = selected {
-                    self.edit(match cmd {
-                        Cmd::View => Edit::View(id),
-                        Cmd::Bypass => Edit::Bypass(id),
-                        _ => Edit::Freeze(id),
-                    });
+                    match cmd {
+                        Cmd::View => self.toggle_view(id),
+                        Cmd::Bypass => _ = self.edit(Edit::Bypass(id)),
+                        _ => _ = self.edit(Edit::Freeze(id)),
+                    }
                 }
             }
             Cmd::Template => selected.into_iter().for_each(|id| self.template(id)),
@@ -609,16 +796,48 @@ impl App {
             Cmd::Up => self.leave_level(),
             Cmd::Arrow(dx, 0) if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) => self.step(dx < 0),
             Cmd::Arrow(dx, dy) => self.graph.walk(dx, dy),
-            Cmd::Cook => {
+            Cmd::Clear => self.log.clear(),
+            Cmd::Reload => {
                 self.files.clear();
+                self.strip.thumbs.forget();
                 self.asked = None; // also notices files that changed on disk
                 self.refresh();
             }
+            Cmd::Channel(by) => {
+                self.layout.channel = (self.layout.channel as i8 + by).rem_euclid(4) as usize;
+            }
+            Cmd::NewGraph => {
+                if self.edit_at(vec![], Edit::Add { kind: Kind::Group, pos: self.free_place() })
+                    && let Some(id) = self.doc.last_added()
+                {
+                    self.go(vec![id], None);
+                }
+            }
+            Cmd::Layout(graph_first) => {
+                self.settings.graph_first = graph_first;
+                if let Err(e) = self.settings.save() {
+                    self.log(format!("error {e}"), ERROR);
+                }
+                self.reset_layout(ctx);
+                (self.view.fit, self.graph.fit) = (true, true);
+            }
+            Cmd::FitGraph => self.graph.fit = true,
+            Cmd::Rename => self.renaming = selected.map(|id| (self.path.clone(), id, None)),
+            Cmd::Pop(i) => self.pops[i] ^= true,
+            Cmd::FullImage => self.fill_window(self.full.is_none()),
+            Cmd::FullGraph => match self.graph_only.take() {
+                Some(show) => self.show = show,
+                None => self.graph_only = Some(std::mem::take(&mut self.show)),
+            },
+            Cmd::Cancel if self.full.is_some() => self.fill_window(false),
             Cmd::Cancel => self.engine.cancel(),
             Cmd::Exit => self.leave(ctx, Leave::Exit),
-            Cmd::Linked => {
-                self.stretch.linked ^= true;
-                self.changed_at = Some(self.frame_start);
+            Cmd::PreviewSelected => {
+                self.settings.preview_selected ^= true;
+                if let Err(e) = self.settings.save() {
+                    self.log(format!("error {e}"), ERROR);
+                }
+                self.followed = None;
             }
             Cmd::ZoomIn => self.view.set_zoom(self.view.zoom * 1.25, Vec2::ZERO),
             Cmd::ZoomOut => self.view.set_zoom(self.view.zoom / 1.25, Vec2::ZERO),
@@ -627,23 +846,34 @@ impl App {
             Cmd::Filmstrip => self.show[0] ^= true,
             Cmd::Properties => self.show[1] ^= true,
             Cmd::Console => self.show[2] ^= true,
-            Cmd::ResetLayout => {
-                (self.show, self.sizes) = ([true; 3], Sizes::default());
-                ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
-            }
+            Cmd::ResetLayout => self.reset_layout(ctx),
             Cmd::Scale(by) => {
                 let now = ctx.zoom_factor();
                 let to = if by == 0 { USUAL_SCALE } else { now + by as f32 * 0.05 };
                 match self.settings.set_scale(to) {
                     Ok(scale) => {
                         ctx.set_zoom_factor(scale);
-                        self.log(format!("interface size {:.0}%", scale * 100.0), TEXT);
+                        self.log(format!("zoom {:.0}%", scale * 100.0), TEXT);
                     }
                     Err(e) => self.log(format!("error {e}"), ERROR),
                 }
             }
         }
         ctx.request_repaint();
+    }
+
+    /// The panels of the chosen layout, in their usual sizes.
+    fn reset_layout(&mut self, ctx: &egui::Context) {
+        let sizes = if self.settings.graph_first { Sizes::graph_first() } else { Sizes::default() };
+        (self.show, self.sizes, self.graph_only) = ([true; 3], sizes, None);
+        ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
+        self.layout.tight = self.settings.graph_first;
+    }
+
+    /// Below everything in the main graph.
+    fn free_place(&self) -> egui::Pos2 {
+        let low = self.doc.nodes.values().map(|n| n.pos.y).fold(-70.0, f32::max);
+        pos2(24.0, low + 150.0)
     }
 
     /// Turns a compare mode on, or off if it is on.
@@ -668,11 +898,60 @@ impl App {
     /// After an undo or redo: goes to the level where it happened, so that it can be seen.
     fn show_step(&mut self, path: Vec<NodeId>) {
         let moved = path != self.path;
-        self.path = path;
-        self.refresh();
+        self.switch(path);
         if moved {
-            self.graph.fit = true;
             self.graph.select(self.level.viewed);
+        }
+    }
+
+    /// V shows a node, and on the viewed node it goes back to the one before.
+    fn toggle_view(&mut self, id: NodeId) {
+        self.followed = self.graph.selected; // the flag counts more than the selection
+        if self.level.viewed != Some(id) {
+            self.edit(Edit::View(id));
+            return;
+        }
+        let past = self.views.entry(self.path.clone()).or_default();
+        past.pop();
+        let mut before = None;
+        while let Some(last) = past.pop() {
+            if last != id && self.level.nodes.get(&last).is_some_and(|n| n.output().is_some() && !n.bypass) {
+                before = Some(last);
+                break;
+            }
+        }
+        // With no view before it, V goes to what feeds the node, so that it always turns the view off.
+        let feeds = || {
+            let n = self.level.nodes.get(&id)?;
+            let shows = |i: &NodeId| self.level.nodes.get(i).is_some_and(|f| f.output().is_some() && !f.bypass);
+            self.level.behind(id).filter(shows).or_else(|| n.inputs.iter().flatten().copied().find(shows))
+        };
+        match before.or_else(feeds) {
+            Some(other) => _ = self.edit(Edit::View(other)),
+            None => {
+                self.views.entry(self.path.clone()).or_default().push(id);
+                self.log("nothing feeds this node, so there is nothing else to view".into(), QUIET);
+            }
+        }
+    }
+
+    /// With Preview Selected, views a node that was just selected. That is no step to undo.
+    fn follow_selection(&mut self) {
+        let picked = std::mem::take(&mut self.graph.picked);
+        if !picked && self.graph.selected == self.followed {
+            return;
+        }
+        self.followed = self.graph.selected;
+        let shows = |id: &NodeId| {
+            let image = matches!(self.level.nodes.get(id).and_then(|n| n.output()), Some(Ty::Image | Ty::Mask));
+            // Viewing a bypassed node would turn it on again, and a click must not do that.
+            let on = self.level.nodes.get(id).is_some_and(|n| !n.bypass);
+            image && on && self.level.has_image(*id) && self.level.viewed != Some(*id)
+        };
+        if let Some(id) = self.followed.filter(|_| self.settings.preview_selected).filter(shows) {
+            self.history.look(&mut self.doc, &self.path, id);
+            self.refresh();
+            self.ctx.request_repaint();
         }
     }
 
@@ -727,9 +1006,9 @@ impl App {
         self.against = Some(nodes[to].clone()).filter(|p| self.usual_reference().as_ref() != Some(p));
     }
 
-    /// The selected node and its input, if it can show a region.
+    /// The viewed node and its input, if it can show a region.
     fn region_nodes(&self) -> Option<(NodeId, NodeId)> {
-        let id = self.graph.selected?;
+        let id = self.level.viewed?;
         self.level.nodes.get(&id).filter(|n| n.kind.previews())?;
         Some((id, self.level.before(id)?))
     }
@@ -801,10 +1080,16 @@ impl App {
         if several {
             self.go(vec![], None); // where all of them show
         }
+        // Maybe it was installed in the meantime.
+        let back = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
+        if back && self.starnet.is_none() && self.starnet_sought && !self.args.bench {
+            self.seek_starnet(ctx);
+        }
         while let Some(m) = self.engine.poll() {
             self.receive(m);
         }
         self.status = self.engine.status();
+        self.strip.thumbs.poll(ctx);
     }
 
     fn receive(&mut self, m: Msg) {
@@ -850,6 +1135,8 @@ impl App {
                 // A mask says nothing about the stretch of the images around it.
                 if std::mem::take(&mut self.restretch) && !self.stretch.masks[0] {
                     self.stretch.reset(&s.stats);
+                } else if std::mem::take(&mut self.lower) && !self.stretch.masks[0] {
+                    self.stretch.lower(&s.stats);
                 }
                 self.summary = Some(s);
             }
@@ -857,7 +1144,7 @@ impl App {
                 let path = self.live.places.place.get(&node).cloned().unwrap_or(vec![node]);
                 let (id, above) = path.split_last().unwrap();
                 let found = self.doc.level(above).and_then(|d| d.nodes.get(id));
-                let name = found.map_or("merged node", |n| &n.name).to_owned();
+                let name = found.map_or("baked node", |n| &n.name).to_owned();
                 self.log(format!("error {name}: {text}"), ERROR);
                 if !export {
                     (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
@@ -885,7 +1172,16 @@ impl App {
                 self.plotting = false;
             }
             Msg::Plot { .. } => {}
+            Msg::Thumb { key, picture } => self.got_thumb(key, picture),
             Msg::Cancelled(what) => self.log(format!("{what} cancelled"), WARN),
+            Msg::Baked { node, frozen, path, seconds } => {
+                let at = self.live.places.place.get(&node);
+                let name = at.and_then(|p| self.doc.level(&p[..p.len() - 1])?.nodes.get(p.last()?));
+                let name = name.map_or("node".into(), |n| n.name.to_lowercase());
+                self.log(format!("bake {name} · 32F · {} · {seconds:.2} s", path.display()), TEXT);
+                frozen.store(path);
+                self.baking.retain(|f| f.file().is_none());
+            }
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
                 self.log(format!("write {} · {seconds:.2} s", path.display()), TEXT);
@@ -911,6 +1207,18 @@ impl App {
             // What is there stays until the answer comes, so that nothing flickers.
             (self.plotted, self.plotting) = (Some(key), true);
             self.engine.plot(self.live.seen.clone(), id, key);
+        }
+    }
+
+    /// An image that was stretched already needs no stretch in the view. Waits until that image is there.
+    fn follow_data(&mut self) {
+        let Some((id, _)) = self.target().filter(|_| self.shown.is_some() && self.waiting.is_none()) else { return };
+        let done = is_linear(&self.live.seen, id, &|n| self.file_linear(n)) == Some(false);
+        if std::mem::replace(&mut self.stretch.normalized, done) != done && self.stretch.mode == Mode::Autostretch {
+            if let Some(s) = &self.summary {
+                self.stretch.reset(&s.stats);
+            }
+            self.changed_at = Some(self.frame_start);
         }
     }
 
@@ -949,6 +1257,16 @@ impl App {
             self.hint = WELCOME.into();
             return;
         }
+        // Nothing comes into this subgraph yet. That is no mistake.
+        if flat
+            .chain(id)
+            .last()
+            .is_some_and(|i| flat.nodes[i].kind == Kind::Input && flat.nodes[i].inputs.iter().all(|i| i.is_none()))
+        {
+            (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
+            self.hint = "Nothing comes in yet. Press Tab to add a Read File, or connect the subgraph".into();
+            return;
+        }
         // Merging gives the viewed pixels to another node. The view must not jump then.
         if self.asked.is_some_and(|a| a.1 == want.1) && self.subject.0.is_some() {
             self.subject.0 = Some(id);
@@ -957,6 +1275,9 @@ impl App {
         let subject = (Some(id), files);
         let fresh = self.shown.is_none() || self.subject != subject;
         self.restretch |= self.subject != subject;
+        let skipped: Vec<NodeId> = flat.nodes.iter().filter(|n| n.1.bypass).map(|n| *n.0).collect();
+        self.lower |= skipped != self.skipped;
+        self.skipped = skipped;
         self.subject = subject;
         // Opening a file or another node is no slider move.
         let at = (!fresh).then_some(self.frame_start);
@@ -997,10 +1318,10 @@ impl App {
                 };
             }
             if n.is_merged() {
-                detail = format!("MERGED · {detail}");
+                detail = format!("BAKED · {detail}");
             }
             let mut tip = format!("{}\n{detail}", n.name);
-            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Input)) {
+            if let Some(c) = cooked.filter(|_| !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
                 let about = if c.shared { "about " } else { "" };
                 tip += &format!("\nlast took {about}{:.0} ms", c.ms);
             }
@@ -1018,6 +1339,7 @@ impl App {
             if n.kind == Kind::StarNet && n.result.is_none() {
                 state = State::DepthWarn;
             }
+            let no_tool = n.kind == Kind::StarNet && self.starnet_sought && self.starnet.is_none();
             if n.is_merged() {
                 state = State::Merged;
             }
@@ -1025,7 +1347,14 @@ impl App {
                 state = State::Stale;
             }
             let empty = n.kind == Kind::Read && n.path().as_os_str().is_empty(); // it waits for a file
-            if let Some(e) = error(&path).filter(|_| !empty) {
+            if no_tool {
+                state = State::NoTool;
+                if n.result.is_none() {
+                    detail = "the StarNet2 program was not found".into();
+                }
+                tip += "\nStarNet2 was not found. The properties say how to get it.";
+            }
+            if let Some(e) = error(&path).filter(|_| !empty && !no_tool) {
                 tip = format!("{}\n{e}", n.name);
                 (state, detail) = (State::Error, e.clone());
             }
@@ -1043,20 +1372,26 @@ impl App {
                 name: n.name.clone(),
                 detail,
                 depth: match n.kind {
-                    Kind::Write if n.inputs[0].is_some() => n.depth(self.depths.get(&flat).copied()),
+                    Kind::Write if n.inputs[0].is_some() => match target(&self.live.flat, id) {
+                        Some(p) => image_io::holds(&p, n.depth(self.depths.get(&flat).copied())),
+                        None => n.depth(self.depths.get(&flat).copied()),
+                    },
                     _ if n.output() == Some(Ty::Image) => self.depths.get(&flat).copied().unwrap_or(""),
                     _ => "",
                 },
                 class: if n.is_merged() { Class::Buffer } else { n.kind.class() },
                 state,
                 inputs: n.sockets(),
-                output: n.output(),
+                output: n.output().or(n.is_data().then_some(Ty::Data)),
                 channels: self.channels.get(&flat).copied(),
                 tip,
                 bypass: n.bypass,
                 freeze: n.frozen.is_some(),
                 holds: n.group.is_some() || n.result.is_some(),
                 group: n.group.is_some(),
+                bound: n.binds.len(),
+                colors: n.kind.spec().only_color,
+                letters: n.kind == Kind::Blend,
             }
         };
         let nodes = self.level.nodes.iter().map(node).collect();
@@ -1065,21 +1400,89 @@ impl App {
             let from = n.inputs.iter().enumerate().filter_map(|(k, f)| Some((k, *index.get(&(*f)?)?)));
             from.map(move |(input, from)| Wire { from, to, input })
         });
+        let binds = self.level.nodes.iter().flat_map(|(id, n)| n.binds.iter().map(|b| (b.from, *id)));
+        let mut links: Vec<(usize, usize)> = binds.filter_map(|(a, b)| Some((*index.get(&a)?, index[&b]))).collect();
+        links.sort();
+        links.dedup();
+        self.graph.links = links;
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
         self.graph.viewed = self.level.viewed;
+        self.graph.grid = self.settings.grid / 100.0;
         self.graph.out = self.doc.group_at(&self.path).map(|g| g.out);
         let reference = self.reference_path();
         // Outside a subgraph that has it, the subgraph carries the flag.
         self.graph.template = reference.and_then(|p| p.strip_prefix(self.path.as_slice())?.first().copied());
         self.graph.keep(|id| self.level.nodes.contains_key(id));
+        if self
+            .graph
+            .bind
+            .is_some_and(|(a, b, _)| !self.level.nodes.contains_key(&a) || !self.level.nodes.contains_key(&b))
+        {
+            self.graph.bind = None;
+        }
+    }
+
+    /// Fills the window with the image, or shows everything again.
+    fn fill_window(&mut self, on: bool) {
+        if on && self.full.is_none() {
+            self.full = Some(std::mem::replace(&mut self.view, View::start()));
+        } else if !on && let Some(view) = self.full.take() {
+            self.view = view;
+        }
+    }
+
+    /// While Space is held, the image fills the window.
+    fn hold_space(&mut self, ctx: &egui::Context) {
+        let pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
+        if pressed && self.space_down.is_none() {
+            self.space_down = Some(ctx.viewport_id());
+            self.peek = self.full.is_none();
+            self.fill_window(true);
+        }
+        if self.space_down == Some(ctx.viewport_id()) && !ctx.input(|i| i.key_down(Key::Space)) {
+            self.space_down = None;
+            if std::mem::take(&mut self.peek) {
+                self.fill_window(false);
+            }
+        }
+    }
+
+    /// The field for a node's new name, over the node. Enter takes it, and Esc or a click elsewhere does not.
+    fn rename_field(&mut self, ctx: &egui::Context) {
+        let Some((path, id, typed)) = self.renaming.take() else { return };
+        let Some(node) = self.level.nodes.get(&id).filter(|_| path == self.path) else { return };
+        let (first, mut text) = (typed.is_none(), typed.unwrap_or_else(|| node.name.clone()));
+        let at = self.graph_rect.min + self.graph.pan + node.pos.to_vec2() * self.graph.zoom;
+        let at = self.graph_rect.shrink(20.0).clamp(at);
+        let field = egui::Id::unique("rename node");
+        let frame = Frame::NONE.fill(theme::CHIP).stroke(egui::Stroke::new(1.0, theme::FOCUS)).inner_margin(6);
+        let area = egui::Area::new(field.with("area")).order(egui::Order::Foreground).fixed_pos(at);
+        let done = area.show(ctx, |ui| {
+            let edit = |ui: &mut Ui| ui.add(egui::TextEdit::singleline(&mut text).id(field).desired_width(260.0));
+            let r = frame.show(ui, edit).inner;
+            if first {
+                r.request_focus();
+                let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+                let [from, to] = [0, text.chars().count()].map(egui::text::CCursor::new);
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(from, to)));
+                state.store(ctx, field);
+            }
+            !first && !r.has_focus()
+        });
+        if !done.inner {
+            self.renaming = Some((path, id, Some(text)));
+        } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            self.history.end_gesture();
+            self.edit(Edit::Rename { id, name: text });
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.tab) {
             self.run(ctx, Cmd::AddNode);
         }
-        if self.search.is_some() || self.asking.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.search.is_some() || self.asking.is_some() || self.keys.listening() || ctx.egui_wants_keyboard_input() {
             return;
         }
         if let Some(ghost) = &mut self.graph.ghost {
@@ -1088,7 +1491,17 @@ impl App {
                 self.graph.ghost = None;
             }
         }
-        for &(m, k, cmd) in SHORTCUTS {
+        if self.graph.carried && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.graph.let_go();
+        }
+        if self.strip.carry.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.strip.carry = None;
+        }
+        if egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            egui::Popup::close_all(ctx);
+        }
+        self.hold_space(ctx);
+        for (m, k, cmd) in self.settings.keys.ordered() {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
                 self.run(ctx, cmd);
                 // The key must not also be typed into a field that just got the keyboard.
@@ -1107,6 +1520,15 @@ impl eframe::App for App {
             let first = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
             self.tab |= raw.events.iter().any(|e| is_tab(e) && first(e));
             raw.events.retain(|e| !is_tab(e));
+        }
+        // With Shift, a digit key arrives as the sign that it types, which differs from country to country.
+        for e in &mut raw.events {
+            if let egui::Event::Key { key, physical_key: Some(p), modifiers, .. } = e
+                && modifiers.shift
+                && matches!(p, Key::Num1 | Key::Num2)
+            {
+                *key = *p;
+            }
         }
         self.frame_start = Instant::now();
         // The frame before this one is out, so its size is safe for the engine.
@@ -1148,7 +1570,9 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.run_bench(&ctx, dt, frame.info().cpu_usage.map(|s| s * 1e3));
         self.run_screenshot(&ctx);
+        self.follow_selection();
         self.request();
+        self.follow_data();
         self.look_at_files(&ctx);
         self.fill_canvas();
         if self.memory_at.elapsed().as_secs() >= 2 {
@@ -1160,88 +1584,262 @@ impl eframe::App for App {
 
         let bar = |fill| Frame::NONE.fill(fill).inner_margin(Margin::symmetric(10, 0));
         let plain = |fill| Frame::NONE.fill(fill);
+        if self.full.is_some() {
+            egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| self.image_area(ui));
+            return self.ask_about_changes(&ctx);
+        }
         let window = ui.available_size();
         self.sizes.follow(window);
         Panel::top("menu").exact_size(26.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
         Panel::bottom("status").exact_size(24.0).frame(bar(PANEL)).show(ui, |ui| self.status_bar(ui));
+        if self.settings.graph_first {
+            self.around_graph(ui)
+        } else {
+            self.around_image(ui)
+        }
+        self.windows(&ctx);
+        self.keys_window(&ctx);
+        self.rename_field(&ctx);
+        self.carry(&ctx);
+        if self.search_in == ViewportId::ROOT {
+            self.add_dialog(&ctx);
+        }
+        self.ask_about_changes(&ctx);
+    }
+}
+
+// The parts of the window.
+impl App {
+    /// The layout with the image in the middle and the graph below it.
+    fn around_image(&mut self, ui: &mut Ui) {
+        let plain = |fill| Frame::NONE.fill(fill);
         if self.show[2] {
-            Panel::bottom("console").resizable(true).size_range(self.sizes.range(CONSOLE)).frame(plain(BG)).show(
-                ui,
-                |ui| {
-                    self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
-                    self.console(ui);
-                },
-            );
+            let range = self.sizes.range(CONSOLE);
+            Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                self.console(ui);
+            });
         }
-        if !self.show[2] {
-            Panel::bottom("process")
-                .exact_size(28.0)
-                .frame(bar(PANEL))
-                .show(ui, |ui| ui.horizontal_centered(|ui| self.process(ui)));
-        }
+        self.process_bar(ui);
         if self.show[0] {
-            Panel::left("filmstrip").resizable(true).size_range(self.sizes.range(FILMSTRIP)).frame(plain(PANEL)).show(
-                ui,
-                |ui| {
-                    self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
-                    self.filmstrip(ui);
-                },
-            );
+            let range = self.sizes.range(FILMSTRIP);
+            Panel::left("filmstrip").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                self.filmstrip(ui);
+            });
         }
         if self.show[1] {
-            Panel::right("properties")
-                .resizable(true)
-                .size_range(self.sizes.range(PROPERTIES))
-                .frame(plain(PANEL))
-                .show(ui, |ui| {
-                    self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
-                    self.properties(ui);
-                });
+            let range = self.sizes.range(PROPERTIES);
+            Panel::right("properties").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
+                self.properties(ui);
+            });
         }
         egui::CentralPanel::default().frame(plain(SURROUND)).show(ui, |ui| {
-            Panel::top("viewer_bar").frame(plain(PANEL)).show(ui, |ui| self.viewer_bar(ui));
-            Panel::bottom("graph").resizable(true).size_range(self.sizes.range(GRAPH)).frame(plain(BG)).show(
-                ui,
-                |ui| {
-                    self.sizes.keep(ui, GRAPH, ui.max_rect().height());
-                    self.graph_bar(ui);
-                    self.graph_rect = ui.available_rect_before_wrap();
-                    let edits = self.graph.ui(ui);
-                    self.run_edits(ui.ctx(), edits);
-                    if let Some((hook, at)) = self.graph.loose.filter(|_| self.search.is_none()) {
-                        let inside = !self.path.is_empty();
-                        let fits = |k: Kind| belongs(k, inside) && self.fits(k, hook);
-                        // A socket for masks takes images too, but a mask is what it is for.
-                        let masks = matches!(hook, Hook::Into(id, i)
-                            if self.level.nodes[&id].sockets().get(i) == Some(&Ty::Mask));
-                        let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
-                        self.search = Some(Search::new(at, false, fits).first(mask));
-                    }
-                    if let Some(id) = self.graph.open.take() {
-                        self.enter(id);
-                        ui.ctx().request_repaint();
-                    }
-                },
-            );
-            Panel::bottom("stretch")
-                .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 3)))
-                .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
-            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-                let (names, waiting) = self.names();
-                // A reference that is no longer wanted must not stay on screen until the next image.
-                let reference = self.reference.as_deref().filter(|_| !waiting);
-                let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
-                let (view, layout) = (&mut self.view, &mut self.layout);
-                let stars = self.stars.as_deref();
-                let part = self.part.as_ref();
-                let room = ui.max_rect();
-                viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
-                self.small_note(ui, room);
-                self.viewer_help(ui, room);
+            if self.graph_only.is_some() {
+                return self.graph_area(ui);
+            }
+            let range = self.sizes.range(GRAPH);
+            Panel::bottom("graph").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                self.sizes.keep(ui, GRAPH, ui.max_rect().height());
+                self.graph_area(ui);
             });
+            self.viewer_area(ui);
         });
-        self.add_dialog(&ctx);
-        self.ask_about_changes(&ctx);
+    }
+
+    /// The layout with the graph in the middle: filmstrip and console at the left, properties and image at the
+    /// right.
+    fn around_graph(&mut self, ui: &mut Ui) {
+        let plain = |fill| Frame::NONE.fill(fill);
+        self.process_bar(ui);
+        if self.show[0] || self.show[2] {
+            let range = self.sizes.range(FILMSTRIP);
+            Panel::left("left").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                if !self.show[0] {
+                    return self.console(ui);
+                }
+                if self.show[2] {
+                    let range = self.sizes.range(CONSOLE);
+                    Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                        self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                        self.console(ui);
+                    });
+                }
+                self.filmstrip(ui);
+            });
+        }
+        if self.graph_only.is_none() {
+            let range = self.sizes.range(PROPERTIES);
+            Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
+                if !self.show[1] {
+                    return self.viewer_area(ui);
+                }
+                let range = self.sizes.range(GRAPH);
+                Panel::bottom("image").resizable(true).size_range(range).frame(plain(SURROUND)).show(ui, |ui| {
+                    self.sizes.keep(ui, GRAPH, ui.max_rect().height());
+                    self.viewer_area(ui);
+                });
+                self.properties(ui);
+            });
+        } else if self.show[1] {
+            let range = self.sizes.range(PROPERTIES);
+            Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
+                self.properties(ui);
+            });
+        }
+        egui::CentralPanel::default().frame(plain(BG)).show(ui, |ui| self.graph_area(ui));
+    }
+
+    /// Where running work shows while the console is closed.
+    fn process_bar(&mut self, ui: &mut Ui) {
+        if !self.show[2] {
+            let frame = Frame::NONE.fill(PANEL).inner_margin(Margin::symmetric(10, 0));
+            Panel::bottom("process")
+                .exact_size(28.0)
+                .frame(frame)
+                .show(ui, |ui| ui.horizontal_centered(|ui| self.process(ui)));
+        }
+    }
+
+    /// Copies of panels in windows of their own, which stay in front.
+    fn windows(&mut self, ctx: &egui::Context) {
+        for (i, (name, size)) in POPS.into_iter().enumerate() {
+            let id = ViewportId::from_hash_of(("pop", i));
+            if !self.pops[i] {
+                if self.search_in == id {
+                    self.search_in = ViewportId::ROOT;
+                    self.close_menu();
+                }
+                continue;
+            }
+            let level = if self.play.is_some() {
+                egui::WindowLevel::AlwaysOnBottom // out of the way of whoever is working
+            } else {
+                egui::WindowLevel::AlwaysOnTop
+            };
+            let window = egui::ViewportBuilder::default()
+                .with_title(format!("{name} - {}", crate::NAME))
+                .with_inner_size(size)
+                .with_min_inner_size([240.0, 200.0])
+                .with_active(self.play.is_none())
+                .with_window_level(level);
+            ctx.show_viewport_immediate(id, window, |ui, class| {
+                let ctx = ui.ctx().clone();
+                let own = class != egui::ViewportClass::EmbeddedWindow;
+                if own && ctx.input(|i| i.viewport().close_requested()) {
+                    self.pops[i] = false;
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                }
+                if let Some(p) = self.pop_shot.as_ref().filter(|_| own) {
+                    let file = format!("{}_{i}.tif", p.file_stem().unwrap_or_default().to_string_lossy());
+                    script::save_screen(&ctx, p.with_file_name(file), false);
+                }
+                let searching = self.search.is_some();
+                let place = self.graph_rect;
+                if i == 1 {
+                    std::mem::swap(&mut self.graph, &mut self.pop_graph);
+                    self.graph.share(&self.pop_graph);
+                    self.graph_rect = ui.max_rect();
+                    self.fill_canvas();
+                }
+                if own {
+                    self.tab |=
+                        !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+                    self.shortcuts(&ctx);
+                }
+                let fill = if i == 1 { BG } else { PANEL };
+                egui::CentralPanel::default().frame(Frame::NONE.fill(fill)).show(ui, |ui| {
+                    ui.push_id(("pop", i), |ui| match i {
+                        0 => {
+                            std::mem::swap(&mut self.view, &mut self.pop_view);
+                            self.viewer_area(ui);
+                            std::mem::swap(&mut self.view, &mut self.pop_view);
+                        }
+                        1 => self.graph_area(ui),
+                        2 => self.properties(ui),
+                        3 => self.filmstrip(ui),
+                        _ => self.console(ui),
+                    });
+                });
+                if !searching && self.search.is_some() {
+                    self.search_in = id;
+                }
+                if self.search_in == id {
+                    self.add_dialog(&ctx);
+                }
+                if i == 1 {
+                    self.graph_rect = place;
+                    self.pop_graph.share(&self.graph);
+                    std::mem::swap(&mut self.graph, &mut self.pop_graph);
+                }
+            });
+        }
+        self.pop_shot = None;
+        if self.search.is_none() {
+            self.search_in = ViewportId::ROOT;
+        }
+    }
+
+    fn graph_area(&mut self, ui: &mut Ui) {
+        self.graph_bar(ui);
+        self.graph_rect = ui.available_rect_before_wrap();
+        let edits = self.graph.ui(ui);
+        self.run_edits(ui.ctx(), edits);
+        if let Some(id) = self.graph.rename.take() {
+            self.renaming = Some((self.path.clone(), id, None));
+        }
+        if let Some(id) = self.graph.flagged.take() {
+            self.toggle_view(id);
+            ui.ctx().request_repaint();
+        }
+        self.follow_selection();
+        if let Some((hook, at)) = self.graph.loose.filter(|_| self.search.is_none()) {
+            let inside = !self.path.is_empty();
+            let fits = |k: Kind| belongs(k, inside) && self.fits(k, hook);
+            // A socket for masks takes images too, but a mask is what it is for.
+            let masks = matches!(hook, Hook::Into(id, i)
+                if self.level.nodes[&id].sockets().get(i) == Some(&Ty::Mask));
+            let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
+            self.search = Some(Search::new(at, false, fits).first(mask));
+        }
+        if let Some(edit) = self.ask_slot(ui.ctx()) {
+            self.run_edits(ui.ctx(), vec![edit]);
+        }
+        if let Some(id) = self.graph.open.take() {
+            self.enter(id);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn viewer_area(&mut self, ui: &mut Ui) {
+        let plain = |fill| Frame::NONE.fill(fill);
+        Panel::top(egui::Id::unique(("viewer_bar", self.view.copy)))
+            .frame(plain(PANEL))
+            .show(ui, |ui| self.viewer_bar(ui));
+        Panel::bottom(egui::Id::unique(("stretch", self.view.copy)))
+            .frame(plain(PANEL).inner_margin(Margin::symmetric(10, 3)))
+            .show(ui, |ui| ui.add_enabled_ui(!self.stretch.masks[0], |ui| self.stretch_strip(ui)));
+        egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.image_area(ui));
+    }
+
+    fn image_area(&mut self, ui: &mut Ui) {
+        let (names, waiting) = self.names();
+        // A reference that is no longer wanted must not stay on screen until the next image.
+        let reference = self.reference.as_deref().filter(|_| !waiting);
+        let image = self.shown.as_deref().map(|i| (i, reference)).ok_or(self.hint.as_str());
+        let (view, layout) = (&mut self.view, &mut self.layout);
+        let stars = self.stars.as_deref();
+        let part = self.part.as_ref();
+        let room = ui.max_rect();
+        if !view.copy {
+            self.image_rect = room;
+        }
+        viewer::ui(ui, view, layout, image, part, names, stars, &self.stretch, self.changed_at, &self.latency);
+        self.small_note(ui, room);
+        self.viewer_help(ui, room);
     }
 }
 
@@ -1317,6 +1915,36 @@ impl App {
         socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
     }
 
+    /// Asks which parameter a data node is to drive, after its wire was let go on a node.
+    fn ask_slot(&mut self, ctx: &egui::Context) -> Option<Edit> {
+        let (from, to, at) = self.graph.bind?;
+        if self.level.slots(from, to).is_empty() {
+            self.graph.bind = None;
+            if let (Some(a), Some(b)) = (self.level.nodes.get(&from), self.level.nodes.get(&to)) {
+                self.log(format!("error {} has nothing that {} can drive", b.name, a.name), ERROR);
+            }
+            return None;
+        }
+        let mut pick = None;
+        let area =
+            egui::Area::new(egui::Id::unique("bind")).order(egui::Order::Foreground).fixed_pos(at).constrain(true);
+        let shown = area.show(ctx, |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(260.0);
+                ui.label(quiet(format!("{} drives", self.level.nodes[&from].name)));
+                pick = crate::application::ui::props::slots_menu(ui, &self.level, from, to);
+            });
+        });
+        let outside = ctx.input(|i| {
+            let p = i.pointer.interact_pos().filter(|_| i.pointer.any_pressed());
+            p.is_some_and(|p| !shown.response.rect.contains(p)) || i.key_pressed(Key::Escape)
+        });
+        if pick.is_some() || outside {
+            self.graph.bind = None;
+        }
+        pick
+    }
+
     /// Whether a new node of a kind can take a loose wire.
     fn fits(&self, kind: Kind, hook: Hook) -> bool {
         let node = |id: &NodeId| self.level.nodes.get(id);
@@ -1330,7 +1958,7 @@ impl App {
                 let new = crate::application::graph::doc::Node::new(kind, String::new(), egui::Pos2::ZERO);
                 let fits = new.output().zip(socket).is_some_and(|(o, s)| crate::application::graph::doc::accepts(o, s));
                 // Of the nodes that make images, only those whose result can do as a mask.
-                let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels == spec::Channels::One;
+                let one = matches!(kind, Kind::Read | Kind::Input) || kind.spec().channels.of_new(kind) == Some(1);
                 fits && (socket != Some(Ty::Mask) || one)
             }
         }
@@ -1355,7 +1983,7 @@ fn duration(seconds: f32) -> String {
 
 /// Whether a kind of node can be in a subgraph, or in the main graph.
 fn belongs(kind: Kind, inside: bool) -> bool {
-    !matches!((kind, inside), (Kind::Write, true) | (Kind::Input, false) | (Kind::Group, _))
+    !matches!((kind, inside), (Kind::Write, true) | (Kind::Input | Kind::Output, false))
 }
 
 /// How a node looks before it is placed.
@@ -1376,6 +2004,9 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         freeze: false,
         holds: false,
         group: false,
+        bound: 0,
+        colors: false,
+        letters: kind == Kind::Blend,
         name: n.name,
     };
     Ghost { kind, node, after, feeds, now: false }

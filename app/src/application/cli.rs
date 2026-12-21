@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use egui::{Pos2, pos2};
 
+use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Hook, KINDS, Kind, NodeId};
 use crate::application::graph::expr;
 use crate::application::menus::{Cmd, NAMES};
@@ -28,7 +29,8 @@ const USAGE: &[&str] = &[
     "add <kind> [x y]",
     "insert <kind> <node>",
     "place <kind> <x> <y> after | from | into <node>[:input]",
-    "duplicate | view | bypass | freeze <node>     delete <node>…",
+    "duplicate | view | bypass | unbypass | freeze | unfreeze <node>     delete <node>…",
+    "rename <node> <name>",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
     "merge <node>…     subgraph <node>…",
     "stretch <node> <shadows> <midtones> <highlights>",
@@ -37,8 +39,9 @@ const USAGE: &[&str] = &[
     "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
     "reset <node> [parameter…]",
     "connect <node> <node>[:input]",
-    "disconnect <node>[:input]",
-    "import <image>     output <node>",
+    "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
+    "disconnect <node>[:input]     splice <node> <from> <to>[:input]     place_on <type> x y <from> <to>[:input]",
+    "import <image>     import \"<image>\" x y     output <node>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
     "open <file>     save <file>     export [node]",
@@ -47,9 +50,34 @@ const USAGE: &[&str] = &[
 pub fn help() -> Vec<String> {
     let kinds: Vec<_> = KINDS.iter().map(|k| k.id()).collect();
     let names: Vec<_> = NAMES.iter().map(|n| n.0).collect();
-    let mut out: Vec<String> = USAGE.iter().map(|s| s.to_string()).collect();
-    out.push(format!("Kinds: {}", kinds.join(" ")));
-    out.push(format!("Without values: {}", names.join(" ")));
+    let mut out: Vec<String> = USAGE.iter().map(|s| format!("- {s}")).collect();
+    out.push(format!("- Kinds: {}", kinds.join(" ")));
+    out.push(format!("- Without values: {}", names.join(" ")));
+    out
+}
+
+/// Every command word, for the page in `docs`.
+#[cfg(test)]
+pub fn commands() -> Vec<String> {
+    let mut out = vec![];
+    for part in USAGE.iter().flat_map(|l| l.split("     ")) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        // A command is followed by its values, by `|` and another command, or by nothing; the rest is a note.
+        let is_command = |i: usize| {
+            words[i].chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                && words.get(i + 1).is_none_or(|w| w.starts_with(['<', '[', '|', '"']))
+        };
+        let mut i = 0;
+        while i < words.len() && is_command(i) {
+            out.push(words[i].to_string());
+            if words.get(i + 1) != Some(&"|") {
+                break;
+            }
+            i += 2;
+        }
+    }
+    out.extend(NAMES.iter().map(|n| n.0.to_string()));
+    out.dedup();
     out
 }
 
@@ -91,7 +119,14 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "add" => {
             count(1..=3)?;
             let pos = match words[1..] {
-                [] => middle,
+                [] => {
+                    // Not over another node.
+                    let mut p = middle;
+                    while doc.nodes.values().any(|n| (n.pos.x - p.x).abs() < 320.0 && (n.pos.y - p.y).abs() < 130.0) {
+                        p.y += 150.0;
+                    }
+                    p
+                }
                 [x, y] => pos2(number(x)?, number(y)?),
                 _ => return Err(usage()),
             };
@@ -139,9 +174,39 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "duplicate" => Edit::Duplicate(one()?),
         "view" => Edit::View(one()?),
         "bypass" => Edit::Bypass(one()?),
+        "unbypass" | "unfreeze" => {
+            let id = one()?;
+            let n = &doc.nodes[&id];
+            match (verb.as_str(), n.bypass, n.frozen.is_some()) {
+                ("unbypass", true, _) => Edit::Bypass(id),
+                ("unfreeze", _, true) => Edit::Freeze(id),
+                _ => {
+                    return Err(format!(
+                        "{} is not {}",
+                        n.name,
+                        if verb == "unbypass" { "bypassed" } else { "frozen" }
+                    ));
+                }
+            }
+        }
+        "rename" if words.len() > 1 => {
+            let (node, name) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
+            Edit::Rename { id: doc.find(node)?, name: unquote(name.trim()).into() }
+        }
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
-        "import" if !rest.is_empty() => Edit::Import(unquote(rest).into()),
+        "import" if !rest.is_empty() => {
+            // A place comes after the quotes.
+            let parts = rest.strip_prefix('"').and_then(|r| r.split_once('"'));
+            let place = parts.and_then(|(path, after)| {
+                let (x, y) = after.trim().split_once(' ')?;
+                Some((path, pos2(x.parse().ok()?, y.trim().parse().ok()?)))
+            });
+            match place {
+                Some((path, at)) => Edit::Import(path.into(), Some(at)),
+                None => Edit::Import(unquote(rest).into(), None),
+            }
+        }
         "add_row" => Edit::AddRow(one()?),
         "remove_row" => {
             count(2..=2)?;
@@ -157,10 +222,37 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (to, input) = socket(words[1])?;
             Edit::Connect { from: doc.find(words[0])?, to, input }
         }
+        "splice" => {
+            count(3..=3)?;
+            let (to, input) = socket(words[2])?;
+            Edit::Splice { id: doc.find(words[0])?, from: doc.find(words[1])?, to, input }
+        }
+        "place_on" => {
+            count(5..=5)?;
+            let (to, input) = socket(words[4])?;
+            let pos = pos2(number(words[1])?, number(words[2])?);
+            Edit::PlaceOn { kind: kind(words[0])?, pos, from: doc.find(words[3])?, to, input }
+        }
         "disconnect" => {
             count(1..=1)?;
             let (to, input) = socket(words[0])?;
             Edit::Disconnect { to, input }
+        }
+        "bind" => {
+            count(2..=2)?;
+            let (from, part) = words[0].split_once('.').unwrap_or((words[0], ""));
+            let from = doc.find(from)?;
+            let n = &doc.nodes[&from];
+            let find = || (0..parts(n.kind)).find(|i| n.param(*i).name.eq_ignore_ascii_case(part));
+            let part = if part.is_empty() { Some(0) } else { find() };
+            let part = part.ok_or_else(|| format!("{} has no such part", n.name))?;
+            let (to, param) = slot(doc, words[1]).ok_or_else(usage)??;
+            Edit::Bind { from, part, to, param }
+        }
+        "unbind" => {
+            count(1..=1)?;
+            let (to, param) = slot(doc, words[0]).ok_or_else(usage)??;
+            Edit::Unbind { to, param }
         }
         "set" => {
             let (target, value) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
@@ -194,6 +286,17 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
         "export" => return one().map(Line::Export),
         _ => return Err(usage()),
+    }))
+}
+
+/// A parameter written as `exposure_1.exposure`. `None` without a point.
+fn slot(doc: &Doc, text: &str) -> Option<Result<(NodeId, usize), String>> {
+    let (node, param) = text.split_once('.')?;
+    Some(doc.find(node).and_then(|id| {
+        let n = &doc.nodes[&id];
+        let mut all = (0..n.params.len()).chain(n.kind.has_strip().then_some(MIX));
+        let found = all.find(|i| n.slot_name(*i).eq_ignore_ascii_case(param));
+        Ok((id, found.ok_or_else(|| format!("{} has no \"{param}\"", n.name))?))
     }))
 }
 
@@ -231,14 +334,14 @@ mod tests {
         d
     }
     fn line(s: &str) -> Result<Line, String> {
-        parse(&doc(), s, pos2(7.0, 8.0))
+        parse(&doc(), s, pos2(7.0, 2000.0))
     }
 
     #[test]
     fn the_console_text_of_every_edit_can_be_typed() {
         let d = doc();
         for e in [
-            Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 8.0) },
+            Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 2000.0) },
             Edit::Insert { kind: Kind::Math, after: 1 },
             Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::After(1) },
             Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::From(1) },
@@ -265,7 +368,8 @@ mod tests {
             Edit::Bypass(2),
             Edit::Freeze(2),
             Edit::Output(2),
-            Edit::Import(r"D:\my images\m 42.tif".into()),
+            Edit::Import(r"D:\my images\m 42.tif".into(), None),
+            Edit::Import(r"D:\my images\m 42.tif".into(), Some(pos2(-20.0, 300.0))),
             Edit::AddRow(4),
             Edit::RemoveRow { id: 4, row: 1 },
             Edit::DeleteAll(vec![1, 2]),
@@ -284,12 +388,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_node_does_not_cover_another() {
+        let d = doc();
+        let Ok(Line::Edit(Edit::Add { pos, .. })) = parse(&d, "add curves", Pos2::ZERO) else { panic!() };
+        assert!(d.nodes.values().all(|n| (n.pos.x - pos.x).abs() >= 320.0 || (n.pos.y - pos.y).abs() >= 130.0));
+    }
+
+    #[test]
     fn short_forms_work() {
         assert_eq!(line("UNDO"), Ok(Line::Cmd(Cmd::Undo)));
         assert_eq!(line("delete"), Ok(Line::Cmd(Cmd::Delete)));
         assert_eq!(line("connect read_file_1 write_1"), Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0 })));
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
-        assert_eq!(line("set layer_blend_1.opacity v * 2"), Ok(Line::Edit(opacity)));
+        assert_eq!(line("set layer_merge_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
         assert_eq!(line("open a b.tif"), Ok(Line::Open("a b.tif".into())));
         assert_eq!(line("export write_1"), Ok(Line::Export(5)));
@@ -304,7 +415,7 @@ mod tests {
             ("set exposure_1.expo 1", "only exposure, offset, gamma, mix"),
             ("set exposure_1.exposure 99", "goes from -5 to 5"),
             ("set exposure_1.exposure", "usage: set"),
-            ("set layer_blend_1.mode1 glow", "one of: normal"),
+            ("set layer_merge_1.mode1 glow", "one of: normal"),
             ("set pixel_math_1.expression v +", "not finished"),
             ("set curves_1.rgb 0,0 1", "list of points"),
             ("set exposure_1.mix 3", "from 0 to 1"),

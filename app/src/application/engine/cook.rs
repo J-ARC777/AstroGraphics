@@ -423,7 +423,7 @@ impl<'a> Cooker<'a> {
         for what in 0..3 {
             let out = self.image(id, size, size, 0, c, Area::ALL)?;
             let host = Host { channels: c, src_channels: c, size, ..Default::default() };
-            let reads = if what == 0 { (block * block * c) as f32 } else { 9.0 * c as f32 };
+            let reads = if what == 0 { (block * block * c) as f32 } else { 25.0 * c as f32 };
             let kernel = self.shared.gpu.kernel(&kernels::PICK);
             let args = [block as f32, what as f32];
             self.run(id, &kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], reads)?;
@@ -433,8 +433,8 @@ impl<'a> Cooker<'a> {
         let planes = found.iter().map(|i| self.read_back(id, i)).collect::<Cook<Vec<_>>>()?;
         let Ok([small, some, rest]) = <[Planes; 3]>::try_from(planes) else { unreachable!("three looks") };
         let middle = |p: Planes| p.data.into_iter().map(|mut v| median(&mut v)).collect::<Vec<f32>>();
-        // The middle of the sizes of a bell curve is 0.6745 of its width, and this kernel makes it 6 times as wide.
-        let noise = middle(rest).iter().map(|v| v / 0.6745 / 6.0).collect();
+        // The middle of the sizes of a bell curve is 0.6745 of its width.
+        let noise = middle(rest).iter().map(|v| v / 0.6745 / kernels::LAYER_NOISE[0]).collect();
         let m = Arc::new(Measured { median: middle(some), noise, small });
         keep(&mut self.shared.found.lock().unwrap().measured, key, m.clone(), 8);
         Ok(m)
@@ -457,7 +457,7 @@ impl<'a> Cooker<'a> {
         self.check()?;
         // The processor makes star masks, and always whole ones.
         let work = node.kind.spec().work;
-        let area = if matches!(work, Work::StarMask) { Area::ALL } else { area.grow([0, 0]) };
+        let area = if matches!(work, Work::Drawn(_)) { Area::ALL } else { area.grow([0, 0]) };
 
         // The nodes to do in one go: this one, and above it all pixel ops that nothing else needs.
         let mut members = vec![(doc, id, node)];
@@ -527,9 +527,9 @@ impl<'a> Cooker<'a> {
                 self.stars(doc, id)?;
                 alone(src.clone()) // the viewer shows the stars over the image they are from
             }
-            Work::StarMask => {
+            Work::Drawn(draw) => {
                 let stars = self.stars(doc, input)?;
-                alone(self.star_mask(id, node, &src, &stars, area)?)
+                alone(self.drawn(id, draw, node, &src, &stars, area)?)
             }
             _ => unreachable!("makes no image"),
         };
@@ -555,7 +555,7 @@ impl<'a> Cooker<'a> {
             self.passing.push((own_key, img.clone()));
             return Ok(img);
         }
-        let on_cpu = if matches!(work, Work::StarMask) { started.elapsed().as_secs_f32() * 1e3 } else { 0.0 };
+        let on_cpu = if matches!(work, Work::Drawn(_)) { started.elapsed().as_secs_f32() * 1e3 } else { 0.0 };
         let quick = if self.level > 0 { QUICK } else { 1.0 };
         let cost = ((self.work - before) / READS_PER_MS + on_cpu) * quick;
         self.ready.push((own_key, img.clone(), (id, self.level), cost));
@@ -800,6 +800,7 @@ impl<'a> Cooker<'a> {
             Channels::Same => channels,
             Channels::One => 1,
             Channels::Three => 3,
+            Channels::Count(f) => f(node, channels),
             Channels::Most => inputs.iter().skip(1).flatten().map(|i| i.channels).fold(channels, u32::max),
         };
         let code = node.kind as usize;
@@ -953,15 +954,16 @@ impl<'a> Cooker<'a> {
     }
 
     /// The processor draws star masks.
-    pub(super) fn star_mask(
+    pub(super) fn drawn(
         &mut self,
         id: NodeId,
+        draw: Drawing,
         node: &Node,
         src: &Arc<Img>,
         stars: &Stars,
         area: Area,
     ) -> Cook<Arc<Img>> {
-        let plane = stars::mask(stars, src.size.map(|v| v as usize), src.reduced, node.float(0), node.float(1));
+        let plane = draw(node, stars, src.size.map(|v| v as usize), (1u32 << src.reduced) as f32);
         let out = self.output(id, src, 1, area)?;
         let gpu = &self.shared.gpu;
         let submit = || {
@@ -1156,6 +1158,19 @@ impl<'a> Cooker<'a> {
         };
         let picture = egui::ColorImage::new([w.div_ceil(step), h.div_ceil(step)], places.iter().map(pixel).collect());
         Ok(Plot { bins, picture, size })
+    }
+
+    /// A picture for the filmstrip, from a cook at a small size.
+    pub(super) fn thumb(&mut self, doc: &Doc, id: NodeId, linear: Option<bool>) -> Cook<egui::ColorImage> {
+        const SIDE: u32 = crate::application::thumbs::SIDE;
+        let size = self.size(doc, id)?;
+        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 2 * SIDE).unwrap_or(6);
+        self.timed = false;
+        self.count(doc, &[id]);
+        let img = self.cook_part(doc, id, Area::ALL)?;
+        self.flush(1)?;
+        let all = self.read_back(id, &img)?.shrunk(SIDE);
+        Ok(crate::application::ui::viewer::picture(&all.data, all.size, linear))
     }
 
     /// The largest value of each channel, and an even sample of the pixels with its width and height.

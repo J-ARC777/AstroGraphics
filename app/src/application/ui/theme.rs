@@ -8,24 +8,28 @@ use egui::{
 pub const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
-pub const BG: Color32 = hex(0x0f1114);
-pub const PANEL: Color32 = hex(0x13161a);
-pub const RAISED: Color32 = hex(0x1b1f24);
-pub const CHIP: Color32 = hex(0x282d34);
+pub const BG: Color32 = hex(0x090a0c);
+pub const PANEL: Color32 = hex(0x0d0f12);
+pub const RAISED: Color32 = hex(0x15181c);
+pub const CHIP: Color32 = hex(0x20242a);
 pub const BORDER: Color32 = hex(0x383e47);
 pub const BORDER_STRONG: Color32 = hex(0x58606b);
 pub const TEXT: Color32 = hex(0xece4d6);
 pub const QUIET: Color32 = hex(0xa39a8c);
 pub const WIRE: Color32 = hex(0x8d8376);
-pub const SURROUND: Color32 = hex(0x0b0b0b);
+pub const SURROUND: Color32 = hex(0x050505);
 pub const BUFFER: Color32 = hex(0xe8893a);
 pub const BUFFER_FILL: Color32 = hex(0x3a2513);
+/// Subgraphs: redder than the lavender of analysis and data nodes.
+pub const SUBGRAPH: Color32 = hex(0xc070c8);
+pub const SUBGRAPH_FILL: Color32 = hex(0x2a1430);
 pub const ANALYSIS: Color32 = hex(0xa99bff);
 /// Nodes that make masks, and the sockets and wires of masks.
-pub const MASK: Color32 = hex(0x6f9fd0);
-/// Wires and sockets: one channel, red green and blue, and not known yet.
-pub const MONO: Color32 = hex(0xffffff);
-pub const RGB: Color32 = hex(0xd99a5f);
+pub const MASK: Color32 = hex(0xffffff);
+/// Wires and sockets: not known yet, one channel, and red, green and blue.
+pub const UNKNOWN: Color32 = hex(0x68645e);
+pub const MONO: Color32 = hex(0x9ba1a9);
+pub const RGB: Color32 = hex(0x86a9de);
 pub const FOCUS: Color32 = hex(0x5aa9ff);
 /// Red, green and blue in plots.
 pub const CHANNELS: [Color32; 3] = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];
@@ -213,3 +217,8 @@ pub fn header<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R 
     ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
     r.inner
 }
+
+/// The channel that the viewer shows alone.
+pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x5e);
+pub const GREEN: Color32 = Color32::from_rgb(0x6f, 0xd6, 0x6f);
+pub const BLUE: Color32 = Color32::from_rgb(0x74, 0xa9, 0xff);

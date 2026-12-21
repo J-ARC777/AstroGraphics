@@ -1,11 +1,11 @@
-//! Combine RGB: three mono images as red, green and blue.
+//! Channel Bind: three mono images as red, green and blue.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
-    name: "COMBINE RGB",
+    name: "CHANNEL BIND",
     group: "CHANNEL",
     about: "Makes a color image from three mono images: red, green, blue.",
-    words: "merge channels narrowband sho hoo",
+    words: "combine rgb merge channels narrowband sho hoo",
     inputs: &[Ty::Image, Ty::Image, Ty::Image],
     channels: Channels::Three,
     work: Work::Layers(Pixel { names: &["channel"], ..Pixel::of(CODE) }, |_| {

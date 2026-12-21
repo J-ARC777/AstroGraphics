@@ -1,5 +1,11 @@
 //! Opening, saving, exporting, and StarNet runs.
 use super::*;
+use crate::application::engine::starnet;
+
+/// How many baked nodes have no file yet.
+fn unstored(doc: &Doc) -> usize {
+    doc.find_all(&|n| n.unstored().is_some()).len()
+}
 
 impl App {
     /// Runs `work` on another thread; the result comes back through `poll`.
@@ -20,12 +26,12 @@ impl App {
         } else if is_image(&path) {
             self.open(ctx, None, path);
         } else {
-            self.log(format!("error {}: only projects, TIFF and FITS open for now", path.display()), ERROR);
+            self.log(format!("error {}: only projects, TIFF, FITS, PNG and JPG open", path.display()), ERROR);
         }
     }
 
     pub(super) fn dirty(&self) -> bool {
-        !self.doc.same_nodes(&self.saved)
+        !self.doc.same_nodes(&self.saved) || unstored(&self.doc) < self.unlinked
     }
 
     /// Leaves the current graph, after asking about unsaved changes.
@@ -40,7 +46,7 @@ impl App {
 
     pub(super) fn leave_now(&mut self, ctx: &egui::Context, to: Leave) {
         match to {
-            Leave::New => self.set_doc(ctx, Doc::blank(), None),
+            Leave::New => self.set_doc(ctx, Doc::default(), None),
             Leave::Open(None) => self.pick_file(ctx, Pick::Project),
             Leave::Open(Some(path)) => self.background(ctx, move || match project::load(&path) {
                 Ok(doc) => Done::Loaded(path, doc),
@@ -58,13 +64,17 @@ impl App {
         let name = path.as_ref().map_or("new project".into(), |p| format!("project {}", p.display()));
         self.log(name, TEXT);
         self.engine.forget();
+        self.unlinked = unstored(&doc);
         (self.saved, self.doc, self.project) = (doc.clone(), doc, path);
         self.history = History::default();
         self.path.clear();
+        self.tabs = vec![Tab::default()];
         self.refresh();
         (self.shown, self.part, self.reference, self.summary) = (None, None, None, None);
         (self.asked, self.subject, self.restretch) = (None, Default::default(), true);
         self.errors.clear();
+        self.strip.forget();
+        self.views.clear();
         self.written.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
@@ -103,7 +113,7 @@ impl App {
             let there = self.doc.find_all(&|n| n.kind == Kind::Read && n.path() == path);
             let inside = there.into_iter().find(|p| p.len() > 1).map(|p| p[..p.len() - 1].to_vec());
             let place = inside.or_else(|| {
-                self.edit(Edit::Import(path.clone())).then(|| self.doc.last_added()).flatten().map(|id| vec![id])
+                self.edit(Edit::Import(path.clone(), None)).then(|| self.doc.last_added()).flatten().map(|id| vec![id])
             });
             let Some(place) = place else { return };
             self.go(place, None);
@@ -125,16 +135,17 @@ impl App {
     pub(super) fn pick_file(&mut self, ctx: &egui::Context, pick: Pick) {
         let name = self.project.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         self.background(ctx, move || {
-            let both: Vec<&str> = image_io::TIFF.iter().chain(image_io::FITS).copied().collect();
+            let all = image_io::endings();
             let dialog = rfd::FileDialog::new();
             let path = match pick {
-                Pick::Open(_) => dialog.add_filter("TIFF and FITS images", &both).pick_file(),
+                Pick::Open(_) => dialog.add_filter("Images", &all).pick_file(),
                 Pick::Folder { .. } => dialog.pick_folder(),
                 Pick::Project => dialog.add_filter("Projects", &[project::EXTENSION]).pick_file(),
                 Pick::SaveProject => dialog
                     .add_filter("Projects", &[project::EXTENSION])
                     .set_file_name(name.unwrap_or(format!("untitled.{}", project::EXTENSION)))
                     .save_file(),
+                Pick::Lut(_) => dialog.add_filter("Color lookup tables", &["cube", "CUBE"]).pick_file(),
                 Pick::StarNet(_) => dialog.add_filter("StarNet program", &["exe", "cmd", "bat"]).pick_file(),
             };
             path.map_or(Done::Dismissed, |p| Done::Picked(pick, p))
@@ -158,11 +169,11 @@ impl App {
     pub(super) fn run_starnet_at(&mut self, ctx: &egui::Context, path: &[NodeId]) {
         let Some((id, above)) = path.split_last() else { return };
         let Some(n) = self.doc.level(above).and_then(|d| d.nodes.get(id)).filter(|n| n.kind == Kind::StarNet) else {
-            return self.log("error only StarNet nodes run; use rerun for merged ones".into(), ERROR);
+            return self.log("error only StarNet nodes run; use rerun for baked ones".into(), ERROR);
         };
         let name = n.name.clone();
-        let Some(program) = self.settings.starnet.clone() else {
-            self.log("choose your StarNet command-line program first".into(), WARN);
+        let Some(program) = self.starnet.as_ref().map(|p| p.path.clone()) else {
+            self.log("warn  StarNet2 was not found, so choose its command-line program".into(), WARN);
             return self.pick_file(ctx, Pick::StarNet(Some(path.to_vec())));
         };
         let Some(flat) = self.live.places.at.get(path).copied() else { return };
@@ -177,10 +188,21 @@ impl App {
         self.status = self.engine.status();
     }
 
+    /// Looks for StarNet2 in the background: the program that was chosen, or else an installed one.
+    pub(super) fn seek_starnet(&mut self, ctx: &egui::Context) {
+        let chosen = self.settings.starnet.clone();
+        self.background(ctx, move || Done::StarNet(starnet::find(chosen.as_deref())));
+    }
+
     pub(super) fn set_starnet(&mut self, program: PathBuf) -> bool {
         let program = std::path::absolute(&program).unwrap_or(program);
-        match self.settings.set_starnet(program) {
-            Ok(()) => self.log("StarNet program set".into(), TEXT),
+        match self.settings.set_starnet(program.clone()) {
+            Ok(()) => {
+                self.log("StarNet program set".into(), TEXT);
+                self.starnet = Some(starnet::Program { path: program, version: None, license: None });
+                let ctx = self.ctx.clone();
+                self.seek_starnet(&ctx);
+            }
             Err(e) => {
                 self.log(format!("error {e}"), ERROR);
                 return false;
@@ -231,6 +253,11 @@ impl App {
         self.busy -= 1;
         match done {
             Done::Picked(Pick::Open(node), path) => self.open(ctx, node, path),
+            Done::Picked(Pick::Lut(node), path) => {
+                if let Some((id, above)) = node.split_last() {
+                    self.edit_at(above.to_vec(), Edit::Set { id: *id, param: 0, value: Value::Path(path) });
+                }
+            }
             Done::Picked(Pick::Folder { node, export }, path) => {
                 self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
                 if export && self.doc.nodes.contains_key(&node) {
@@ -249,12 +276,14 @@ impl App {
             }
             Done::Dismissed => self.after_save = None,
             Done::Listed(files) => self.folder.1 = files,
+            Done::StarNet(found) => (self.starnet, self.starnet_sought) = (found, true),
             Done::Info(path, info) => {
                 self.files.insert(path, info);
                 self.foretell();
             }
             Done::Saved(path, doc) => {
                 self.log(format!("saved {}", path.display()), TEXT);
+                self.unlinked = unstored(&doc);
                 (self.project, self.saved) = (Some(path), doc);
                 if let Some(to) = self.after_save.take() {
                     self.leave(ctx, to);

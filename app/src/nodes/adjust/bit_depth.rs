@@ -1,16 +1,16 @@
-//! Bit Depth: the whole steps of an integer file.
+//! Bit Depth: converts to the values that a file of 8, 16 or 32 bits can hold.
 use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
     name: "BIT DEPTH",
     group: "ADJUST",
-    about: "Rounds to whole steps, as an integer file would. Cuts off below 0 and above 1.",
-    words: "quantize posterize dither",
+    about: "Converts to 8, 16 or 32 bits. 8 and 16 cut off below 0 and above 1. 32 keeps everything.",
+    words: "convert quantize dither 8 16 32",
     inputs: &[Ty::Image],
-    params: &[float("bits", 1.0, 16.0, 8.0, 0), choice("dither", OFF_ON)],
+    params: &[choice("depth", &["8", "16", "32"]).first(1), choice("dither", OFF_ON)],
     work: Work::Pixel(Pixel {
         names: &["top", "dither"],
-        args: |n, _| Some(vec![n.float(0).exp2() - 1.0, n.choice(1) as f32]),
+        args: |n, _| [255.0, 65535.0].get(n.choice(0)).map(|top| vec![*top, n.choice(1) as f32]),
         code: CODE,
     }),
     ..OP

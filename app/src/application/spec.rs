@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use egui::{TextureHandle, Ui};
 
+use crate::application::engine::stars::Stars;
 use crate::application::graph::doc::{Node, plain};
 use crate::application::io::image_io::Planes;
 use crate::application::params::{Param, ParamKind};
@@ -16,11 +17,12 @@ pub enum Class {
     Live,
     Analysis,
     Mask,
+    /// Holds values, no pixels.
+    Data,
 }
 
 /// What goes through a wire.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "data wires arrive later"))]
 pub enum Ty {
     Image,
     Mask,
@@ -82,8 +84,11 @@ pub const OP: Spec = Spec {
 pub const MASK: Spec =
     Spec { class: Class::Mask, inputs: &[Ty::Image], output: Some(Ty::Mask), channels: Channels::One, ..OP };
 
+/// Holds values for the parameters of other nodes.
+pub const DATA: Spec = Spec { group: "DATA", class: Class::Data, inputs: &[], output: None, work: Work::Data, ..OP };
+
 /// Channels of the result.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy)]
 pub enum Channels {
     /// As the first input.
     Same,
@@ -91,6 +96,20 @@ pub enum Channels {
     Three,
     /// As the image input that has most.
     Most,
+    /// The parameters decide, with the channels of the first input.
+    Count(fn(&Node, u32) -> u32),
+}
+
+impl Channels {
+    /// How many a new node of this kind makes from a color image, unless that depends on more.
+    pub fn of_new(self, kind: Kind) -> Option<u32> {
+        match self {
+            Channels::One => Some(1),
+            Channels::Three => Some(3),
+            Channels::Count(f) => Some(f(&Node::new(kind, String::new(), Default::default()), 3)),
+            Channels::Same | Channels::Most => None,
+        }
+    }
 }
 
 pub type Older = fn(Vec<String>) -> Vec<String>;
@@ -116,12 +135,21 @@ pub enum Work {
     Read,
     Write,
     Input,
+    Output,
     Group,
     Math,
     StarNet(Pixel),
     Stars,
-    StarMask,
+    /// A mono image drawn on the processor from the stars of the first input.
+    Drawn(Drawing),
+    /// Passes on the input that its first parameter chooses. The graph follows it; nothing cooks.
+    Switch,
+    Data,
 }
+
+/// Draws an image from a list of stars: the node, the stars in pixels of the full image, the size of the
+/// image to draw, and how many pixels of the full image one of its pixels stands for.
+pub type Drawing = fn(&Node, &Stars, [usize; 2], f32) -> Vec<f32>;
 
 /// A pixel op.
 #[derive(Clone, Copy)]
@@ -300,6 +328,11 @@ impl Kind {
         let id = match id.as_str() {
             "read" => "read_file", // names from before
             "remove_green" => "scnr",
+            "combine_rgb" => "channel_bind",
+            "extract_channel" => "channel_extract",
+            "mask_merge" => "combine_mask",
+            "layer_blend" => "layer_merge",
+            "lum_range" => "luminance_mask",
             id => id,
         };
         KINDS.into_iter().chain([Kind::Group]).find(|k| k.id() == id)

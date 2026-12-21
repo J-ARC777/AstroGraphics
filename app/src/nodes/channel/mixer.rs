@@ -5,7 +5,7 @@ pub const NODE: Spec = Spec {
     name: "CHANNEL MIXER",
     group: "CHANNEL",
     about: "Makes each channel from a mix of all three.",
-    words: "swizzle matrix swap",
+    words: "matrix weights",
     params: &[
         float("red_r", -2.0, 2.0, 1.0, 3),
         float("red_g", -2.0, 2.0, 0.0, 3),

@@ -30,6 +30,8 @@ pub struct Args {
     /// Size of the interface for this run only.
     pub scale: Option<f32>,
     pub graph_zoom: Option<f32>,
+    /// Panels that a script opens in windows of their own get real ones.
+    pub windows: bool,
 }
 
 fn main() -> eframe::Result {
@@ -40,6 +42,7 @@ fn main() -> eframe::Result {
             "--bench" => args.bench = true,
             "--nodes" => args.nodes = it.next().and_then(|s| s.parse().ok()).filter(|n| (2..=2000).contains(n)),
             "--vsync" => args.vsync = true,
+            "--windows" => args.windows = true,
             "--report" => args.report = it.next().map(Into::into),
             "--screenshot" => args.screenshot = it.next().map(Into::into),
             "--play" => args.play.extend(it.next().map(PathBuf::from)),

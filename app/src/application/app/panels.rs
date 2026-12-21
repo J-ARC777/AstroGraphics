@@ -1,5 +1,6 @@
 //! The bars and panels around the viewer and the graph.
 use super::*;
+use crate::application::engine::starnet;
 use crate::application::params::Scale;
 use crate::application::ui::slider::{Change, Slide, slider};
 
@@ -12,9 +13,8 @@ impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().interact_size.y = 22.0;
-            badge(ui, crate::NAME, TEXT);
             for (name, items) in MENUS {
-                ui.menu_button(hotkey(name), |ui| {
+                ui.menu_button(name, |ui| {
                     ui.set_min_width(230.0);
                     ui.spacing_mut().interact_size.y = 24.0;
                     if name == NODES
@@ -30,10 +30,13 @@ impl App {
                             continue;
                         }
                         let on = match cmd {
-                            Some(Cmd::Linked) => Some(self.stretch.linked),
+                            Some(Cmd::PreviewSelected) => Some(self.settings.preview_selected),
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
+                            Some(Cmd::FullGraph) => Some(self.graph_only.is_some()),
+                            Some(Cmd::Layout(graph)) => Some(self.settings.graph_first == graph),
+                            Some(Cmd::Pop(i)) => Some(self.pops[i]),
                             Some(Cmd::Compare(c)) if label != "A/B compare" => Some(self.layout.compare == c),
                             _ => None,
                         };
@@ -41,6 +44,11 @@ impl App {
                             Some(true) => format!("[x] {label}"),
                             Some(false) => format!("[ ] {label}"),
                             None => label.into(),
+                        };
+                        // The keys the user gave it, unless the app reads that key in its own way.
+                        let key = match cmd {
+                            Some(c) if crate::application::keys::fixed(c).is_none() => self.settings.keys.text(c),
+                            _ => key.to_string(),
                         };
                         let item = egui::Button::new(label).shortcut_text(quiet(key));
                         let [undo, redo] = self.history.can();
@@ -165,8 +173,13 @@ impl App {
                     for (time, text, color) in &self.log {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(time).color(QUIET));
-                            ui.label(RichText::new(text).color(*color));
+                            ui.add(egui::Label::new(RichText::new(text).color(*color)).wrap());
                         });
+                    }
+                    // Room between what ran and what is typed.
+                    ui.add_space(28.0);
+                    if std::mem::take(&mut self.log_grew) {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                     }
                 },
             );
@@ -174,7 +187,7 @@ impl App {
     }
 
     pub(super) fn prompt(&mut self, ui: &mut Ui) {
-        let id = egui::Id::unique("prompt");
+        let id = ui.make_persistent_id("prompt");
         let ctx = ui.ctx().clone();
         let cli = &mut self.cli;
         if std::mem::take(&mut cli.focus) {
@@ -220,80 +233,10 @@ impl App {
         }
     }
 
-    pub(super) fn filmstrip(&mut self, ui: &mut Ui) {
-        header(ui, "FILMSTRIP", |_| ());
-        let (mut open, mut pick) = (None, None);
-        section(ui, "FILES", |ui| {
-            let (current, files) = &self.folder;
-            let Some(dir) = current.parent() else {
-                ui.label(quiet("No folder open"));
-                return;
-            };
-            ui.add(egui::Label::new(quiet(dir.display().to_string())).truncate());
-            egui::ScrollArea::vertical().max_height(ui.available_height() * 0.6).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
-                    for path in files {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        if thumb(ui, &name, path == current) {
-                            open = Some(path.clone());
-                        }
-                    }
-                });
-            });
-        });
-        section(ui, "SUBGRAPHS", |ui| {
-            // StarNet results hold finished pixels, as merged subgraphs do.
-            let all = self.doc.find_all(&|n| n.group.is_some() || n.result.is_some());
-            if all.is_empty() {
-                ui.label(quiet("None yet"))
-                    .on_hover_text("Drop an image here, or select nodes and press Ctrl+G or F9.");
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for path in all {
-                    let (id, above) = path.split_last().unwrap();
-                    let n = &self.doc.level(above).unwrap().nodes[id];
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0 * above.len() as f32);
-                        let on = self.path.starts_with(&path) || self.path == above && self.level.viewed == Some(*id);
-                        let tip = "Click to view it. Double-click to open it.";
-                        let button = toggle(ui, on, &n.name).on_hover_text(format!("{}\n{tip}", n.summary()));
-                        // Quick clicks elsewhere just before count as well.
-                        if (button.double_clicked() || button.triple_clicked()) && n.group.is_some() {
-                            pick = Some((path.clone(), true));
-                        } else if button.clicked() {
-                            pick = Some((path.clone(), false));
-                        }
-                        if self.live.stale.contains(&path) {
-                            badge(ui, "STALE", WARN);
-                        } else if n.is_merged() {
-                            badge(ui, "MERGED", BUFFER);
-                        }
-                    });
-                }
-            });
-        });
-        match pick {
-            Some((path, true)) => self.go(path, None),
-            Some((path, false)) => {
-                let (id, above) = path.split_last().unwrap();
-                if self.path != above {
-                    self.go(above.to_vec(), None);
-                }
-                self.graph.select(Some(*id));
-                let ctx = ui.ctx().clone();
-                self.run_edits(&ctx, vec![Edit::View(*id)]);
-            }
-            None => {}
-        }
-        if let Some(p) = open {
-            self.open(ui.ctx(), None, p);
-        }
-    }
-
     pub(super) fn properties(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
         let (mut edits, mut ask, mut enter) = (vec![], None, None);
+        let mut view = None;
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             let Some((id, node)) = self.graph.selected.and_then(|i| Some((i, self.level.nodes.get(&i)?))) else {
@@ -302,14 +245,20 @@ impl App {
             };
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                    if node.group.is_none() && !node.is_merged() {
+                        crate::application::help::mark(ui, node.kind);
+                    }
+                });
                 let class = match node.kind.class() {
-                    _ if node.is_merged() => "MERGED",
+                    _ if node.is_merged() => "BAKED",
                     _ if node.group.is_some() => "SUBGRAPH",
                     Class::Buffer => "BUFFER / I/O",
                     Class::Live => "PIXEL OP",
                     Class::Analysis => "ANALYSIS",
                     Class::Mask => "MASK",
+                    Class::Data => "DATA",
                 };
                 let more = self.graph.selection().len() - 1;
                 ui.label(quiet(if more > 0 { format!("{class} · {more} MORE SELECTED") } else { class.into() }));
@@ -326,31 +275,61 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let flags = [
-                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), true),
+                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), !node.is_data()),
                     (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
-                    (node.frozen.is_some(), "FREEZE", Edit::Freeze(id), node.kind != Kind::Write),
                 ];
                 for (on, label, edit, possible) in flags {
                     if ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner.clicked() {
-                        edits.push(edit);
+                        match edit {
+                            Edit::View(id) => view = Some(id),
+                            e => edits.push(e),
+                        }
                     }
                 }
             });
-            if let Some(g) = self.doc.group_at(&self.path).filter(|_| node.output().is_some()) {
+            if let Some(g) =
+                self.doc.group_at(&self.path).filter(|_| node.output().is_some() && node.kind != Kind::Output)
+            {
                 let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
-                let text = if g.out == id && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
-                if toggle(ui, g.out == id, text).on_hover_text(tip).clicked() {
+                let out = g.end() == id;
+                let text = if out && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
+                if toggle(ui, out, text).on_hover_text(tip).clicked() {
                     edits.push(Edit::Output(id));
                 }
             }
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
             }
+            if let Some(f) = node.frozen.as_ref().filter(|_| node.group.is_some()) {
+                let path = f.file().map(|p| p.display().to_string());
+                let text = match &path {
+                    Some(p) => format!("Finished pixels, 32F: {p}"),
+                    None if self.status.queue.contains(&self.flat_id(id)) => "Writing the pixels…".into(),
+                    None => "No file. It is cooked from what it holds.".into(),
+                };
+                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+            }
+            let first = node.inputs.first().copied().flatten().map(|i| self.flat_id(i));
+            if node.kind.spec().only_color && first.and_then(|i| self.channels.get(&i)) == Some(&1) {
+                ui.label(small(crate::application::ui::graph_view::NO_COLORS).color(WARN));
+            }
             ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
             self.about_file(ui, id, node);
             let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
-            if let Some(g) = &node.group {
+            // A baked node is an image. All it offers is the way back, and an update when it is out of date.
+            if node.group.is_some() && node.is_merged() {
+                ui.horizontal_wrapped(|ui| {
+                    if self.live.stale.contains(&path) && ui.button("UPDATE").clicked() {
+                        edits.push(Edit::Rerun(id));
+                    }
+                    let tip = "Brings back the nodes that it was made from.";
+                    if ui.button("UNPACK INTO GRAPH").on_hover_text(tip).clicked() {
+                        edits.push(Edit::Unpack(id));
+                    }
+                });
+            }
+            if let Some(g) = node.group.as_ref().filter(|_| !node.is_merged()) {
                 ui.label(quiet(format!("CONTENTS · {}", node.summary())));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -362,12 +341,7 @@ impl App {
                     if ui.button("OPEN").on_hover_text("Shows the graph inside (I). U goes back out.").clicked() {
                         enter = Some(id);
                     }
-                    let buttons = if node.is_merged() {
-                        vec![("RE-RUN", Edit::Rerun(id)), ("UNPACK AS SUBGRAPH", Edit::Thaw(id))]
-                    } else {
-                        vec![("MERGE", Edit::Freeze(id))]
-                    };
-                    for (label, edit) in buttons.into_iter().chain([("UNPACK INTO GRAPH", Edit::Unpack(id))]) {
+                    for (label, edit) in [("BAKE", Edit::Freeze(id)), ("UNPACK INTO GRAPH", Edit::Unpack(id))] {
                         if ui.button(label).clicked() {
                             edits.push(edit);
                         }
@@ -388,13 +362,36 @@ impl App {
                         ask = Some(Ask::Program);
                     }
                 });
-                let path = self.settings.starnet.as_ref();
-                let text = path.map_or("no StarNet program chosen".into(), |p| p.display().to_string());
-                ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                let found = self.starnet.as_ref();
+                match found {
+                    Some(p) => {
+                        let version = p.version.as_ref().map_or(String::new(), |v| format!("StarNet2 {v} · "));
+                        let text = format!("{version}{}", p.path.display());
+                        ui.add(egui::Label::new(quiet(&text)).truncate()).on_hover_text(text);
+                    }
+                    None if self.starnet_sought => {
+                        let text = "NO STARNET: the StarNet2 command-line program was not found. Install it from its \
+                                    site, or choose the program if you have it. The GUI version does not work here.";
+                        ui.label(small(text).color(WARN));
+                    }
+                    None => _ = ui.label(quiet("Looking for StarNet2…")),
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if found.is_none() && ui.button("GET STARNET2").on_hover_text(starnet::SITE).clicked() {
+                        starnet::show(starnet::SITE.as_ref());
+                    }
+                    let license = found.and_then(|p| p.license.as_ref());
+                    if let Some(l) = license
+                        && ui.button("STARNET2 LICENSE").on_hover_text(l.display().to_string()).clicked()
+                    {
+                        starnet::show(l.as_os_str());
+                    }
+                });
                 ui.label(small("16-BIT ROUND TRIP: 32F → 16 → 32F").color(WARN));
                 ui.label(quiet(
-                    "Runs your own StarNet command-line program. Mix, mask and output change without a new run. \
-                     StarNet has its own license: astrophotography only.",
+                    "StarNet2 removes the stars, as a program of its own under its own license: astrophotography only. \
+                     You agree to that by using it. It needs at least 512 x 512 pixels. Mix, mask and output change \
+                     without a new run.",
                 ));
             }
             ui.separator();
@@ -404,10 +401,16 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
         let ctx = ui.ctx().clone();
         self.run_edits(&ctx, edits);
+        if let Some(id) = view {
+            self.toggle_view(id);
+        }
         if let Some(id) = enter {
             self.enter(id);
         }
         match ask {
+            Some(Ask::Open(id)) if self.level.nodes.get(&id).is_some_and(|n| n.kind == Kind::Lut) => {
+                self.pick_file(&ctx, Pick::Lut(join(&self.path, id)))
+            }
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
             Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, export: false }),
             Some(Ask::Export(id)) => self.export(&ctx, id),
@@ -421,7 +424,7 @@ impl App {
         header(ui, "VIEWER", |ui| {
             let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
             // The buttons on the right come first when there is little room.
-            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 640.0 } else { 520.0 };
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 800.0 } else { 680.0 };
             let room = ui.available_width() - buttons;
             if room > 70.0 {
                 let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
@@ -434,11 +437,14 @@ impl App {
                         (_, true) => small("EXACT"),
                         _ => quiet("REDUCED"),
                     };
+                    let label = if ui.available_width() > 320.0 { label } else { quiet("") };
                     ui.label(label).on_hover_text(
                         "EXACT shows data pixels one to one or larger. REDUCED averages them to fit.\n\
                          PREVIEW is a quick cook at lower resolution; the full one follows at once.",
                     );
-                    ui.label(quiet(format!("{:.0}%", self.view.zoom * 100.0)));
+                    if ui.available_width() > 260.0 {
+                        ui.label(quiet(format!("{:.0}%", self.view.zoom * 100.0)));
+                    }
                 }
                 let ctx = ui.ctx().clone();
                 if ui.button("1:1").clicked() {
@@ -481,7 +487,7 @@ impl App {
                         region || self.region_nodes().is_some(),
                         "AOI",
                         Compare::Region,
-                        "Shows the selected node inside a region, over its input (Alt+Shift+A)",
+                        "Shows the viewed node inside a region, over its input (Alt+Shift+A)",
                     ),
                     (
                         ab,
@@ -495,6 +501,12 @@ impl App {
                     if button.on_hover_text(tip).clicked() {
                         self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
                     }
+                }
+                let label = if ui.available_width() > 190.0 { "PREVIEW SELECTED" } else { "SEL" };
+                let tip =
+                    "Preview Selected: a node that you select is viewed at once. Without it only V changes the view.";
+                if toggle(ui, self.settings.preview_selected, label).on_hover_text(tip).clicked() {
+                    self.run(&ctx, Cmd::PreviewSelected);
                 }
             });
         });
@@ -546,10 +558,15 @@ impl App {
 
     /// Whether the image of a node is linear, if somebody said so or it can be guessed.
     pub(super) fn linear(&self, id: NodeId) -> Option<bool> {
-        is_linear(&self.live.seen, self.flat_id(id), &|n| match n.choice(1) {
+        is_linear(&self.live.seen, self.flat_id(id), &|n| self.file_linear(n))
+    }
+
+    /// What a Read File node says about its file, or what the file looks like.
+    pub(super) fn file_linear(&self, n: &crate::application::graph::doc::Node) -> Option<bool> {
+        match n.choice(1) {
             0 => self.files.get(n.path()).copied().flatten()?.linear(),
             c => Some(c == 1),
-        })
+        }
     }
 
     /// What helps when there is nothing to see: an image to open, or another way to look.
@@ -586,14 +603,28 @@ impl App {
     }
 
     pub(super) fn stretch_strip(&mut self, ui: &mut Ui) {
+        // Two rows where there is not enough room for one.
+        let room = ui.available_width();
+        let narrow = room < 660.0;
         ui.horizontal(|ui| {
-            ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
-            badge(ui, "VIEW STRETCH", WARN);
+            if !narrow {
+                ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
+            }
+            if room > 480.0 {
+                badge(ui, "VIEW STRETCH", WARN);
+            }
             let before = self.stretch.mode;
+            let normalized = self.stretch.normalized;
             egui::ComboBox::from_id_salt("mode")
-                .width(130.0)
-                .selected_text(if before == Mode::Linear { "LINEAR" } else { "AUTOSTRETCH" })
+                .width(if room > 340.0 { 130.0 } else { 88.0 })
+                .selected_text(if self.stretch.auto() { "AUTOSTRETCH" } else { "LINEAR" })
                 .show_ui(ui, |ui| {
+                    if normalized {
+                        ui.label(quiet(
+                            "The image is normalized,\nso there is nothing to stretch.\nRead File can say otherwise.",
+                        ));
+                        return;
+                    }
                     ui.selectable_value(&mut self.stretch.mode, Mode::Linear, "LINEAR");
                     ui.selectable_value(&mut self.stretch.mode, Mode::Autostretch, "AUTOSTRETCH");
                 });
@@ -601,65 +632,93 @@ impl App {
             if let (true, Some(s)) = (changed, &self.summary) {
                 self.stretch.reset(&s.stats);
             }
-            if toggle(ui, self.stretch.linked, "LINKED").clicked() {
-                self.stretch.linked ^= true;
-                changed = true;
+            if !narrow {
+                let wide = (ui.available_width() - 130.0).max(140.0);
+                changed |= self.stretch_sliders(ui, wide);
             }
-            let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
-            let wide = (ui.available_width() - 130.0).max(140.0);
-            let defaults = self.stretch.defaults();
-            ui.allocate_ui(vec2(wide, 40.0), |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.spacing_mut().interact_size.y = 18.0;
-                    ui.spacing_mut().button_padding = vec2(4.0, 1.0);
-                    for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
-                        let default = defaults[(name == "HI") as usize];
-                        let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
-                        let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
-                            Some(Change::To(v)) => v,
-                            Some(Change::Reset) => default,
-                            None => continue,
-                        };
-                        (*value, changed) = (to, true);
-                    }
-                });
-            });
             if changed {
                 self.changed_at = Some(self.frame_start);
             }
-            let button = ui.add_enabled(self.shown.is_some(), egui::Button::new("APPLY AS NODE"));
+            let button = ui.add_enabled(
+                self.shown.is_some(),
+                egui::Button::new(if room > 340.0 { "APPLY AS NODE" } else { "APPLY" }),
+            );
             if button.on_hover_text("Adds an MTF Stretch node that does what the view does (Ctrl+Shift+A)").clicked() {
                 let ctx = ui.ctx().clone();
                 self.run(&ctx, Cmd::ApplyView);
             }
         });
+        if narrow && self.stretch_sliders(ui, ui.available_width()) {
+            self.changed_at = Some(self.frame_start);
+        }
+    }
+
+    /// LO and HI. True when one of them changed.
+    fn stretch_sliders(&mut self, ui: &mut Ui, wide: f32) -> bool {
+        let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
+        let mut changed = false;
+        let defaults = self.stretch.defaults();
+        ui.allocate_ui(vec2(wide, 40.0), |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.spacing_mut().button_padding = vec2(4.0, 1.0);
+                for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
+                    let default = defaults[(name == "HI") as usize];
+                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
+                    let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
+                        Some(Change::To(v)) => v,
+                        Some(Change::Reset) => default,
+                        None => continue,
+                    };
+                    (*value, changed) = (to, true);
+                }
+            });
+        });
+        changed
     }
 
     pub(super) fn graph_bar(&mut self, ui: &mut Ui) {
-        let mut to = None;
-        // The way to the open subgraph.
-        let names: Vec<String> = (1..=self.path.len())
-            .filter_map(|n| {
-                let (id, above) = self.path[..n].split_last()?;
-                Some(self.doc.level(above)?.nodes.get(id)?.name.clone())
-            })
-            .collect();
-        header(ui, "IMAGE GRAPH", |ui| {
-            if !names.is_empty() {
-                let narrow = ui.available_width() < 250.0 + 130.0 * names.len() as f32;
-                for (n, name) in std::iter::once("MAIN").chain(names.iter().map(|s| s.as_str())).enumerate() {
-                    if narrow && n > 0 && n < names.len() {
-                        continue; // the way up and where one is matter most
+        let (mut to, mut shut, mut new) = (None, None, false);
+        let name = |path: &[NodeId]| match path.split_last() {
+            Some((id, above)) => self.doc.level(above).map_or("?", |d| &d.nodes[id].name),
+            None => "MAIN",
+        };
+        // Each tab with its name and the way to it.
+        let tabs: Vec<_> = (self.tabs.iter().map(|t| {
+            let way: Vec<&str> = (0..=t.path.len()).map(|n| name(&t.path[..n])).collect();
+            (t.path == self.path, name(&t.path).to_owned(), way.join(" > "))
+        }))
+        .collect();
+        header(ui, "GRAPH", |ui| {
+            // The buttons at the right keep their place.
+            let all = ui.available_width();
+            let room = (all - if all > 500.0 { 390.0 } else { 262.0 }).max(90.0);
+            let strip = egui::ScrollArea::horizontal().id_salt("tabs").max_width(room).auto_shrink([true, true]);
+            strip.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (i, (on, name, way)) in tabs.iter().enumerate() {
+                        let tab = toggle(ui, *on, name);
+                        if *on && ui.data(|d| d.get_temp(ui.scope_id().with("seen"))) != Some(way.clone()) {
+                            ui.data_mut(|d| d.insert_temp(ui.scope_id().with("seen"), way.clone()));
+                            tab.scroll_to_me(None);
+                        }
+                        let close = if i > 0 { "\nThe cross closes the tab, and the graph stays" } else { "" };
+                        let tab = tab.on_hover_text(format!("{way}\nU goes up one level{close}"));
+                        if tab.clicked() {
+                            to = Some(i);
+                        }
+                        let cross = i > 0 && ui.add(egui::Button::new(quiet("×")).frame(false)).clicked();
+                        if cross || tab.middle_clicked() {
+                            shut = Some(i);
+                        }
+                        ui.add_space(4.0);
                     }
-                    if n > 0 {
-                        ui.label(quiet(">"));
-                    }
-                    if toggle(ui, n == names.len(), name).on_hover_text("U goes up one level").clicked() {
-                        to = Some(n);
-                    }
-                }
-            }
+                });
+            });
+            // Always in reach, however many tabs there are.
+            new = ui.button("+").on_hover_text("New graph, next to the others in MAIN").clicked();
             ui.with_layout(rtl(), |ui| {
                 let g = &mut self.graph;
                 let mid = vec2(ui.max_rect().width() * 0.5, 150.0);
@@ -675,6 +734,17 @@ impl App {
                 ui.label(small(format!("{:3.0}%", g.zoom * 100.0)));
                 if ui.button("−").clicked() {
                     g.zoom_about((g.zoom * 10.0).round() / 10.0 - 0.1, mid);
+                }
+                if ui.available_width() > 280.0 {
+                    ui.spacing_mut().slider_width = 60.0;
+                    let grid = egui::Slider::new(&mut self.settings.grid, 0.0..=100.0).step_by(1.0).fixed_decimals(0);
+                    let grid = ui.add(grid).on_hover_text(
+                        "How strong the grid is, from 0 to 100. Nodes snap to it; hold Alt to move them freely.",
+                    );
+                    if grid.drag_stopped() || grid.changed() && !grid.dragged() {
+                        let _ = self.settings.save(); // only a matter of looks
+                    }
+                    ui.label(quiet("GRID"));
                 }
                 if ui.available_width() > 700.0 {
                     // Right to left, so listed in reverse.
@@ -693,61 +763,19 @@ impl App {
                 }
             });
         });
-        if let Some(n) = to.filter(|n| *n < self.path.len()) {
-            let inside = self.path[n];
-            self.go(self.path[..n].to_vec(), Some(inside));
+        if new {
+            self.run(&ui.ctx().clone(), Cmd::NewGraph);
+        } else if let Some(i) = shut {
+            self.close_tab(i);
+        } else if let Some(i) = to
+            && self.tabs[i].path != self.path
+        {
+            let path = self.tabs[i].path.clone();
+            // Going up, the subgraph that one was in stays selected.
+            let inside = self.path.strip_prefix(path.as_slice()).and_then(|p| p.first()).copied();
+            self.go(path, inside);
         }
     }
-}
-
-/// Label with its first letter underlined, DOS style.
-pub(super) fn hotkey(name: &str) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let format = egui::TextFormat { font_id: regular(14.0), color: TEXT, ..Default::default() };
-    let first = egui::TextFormat { underline: Stroke::new(1.0, TEXT), ..format.clone() };
-    job.append(&name[..1], 0.0, first);
-    job.append(&name[1..], 0.0, format);
-    job
-}
-
-pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    let id = ui.make_persistent_id(title);
-    let mut open = ui.data(|d| d.get_temp(id).unwrap_or(true));
-    let frame = Frame::NONE.fill(RAISED).inner_margin(Margin::symmetric(10, 4));
-    let bar = frame.show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = 20.0;
-            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            let tri =
-                if open { [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)] } else { [(-2.0, -4.0), (3.0, 0.0), (-2.0, 4.0)] };
-            let points = tri.map(|(x, y)| r.center() + vec2(x, y)).into();
-            ui.painter().add(egui::Shape::convex_polygon(points, QUIET, Stroke::NONE));
-            ui.add(egui::Label::new(quiet(title).extra_letter_spacing(1.0)).selectable(false));
-        });
-    });
-    if ui.interact(bar.response.rect, id, Sense::click()).clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if open {
-        Frame::NONE.inner_margin(Margin::symmetric(10, 8)).show(ui, add);
-    }
-}
-
-/// File tile; returns true when clicked. Thumbnail images come later.
-pub(super) fn thumb(ui: &mut Ui, name: &str, current: bool) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(72.0, 70.0), Sense::click());
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    let edge = if current || resp.hovered() { TEXT } else { BORDER };
-    p.rect(r.with_max_y(r.top() + 48.0), 0.0, CHIP, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let text = r.with_min_y(r.top() + 52.0);
-    if current {
-        p.rect_filled(text, 0.0, TEXT);
-    }
-    let ink = if current { BG } else { TEXT };
-    p.text(text.left_top() + vec2(2.0, 0.0), egui::Align2::LEFT_TOP, name, regular(13.0), ink);
-    resp.on_hover_text(name).clicked()
 }
 
 /// A line of text over the viewer with a button that helps. True when that is pressed.

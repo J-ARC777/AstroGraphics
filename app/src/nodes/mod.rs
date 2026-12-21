@@ -4,43 +4,59 @@ pub mod prelude;
 pub mod io {
     pub mod group;
     pub mod input;
+    pub mod output;
     pub mod read;
+    pub mod switch;
     pub mod write;
 }
 pub mod adjust {
     pub mod background;
     pub mod bit_depth;
     pub mod black_white;
+    pub mod chromatic;
+    pub mod clahe;
     pub mod color_balance;
     pub mod crop;
     pub mod curves;
+    pub mod dehaze;
     pub mod exposure;
+    pub mod gradient_map;
+    pub mod hdr;
     pub mod hsl;
     pub mod hue_curves;
     pub mod invert;
+    pub mod lens;
     pub mod levels;
     pub mod local_contrast;
+    pub mod lut;
     pub mod math;
     pub mod neutralize;
     pub mod resample;
+    pub mod retouch;
     pub mod rotate;
     pub mod saturation;
     pub mod scnr;
     pub mod shadows_highlights;
+    pub mod threshold;
     pub mod vignette;
     pub mod white_balance;
 }
 pub mod filter {
     pub mod blur;
     pub mod box_blur;
+    pub mod convolve;
     pub mod deconvolve;
     pub mod glow;
     pub mod high_pass;
+    pub mod lens_blur;
     pub mod maximum;
     pub mod minimum;
     pub mod motion_blur;
+    pub mod radial_blur;
+    pub mod spikes;
     pub mod starnet;
     pub mod surface_blur;
+    pub mod synthetic_stars;
     pub mod unsharp;
     pub mod wavelets;
 }
@@ -60,6 +76,8 @@ pub mod channel {
     pub mod extract;
     pub mod lum_insert;
     pub mod mixer;
+    pub mod swizzle;
+    pub mod to_luminance;
 }
 pub mod mask {
     pub mod color_range;
@@ -72,6 +90,16 @@ pub mod mask {
 }
 pub mod analysis {
     pub mod stars;
+}
+pub mod data {
+    pub mod bool;
+    pub mod color;
+    pub mod curve;
+    pub mod float;
+    pub mod int;
+    pub mod option;
+    pub mod path;
+    pub mod vector;
 }
 
 use crate::application::spec::Spec;
@@ -98,13 +126,18 @@ macro_rules! nodes {
 nodes! {
     Read = io::read,
     Input = io::input,
+    Output = io::output,
     Write = io::write,
+    Switch = io::switch,
     Exposure = adjust::exposure,
     Curves = adjust::curves,
     Math = adjust::math,
     Levels = adjust::levels,
     ShadowsHighlights = adjust::shadows_highlights,
     LocalContrast = adjust::local_contrast,
+    Clahe = adjust::clahe,
+    Hdr = adjust::hdr,
+    Dehaze = adjust::dehaze,
     WhiteBalance = adjust::white_balance,
     Saturation = adjust::saturation,
     Hsl = adjust::hsl,
@@ -113,17 +146,25 @@ nodes! {
     Scnr = adjust::scnr,
     BlackWhite = adjust::black_white,
     Invert = adjust::invert,
+    GradientMap = adjust::gradient_map,
+    Lut = adjust::lut,
     Background = adjust::background,
     Neutralize = adjust::neutralize,
     Vignette = adjust::vignette,
     Crop = adjust::crop,
     Rotate = adjust::rotate,
     Resample = adjust::resample,
+    LensProfile = adjust::lens,
+    Chromatic = adjust::chromatic,
+    Retouch = adjust::retouch,
     BitDepth = adjust::bit_depth,
+    Threshold = adjust::threshold,
     Blur = filter::blur,
     StarNet = filter::starnet,
     BoxBlur = filter::box_blur,
     MotionBlur = filter::motion_blur,
+    RadialBlur = filter::radial_blur,
+    LensBlur = filter::lens_blur,
     SurfaceBlur = filter::surface_blur,
     Minimum = filter::minimum,
     Maximum = filter::maximum,
@@ -132,6 +173,9 @@ nodes! {
     Wavelets = filter::wavelets,
     Deconvolve = filter::deconvolve,
     Glow = filter::glow,
+    Convolve = filter::convolve,
+    SyntheticStars = filter::synthetic_stars,
+    Spikes = filter::spikes,
     Denoise = noise::denoise,
     Median = noise::median,
     AddNoise = noise::add_noise,
@@ -140,7 +184,9 @@ nodes! {
     Asinh = stretch::asinh,
     Blend = channel::blend,
     Extract = channel::extract,
+    ToLuminance = channel::to_luminance,
     Combine = channel::combine,
+    Swizzle = channel::swizzle,
     Mixer = channel::mixer,
     LumInsert = channel::lum_insert,
     Luma = mask::luma,
@@ -151,6 +197,14 @@ nodes! {
     RadialGradient = mask::radial_gradient,
     ColorRange = mask::color_range,
     Stars = analysis::stars,
+    Float = data::float,
+    Int = data::int,
+    Bool = data::bool,
+    Color = data::color,
+    Enum = data::option,
+    Vector = data::vector,
+    Curve = data::curve,
+    Path = data::path,
 }
 
 #[cfg(test)]

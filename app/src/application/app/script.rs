@@ -67,7 +67,7 @@ impl App {
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
         raw.focused = true;
         let jobs = self.status.jobs.iter().flatten().count() + self.status.queue.len();
-        let idle = self.waiting.is_none() && !self.plotting && self.busy == 0 && jobs == 0;
+        let idle = self.waiting.is_none() && !self.strip.busy() && !self.plotting && self.busy == 0 && jobs == 0;
         if idle {
             self.idle_at = Instant::now();
         } else if self.idle_at.elapsed().as_secs() >= 30 {
@@ -78,7 +78,10 @@ impl App {
         }
         match play.next(idle) {
             Ok(Some(Act::Input(events))) => raw.events.extend(events),
-            Ok(Some(Act::Shot(path))) => save_screen(ctx, path, false),
+            Ok(Some(Act::Shot(path))) => {
+                self.pop_shot = self.args.windows.then(|| path.clone());
+                save_screen(ctx, path, false);
+            }
             Ok(Some(Act::Size(s))) => {
                 // Scripts count the window in points of the design, whatever the interface size.
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s / ctx.zoom_factor()));
@@ -100,10 +103,12 @@ impl App {
         egui::Popup::close_all(ctx);
         (self.asking, self.after_save, self.waiting) = (None, None, None);
         (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
-        self.sizes = Sizes::default();
+        (self.settings.graph_first, self.pops) = (false, Default::default());
+        self.reset_layout(ctx);
+        (self.full, self.space_down, self.peek) = (None, None, false);
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
         self.log.clear();
-        self.set_doc(ctx, Doc::blank(), None);
+        self.set_doc(ctx, Doc::default(), None);
         if let Some(f) = self.args.file.clone() {
             self.open_any(ctx, f);
         }

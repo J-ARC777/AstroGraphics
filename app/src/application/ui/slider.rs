@@ -65,7 +65,7 @@ fn round(v: f32, decimals: usize) -> f32 {
 /// A small switch for fine control. The state belongs to the window, not to the graph.
 pub fn fine(ui: &mut Ui, key: Id) -> bool {
     let mut on = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    let text = RichText::new("÷10").font(regular(11.0));
+    let text = RichText::new("F").font(regular(11.0));
     let button = if on { Button::new(text.color(BG)).fill(TEXT) } else { Button::new(text.color(QUIET)) };
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(3.0, 1.0);

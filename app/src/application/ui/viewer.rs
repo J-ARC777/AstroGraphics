@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu;
-use egui::{Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::application::engine::Img;
 use crate::application::engine::stars::Stars;
@@ -21,13 +21,14 @@ pub enum Mode {
 /// View stretch settings. They affect the display only.
 pub struct Stretch {
     pub mode: Mode,
-    pub linked: bool,
     pub lo: f32,
     pub hi: f32,
     /// Statistics the stretch was set from. They stay put while parameters change, so an edit shows.
     pub stats: Vec<Stats>,
     /// Whether the image and its reference are masks. Those always show as they are.
     pub masks: [bool; 2],
+    /// The image was stretched before, so autostretch has nothing to do.
+    pub normalized: bool,
 }
 
 const TARGET: f32 = 0.25; // where autostretch puts the background median
@@ -53,7 +54,12 @@ fn average(stats: &[Stats]) -> Stats {
 
 impl Stretch {
     pub fn start() -> Self {
-        Self { mode: Mode::Linear, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] }
+        Self { mode: Mode::Linear, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2], normalized: false }
+    }
+
+    /// Whether autostretch is on and has something to do.
+    pub fn auto(&self) -> bool {
+        self.mode == Mode::Autostretch && !self.normalized
     }
 
     /// An image with these numbers is nearly black as it is shown.
@@ -70,42 +76,62 @@ impl Stretch {
         [self.lo, self.hi] = self.defaults();
     }
 
+    /// Brings HI down to an image that has become darker, unless somebody has set LO or HI by hand.
+    pub fn lower(&mut self, stats: &[Stats]) {
+        let untouched = [self.lo, self.hi] == self.defaults();
+        let new = Self { stats: stats.to_vec(), ..*self };
+        if untouched && new.defaults()[1] < self.hi {
+            self.reset(stats);
+        }
+    }
+
     /// What LO and HI start with.
     pub fn defaults(&self) -> [f32; 2] {
         if self.stats.is_empty() {
             return [0.0, 1.0];
         }
         let all = average(&self.stats);
-        let lo = if self.mode == Mode::Linear { 0.0 } else { black_point(&all) };
+        let lo = if self.auto() { black_point(&all) } else { 0.0 };
         [lo, all.max.max(1.0)]
     }
 
     /// Shadows, midtones and highlights of a node that shows what the view shows now.
     /// A node has one curve for all channels.
     pub fn as_node(&self) -> [f32; 3] {
-        let one = Self { linked: true, hi: self.hi.min(1.0), stats: self.stats.clone(), ..*self };
+        let one = Self { hi: self.hi.min(1.0), stats: self.stats.clone(), ..*self };
         let [lo, hi, mid] = one.params();
         [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
     }
 
-    /// Per-channel [lo, hi, midtones] for the shader.
+    /// [lo, hi, midtones] for the shader. All channels get the same, so colors stay.
     fn params(&self) -> [[f32; 4]; 3] {
         let stats = if self.stats.is_empty() { &[Stats::default()][..] } else { &self.stats };
         let all = average(stats);
-        let mut out = [[0.0; 4], [1.0; 4], [0.5; 4]];
-        for ch in 0..4 {
-            let own = if self.linked { all } else { stats[ch.min(stats.len() - 1)] };
-            let mut lo = self.lo;
-            if self.mode == Mode::Autostretch {
-                lo += black_point(&own) - black_point(&all);
-                let x = ((own.median - lo) / (self.hi - lo).max(1e-7)).clamp(1e-5, 1.0);
-                out[2][ch] = mtf(TARGET, x).clamp(1e-5, 1.0 - 1e-5);
-            }
-            out[0][ch] = lo;
-            out[1][ch] = self.hi;
+        let mut mid = 0.5;
+        if self.auto() {
+            let x = ((all.median - self.lo) / (self.hi - self.lo).max(1e-7)).clamp(1e-5, 1.0);
+            mid = mtf(TARGET, x).clamp(1e-5, 1.0 - 1e-5);
         }
-        out
+        [[self.lo; 4], [self.hi; 4], [mid; 4]]
     }
+}
+
+/// A small picture of some data: as autostretch shows it, or as it is when it is not
+/// linear.
+pub fn picture(data: &[Vec<f32>], size: [u32; 2], linear: Option<bool>) -> egui::ColorImage {
+    let mut s = Stretch { mode: Mode::Autostretch, normalized: linear == Some(false), ..Stretch::start() };
+    let stats: Vec<Stats> = data.iter().map(|p| crate::application::io::image_io::stats(p)).collect();
+    s.reset(&stats);
+    let [lo, hi, mid] = s.params();
+    let shade = |c: usize, v: f32| {
+        let x = ((v - lo[c]) / (hi[c] - lo[c]).max(1e-7)).clamp(0.0, 1.0);
+        if v.is_finite() { (mtf(mid[c], x) * 255.0).round() as u8 } else { 0 }
+    };
+    let pixel = |i: usize| {
+        let [r, g, b] = [0, 1, 2].map(|c| c.min(data.len() - 1)).map(|c| shade(c, data[c][i]));
+        Color32::from_rgb(r, g, b)
+    };
+    egui::ColorImage::new(size.map(|v| v as usize), (0..data[0].len()).map(pixel).collect())
 }
 
 pub const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
@@ -124,11 +150,13 @@ pub struct View {
     pub fit: bool,
     /// The part of the image in sight, as fractions of it.
     pub seen: Rect,
+    /// Of a second viewer that shows the same image.
+    pub copy: bool,
 }
 
 impl View {
     pub fn start() -> Self {
-        Self { zoom: 1.0, center: Vec2::ZERO, fit: true, seen: WHOLE }
+        Self { zoom: 1.0, center: Vec2::ZERO, fit: true, seen: WHOLE, copy: false }
     }
 
     pub fn set_zoom(&mut self, zoom: f32, about: Vec2) {
@@ -159,12 +187,16 @@ pub struct Layout {
     pub region: Rect,
     /// Bring the region into view if it is out of sight.
     pub find_region: bool,
+    /// Shows only this channel, counted from 1. 0 shows all.
+    pub channel: usize,
+    /// The image never gets smaller than the viewer.
+    pub tight: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         let region = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(0.35));
-        Self { compare: Compare::Off, split: 0.5, region, find_region: false }
+        Self { compare: Compare::Off, split: 0.5, region, find_region: false, channel: 0, tight: false }
     }
 }
 
@@ -239,7 +271,10 @@ pub fn ui(
         Ok(both) => both,
         Err(hint) => {
             p.rect_filled(rect, 0.0, SURROUND);
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, regular(14.0), QUIET);
+            let mut job = egui::text::LayoutJob::simple(hint.into(), regular(14.0), QUIET, rect.width() - 24.0);
+            job.halign = egui::Align::Center;
+            let text = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(rect.center() - vec2(0.0, text.size().y / 2.0), text, QUIET);
             return;
         }
     };
@@ -255,8 +290,10 @@ pub fn ui(
         _ => [rect, rect],
     };
     let area = pane.size() * ppp;
+    let fit = (area.x / size.x).min(area.y / size.y) * 0.96;
+    view.fit |= layout.tight && view.zoom < fit * 1.001;
     if view.fit {
-        view.zoom = (area.x / size.x).min(area.y / size.y) * 0.96;
+        view.zoom = fit;
         view.center = Vec2::ZERO;
     }
     // Whole-pixel origin, so 1:1 shows exact data pixels.
@@ -345,6 +382,9 @@ pub fn ui(
         if wheel != 0.0 {
             let over = if ref_pane.contains(at) { ref_pane } else { pane };
             view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - over.center()) * ppp);
+            if layout.tight && view.zoom < fit {
+                (view.fit, view.zoom, view.center) = (true, fit, Vec2::ZERO);
+            }
         }
     }
     let whole = on_screen(view, WHOLE);
@@ -375,10 +415,13 @@ pub fn ui(
             exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
             dims: img.size.map(|v| (v >> level).max(1) as i32),
             start: img.start().map(|v| v as i32),
+            solo: layout.channel as u32,
+            pad: [0; 3],
         };
         // Only the image itself answers an input.
-        let input_at = input_at.filter(|_| slot == 0);
-        let paint = Paint { slot, uniforms, input_at, latency: latency.clone() };
+        let input_at = input_at.filter(|_| slot == 0 && !view.copy);
+        let paint =
+            Paint { slot: slot + if view.copy { SLOTS } else { 0 }, uniforms, input_at, latency: latency.clone() };
         p.with_clip_rect(clip).add(egui_wgpu::Callback::new_paint_callback(rect, paint));
     };
     let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
@@ -425,6 +468,21 @@ pub fn ui(
             let radius = (s.fwhm * 1.5 * view.zoom / ppp).max(4.0);
             p.circle_stroke(place(s), radius, Stroke::new(1.0, ANALYSIS));
         }
+    }
+    // Which channels one looks at.
+    let (color, says) = match (img.channels, layout.channel) {
+        _ if stretch.masks[0] => (MASK, "MASK"),
+        (1, _) => (MONO, "MONO"),
+        (_, n) => [(RGB, "RGB"), (RED, "RED"), (GREEN, "GREEN"), (BLUE, "BLUE")][n.min(3)],
+    };
+    let text = label(says, color);
+    let chip = Rect::from_min_size(rect.min + vec2(8.0, 8.0), text.size() + vec2(28.0, 4.0));
+    p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
+    p.rect_filled(Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0)), 0.0, color);
+    p.galley(chip.min + vec2(21.0, 2.0), text, color);
+    if img.channels > 1 && !stretch.masks[0] && rect.width() > 800.0 {
+        let at = pos2(chip.right() + 8.0, chip.center().y);
+        p.text(at, Align2::LEFT_CENTER, "Use [ ] to toggle channels", regular(11.0), QUIET.gamma_multiply(0.8));
     }
     match compare {
         Compare::Off => {}
@@ -476,15 +534,20 @@ struct Uniforms {
     exact: u32,
     dims: [i32; 2],
     start: [i32; 2],
+    solo: u32,
+    pad: [u32; 3],
 }
+
+const SLOTS: usize = 4;
 
 /// GPU objects kept by egui's renderer between frames.
 pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    /// For the image and its reference, then for the same two of a [`Part`].
-    uniforms: [wgpu::Buffer; 4],
-    bind: [Option<wgpu::BindGroup>; 4],
+    /// For the image and its reference, then for the same two of a [`Part`]. Then all again for a copy of
+    /// the viewer, which has a zoom of its own.
+    uniforms: [wgpu::Buffer; 2 * SLOTS],
+    bind: [Option<wgpu::BindGroup>; 2 * SLOTS],
 }
 
 impl Gpu {
@@ -543,7 +606,7 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        let uniforms = [(); 4].map(|_| {
+        let uniforms = [(); 2 * SLOTS].map(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("viewer"),
                 size: size_of::<Uniforms>() as u64,
@@ -551,19 +614,21 @@ impl Gpu {
                 mapped_at_creation: false,
             })
         });
-        Self { pipeline, layout, uniforms, bind: [const { None }; 4] }
+        Self { pipeline, layout, uniforms, bind: [const { None }; 2 * SLOTS] }
     }
 
     /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part.
     pub fn set_image(&mut self, device: &wgpu::Device, slot: usize, texture: &wgpu::TextureView) {
-        self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewer"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms[slot].as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(texture) },
-            ],
-        }));
+        for slot in [slot, slot + SLOTS] {
+            self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("viewer"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniforms[slot].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(texture) },
+                ],
+            }));
+        }
     }
 }
 
@@ -614,23 +679,35 @@ mod tests {
             Stats { median: 0.014, madn: 0.0011, max: 1.0 },
             Stats { median: 0.012, madn: 0.0009, max: 0.8 },
         ];
-        for linked in [true, false] {
-            let mut s = Stretch { mode: Mode::Autostretch, linked, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
-            s.reset(&stats);
-            let [lo, hi, mid] = s.params();
-            for ch in 0..3 {
-                let median = if linked { 0.012 } else { stats[ch].median };
-                let shown = mtf(mid[ch], (median - lo[ch]) / (hi[ch] - lo[ch]));
-                assert!((shown - TARGET).abs() < 1e-3, "linked {linked}, channel {ch}: {shown}");
-            }
+        let mut s = Stretch { mode: Mode::Autostretch, ..Stretch::start() };
+        s.reset(&stats);
+        let [lo, hi, mid] = s.params();
+        for ch in 0..3 {
+            let shown = mtf(mid[ch], (0.012 - lo[ch]) / (hi[ch] - lo[ch]));
+            assert!((shown - TARGET).abs() < 1e-3, "channel {ch}: {shown}");
         }
+    }
+
+    #[test]
+    fn the_range_comes_down_after_a_bypass_unless_it_was_set_by_hand() {
+        let up_to = |max| [Stats { median: 0.2, madn: 0.1, max }];
+        let mut s = Stretch::start();
+        s.reset(&up_to(4.0));
+        s.lower(&up_to(6.0));
+        assert_eq!(s.hi, 4.0, "a brighter image shows as brighter");
+        s.lower(&up_to(1.0));
+        assert_eq!(s.hi, 1.0);
+        s.reset(&up_to(4.0));
+        s.hi = 3.0;
+        s.lower(&up_to(1.0));
+        assert_eq!(s.hi, 3.0);
     }
 
     #[test]
     fn the_node_shows_what_the_view_shows() {
         let stats = [Stats { median: 0.012, madn: 0.0009, max: 1.0 }];
         let mut s =
-            Stretch { mode: Mode::Autostretch, linked: true, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2] };
+            Stretch { mode: Mode::Autostretch, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2], normalized: false };
         s.reset(&stats);
         let [shadows, midtones, highlights] = s.as_node().map(f64::from);
         let node = crate::application::math::Mtf { shadows, midtones, highlights };
@@ -669,7 +746,8 @@ mod tests {
     #[test]
     fn linear_is_the_identity() {
         let stats = [Stats { median: 0.1, madn: 0.01, max: 0.7 }];
-        let mut s = Stretch { mode: Mode::Linear, linked: true, lo: 0.3, hi: 0.4, stats: vec![], masks: [false; 2] };
+        let mut s =
+            Stretch { mode: Mode::Linear, lo: 0.3, hi: 0.4, stats: vec![], masks: [false; 2], normalized: false };
         s.reset(&stats);
         let [lo, hi, mid] = s.params();
         assert_eq!((lo[0], hi[0], mid[0]), (0.0, 1.0, 0.5));

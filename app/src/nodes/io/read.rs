@@ -4,7 +4,7 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "READ FILE",
     group: "BUFFER / IO",
-    about: "Loads a TIFF or FITS image.",
+    about: "Loads a TIFF, FITS, PNG or JPG image.",
     words: "open load import file",
     class: Class::Buffer,
     inputs: &[],

@@ -87,6 +87,7 @@ dependencies = [
  "bytemuck",
  "eframe",
  "egui",
+ "image",
  "rfd",
  "tiff",
 ]
@@ -785,6 +786,8 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

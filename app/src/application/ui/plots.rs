@@ -444,6 +444,13 @@ impl Picture {
         }
     }
 
+    /// A line from one place to another.
+    pub fn link(&self, from: [f32; 2], to: [f32; 2]) {
+        let (a, b) = (self.at(from), self.at(to));
+        self.p.line_segment([a, b], Stroke::new(3.5, BG.gamma_multiply(0.6)));
+        self.p.line_segment([a, b], Self::LINE);
+    }
+
     /// An arrow, with a line across each end.
     pub fn ramp(&self, from: [f32; 2], to: [f32; 2]) {
         let (a, b) = (self.at(from), self.at(to));

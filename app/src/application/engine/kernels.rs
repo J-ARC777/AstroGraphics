@@ -101,13 +101,16 @@ pub static PICK: Kernel = Kernel {
         }
         case 1u: { v = load_src(vec2u(min(mid, size - 1))); }
         default: {
-            for (var y = -1; y <= 1; y++) {
-                for (var x = -1; x <= 1; x++) {
-                    let w = f32((2 - 3 * abs(x)) * (2 - 3 * abs(y)));
-                    v += load_src(vec2u(clamp(mid + vec2i(x, y), vec2i(0), size - 1))) * w;
+            // What the finest wavelet layer has here. Debayering and aligning smooth the noise, and this
+            // sees as much of it as the layers do.
+            var taps = array<f32, 3>(0.375, 0.25, 0.0625);
+            for (var y = -2; y <= 2; y++) {
+                for (var x = -2; x <= 2; x++) {
+                    let w = taps[abs(x)] * taps[abs(y)];
+                    v -= load_src(vec2u(clamp(mid + vec2i(x, y), vec2i(0), size - 1))) * w;
                 }
             }
-            v = abs(v);
+            v = abs(v + load_src(vec2u(min(mid, size - 1))));
         }
     }
     return v;
@@ -117,7 +120,7 @@ pub static PICK: Kernel = Kernel {
 };
 
 /// How much of the noise of an image is left in each wavelet layer (B3 spline, two dimensions).
-const LAYER_NOISE: [f32; 6] = [0.8908, 0.2007, 0.0856, 0.0413, 0.0205, 0.0103];
+pub(super) const LAYER_NOISE: [f32; 6] = [0.8908, 0.2007, 0.0856, 0.0413, 0.0205, 0.0103];
 
 /// The noise of an image: in each channel, and in their mean.
 #[derive(Default)]

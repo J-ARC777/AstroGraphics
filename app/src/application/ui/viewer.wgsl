@@ -11,6 +11,7 @@ struct View {
     exact: u32,      // show single data pixels
     dims: vec2i,     // size of the image at that level
     start: vec2i,    // where the texture starts in it, when it holds only a part
+    solo: u32,       // shows only this channel, counted from 1; 0 shows all
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var image: texture_2d_array<f32>; // one layer per channel, R32Float
@@ -47,6 +48,10 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let img = (pos.xy - view.origin) / view.zoom;
     if (any(img < vec2f(0.0)) || any(img >= view.size)) {
         return vec4f(vec3f(11.0 / 255.0), 1.0); // viewer surround
+    }
+    if (view.solo != 0u && view.channels >= 3u) {
+        let ch = view.solo - 1u;
+        return vec4f(vec3f(stretch(sample_channel(img, ch), ch)), 1.0);
     }
     let r = stretch(sample_channel(img, 0u), 0u);
     if (view.channels < 3u) { return vec4f(r, r, r, 1.0); }

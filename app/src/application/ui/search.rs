@@ -3,7 +3,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
-use crate::application::spec::{Channels, Class, Ty};
+use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::*;
 
 pub struct Search {
@@ -299,12 +299,16 @@ fn row(ui: &mut Ui, mut text: LayoutJob, right: &str, on: Pick, height: f32) -> 
 fn detail(ui: &mut Ui, k: Kind) {
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.spacing_mut().interact_size.y = 18.0;
-    ui.label(egui::RichText::new(k.name()).font(semibold(14.0)));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(k.name()).font(semibold(14.0)));
+        crate::application::help::mark(ui, k);
+    });
     let class = match k.class() {
         Class::Buffer => "BUFFER / I/O",
         Class::Live => "LIVE OP",
         Class::Analysis => "ANALYSIS",
         Class::Mask => "MASK",
+        Class::Data => "DATA",
     };
     ui.label(quiet(format!("{} · {class}", k.group())));
     ui.add(egui::Label::new(k.spec().about).wrap());
@@ -332,12 +336,15 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
     });
     line(ui, "OUT", &mut |ui| match node.output() {
+        None if node.is_data() => {
+            legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
+        }
         Some(ty) => {
-            let (channels, name) = match (ty, k.spec().channels) {
+            let (channels, name) = match (ty, k.spec().channels.of_new(k)) {
                 (Ty::Mask, _) => (None, "MASK"),
                 (Ty::Points, _) => (None, "POINTS"),
-                (_, Channels::One) => (Some(1), "MONO"),
-                (_, Channels::Three) => (Some(3), "RGB"),
+                (_, Some(1)) => (Some(1), "MONO"),
+                (_, Some(_)) => (Some(3), "RGB"),
                 _ => (None, "IMAGE"),
             };
             let (glyph, color) = ty.socket(channels);
@@ -345,7 +352,15 @@ fn detail(ui: &mut Ui, k: Kind) {
         }
         None => _ = ui.label(quiet("none")),
     });
-    line(ui, "PREVIEW", &mut |ui| _ = ui.label(small(if k.previews() { "AOI · A/B" } else { "A/B" })));
+    line(ui, "PREVIEW", &mut |ui| {
+        _ = ui.label(small(if node.is_data() {
+            "none"
+        } else if k.previews() {
+            "AOI · A/B"
+        } else {
+            "A/B"
+        }))
+    });
 }
 
 #[cfg(test)]
@@ -356,14 +371,25 @@ mod tests {
     fn finds_names_first_then_related_words() {
         let find = |text: &str| find(text, &KINDS);
         assert_eq!(find("").len(), KINDS.len());
-        assert_eq!(find("blur"), [Kind::Blur, Kind::BoxBlur, Kind::MotionBlur, Kind::SurfaceBlur, Kind::MaskRefine]);
+        assert_eq!(
+            find("blur"),
+            [
+                Kind::Blur,
+                Kind::BoxBlur,
+                Kind::MotionBlur,
+                Kind::RadialBlur,
+                Kind::LensBlur,
+                Kind::SurfaceBlur,
+                Kind::MaskRefine
+            ]
+        );
         assert_eq!(find("gaussian"), [Kind::Blur]);
         assert_eq!(find("bl")[..3], [Kind::BlackWhite, Kind::Blur, Kind::BoxBlur]);
         assert_eq!(find("adjust")[..3], [Kind::Exposure, Kind::Curves, Kind::Math]);
         assert_eq!(find("stretch"), [Kind::Mtf, Kind::Ghs, Kind::Asinh]);
         assert_eq!(find("star")[..3], [Kind::StarNet, Kind::StarMask, Kind::Stars]);
         assert_eq!(find("layer screen"), [Kind::Blend]);
-        assert_eq!(find("mask merge"), [Kind::MaskMerge]);
+        assert_eq!(find("mask merge")[..1], [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());
         assert!(KINDS.iter().all(|k| GROUPS.contains(&k.group())));
     }

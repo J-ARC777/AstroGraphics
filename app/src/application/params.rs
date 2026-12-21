@@ -36,6 +36,10 @@ pub enum ParamKind {
     /// A curve over the hue circle. One half changes nothing.
     Hue,
     Expr,
+    /// A square of numbers with an odd side, rows apart by `;`. See [`grid`].
+    Numbers,
+    /// The name of an option of some choice.
+    Option,
 }
 
 /// How a slider spreads out its values.
@@ -74,19 +78,27 @@ impl Scale {
 pub struct Param {
     pub name: &'static str,
     pub kind: ParamKind,
+    /// The option that a new node has.
+    first: usize,
 }
 
 impl Param {
     pub fn default(&self) -> Value {
         match self.kind {
             ParamKind::Float { default, .. } => Value::Float(default),
-            ParamKind::Choice(_) => Value::Choice(0),
+            ParamKind::Choice(_) => Value::Choice(self.first),
             ParamKind::Open | ParamKind::Folder => Value::Path(PathBuf::new()),
-            ParamKind::Name => Value::Expr(String::new()),
+            ParamKind::Name | ParamKind::Option => Value::Expr(String::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
             ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
+            ParamKind::Numbers => Value::Expr("0 -1 0; -1 5 -1; 0 -1 0".into()),
         }
+    }
+
+    pub const fn first(mut self, option: usize) -> Self {
+        self.first = option;
+        self
     }
 
     /// What project files may hold from before the range of the slider got smaller.
@@ -123,12 +135,14 @@ impl Param {
                 return Err("a file name cannot have any of these: < > : \" / \\ | ? *".into());
             }
             (ParamKind::Name, Value::Expr(_)) => true,
+            (ParamKind::Option, Value::Expr(s)) => !s.contains('"') && !s.chars().any(char::is_control),
             (ParamKind::Curve | ParamKind::Hue, Value::Curve(p)) => {
                 (2..=MAX_POINTS).contains(&p.len())
                     && p.iter().flatten().all(|v| v.is_finite())
                     && p.windows(2).all(|q| q[1][0] > q[0][0])
             }
             (ParamKind::Expr, Value::Expr(s)) => return Program::parse(s).map(|_| ()),
+            (ParamKind::Numbers, Value::Expr(s)) => return grid(s).map(|_| ()),
             _ => false,
         };
         if ok { Ok(()) } else { Err(format!("that value is not valid for {}", self.name)) }
@@ -158,7 +172,7 @@ impl Param {
                     .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
             ),
             ParamKind::Open | ParamKind::Folder => Value::Path(bare.into()),
-            ParamKind::Expr | ParamKind::Name => Value::Expr(bare.into()),
+            ParamKind::Expr | ParamKind::Numbers | ParamKind::Name | ParamKind::Option => Value::Expr(bare.into()),
             ParamKind::Curve | ParamKind::Hue => {
                 let point = |p: &str| {
                     let (x, y) = p.split_once(',')?;
@@ -171,6 +185,29 @@ impl Param {
         self.check_loaded(&value)?;
         Ok(value)
     }
+}
+
+/// The largest side of a square of numbers.
+pub const MOST_NUMBERS: usize = 15;
+
+/// Reads a square of numbers, such as `1 2 1; 2 4 2; 1 2 1`. Returns its side and the numbers, row by row.
+pub fn grid(text: &str) -> Result<(usize, Vec<f32>), String> {
+    let rows: Vec<&str> = text.split([';', '\n']).map(str::trim).filter(|r| !r.is_empty()).collect();
+    let side = rows.len();
+    let mut out = vec![];
+    for row in &rows {
+        let numbers: Vec<f32> = (row.split([' ', ',', '\t']).filter(|w| !w.is_empty()))
+            .map(|w| w.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("\"{w}\" is not a number")))
+            .collect::<Result<_, _>>()?;
+        if numbers.len() != side {
+            return Err(format!("every row needs {side} numbers, as many as there are rows"));
+        }
+        out.extend(numbers);
+    }
+    if side.is_multiple_of(2) || side > MOST_NUMBERS {
+        return Err(format!("the square needs 1, 3, 5 … {MOST_NUMBERS} rows, with ; between them"));
+    }
+    Ok((side, out))
 }
 
 /// Whether Windows allows it in the name of a file.
@@ -189,13 +226,13 @@ pub const fn dark(name: &'static str, min: f32, max: f32, default: f32, decimals
     scaled(name, min, max, default, decimals, Scale::Dark)
 }
 pub const fn scaled(name: &'static str, min: f32, max: f32, default: f32, decimals: usize, scale: Scale) -> Param {
-    Param { name, kind: ParamKind::Float { min, max, default, decimals, scale, loads: [min, max] } }
+    param(name, ParamKind::Float { min, max, default, decimals, scale, loads: [min, max] })
 }
-/// The first option is the default.
+/// The first option is the default, or the one that [`Param::first`] names.
 pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Param {
-    Param { name, kind: ParamKind::Choice(options) }
+    param(name, ParamKind::Choice(options))
 }
 pub const fn param(name: &'static str, kind: ParamKind) -> Param {
-    Param { name, kind }
+    Param { name, kind, first: 0 }
 }
 pub const OFF_ON: &[&str] = &["Off", "On"];
