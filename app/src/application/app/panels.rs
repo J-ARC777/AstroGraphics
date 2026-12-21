@@ -464,7 +464,7 @@ impl App {
             if !self.show[3] {
                 ui.separator();
                 ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
-                props::histogram(ui, self.summary.as_ref().map(|s| s.histogram.as_slice()));
+                props::histogram(ui, self.summary.as_ref().map(|s| &s.histogram));
             }
         };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));

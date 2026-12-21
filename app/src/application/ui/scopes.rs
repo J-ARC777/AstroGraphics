@@ -101,7 +101,7 @@ impl Scopes {
         if scope == Scope::Histogram {
             let count = (room.width() / 2.0).round().max(1.0) as usize;
             let area = Area::within(ui, room);
-            area.grid();
+            area.tones();
             area.bars(&given.columns(count), 0);
             return;
         }

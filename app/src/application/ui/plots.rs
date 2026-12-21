@@ -15,6 +15,21 @@ fn surface(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
     (r, resp)
 }
 
+/// Where a quarter, half and three quarters of full brightness are in a histogram that shows 0 to `wide`, drawn before
+/// its bars. Up to `taken` points from the left another text stands.
+pub fn marks(p: &Painter, r: Rect, wide: f32, taken: f32) {
+    for (value, name) in [(0.25, "25"), (0.5, "50"), (0.75, "75")] {
+        // At an edge there would only be a second border.
+        if value < wide {
+            let x = r.left() + r.width() * value / wide;
+            p.vline(x, r.y_range(), Stroke::new(1.0, CHIP));
+            if r.width() * 0.25 / wide > 30.0 && r.height() > 40.0 && x - r.left() > taken {
+                p.text(pos2(x + 3.0, r.top() + 2.0), Align2::LEFT_TOP, name, regular(10.0), QUIET);
+            }
+        }
+    }
+}
+
 /// A plot area: 0 to 1 upwards, and 0 to `wide` across.
 pub struct Area {
     r: Rect,
@@ -61,7 +76,7 @@ impl Area {
             medians(ui, middles, n.inputs.get(1).is_some_and(|i| i.is_some()));
         }
         let a = Self { color: color_of(channel), ..Self::new(ui, tall, wide) };
-        a.grid();
+        a.tones();
         if let Some((b, (columns, _))) = &now {
             a.bars(columns, channel);
             a.outline(&b.tones, channel, count);
@@ -117,6 +132,14 @@ impl Area {
             self.p.vline(self.r.left() + self.r.width() * f, self.r.y_range(), Stroke::new(1.0, CHIP));
             self.p.hline(self.r.x_range(), self.r.top() + self.r.height() * f, Stroke::new(1.0, CHIP));
         }
+    }
+    /// The grid of a histogram: its upright lines are at values.
+    pub fn tones(&self) {
+        for f in [0.25, 0.5, 0.75] {
+            self.p.hline(self.r.x_range(), self.r.top() + self.r.height() * f, Stroke::new(1.0, CHIP));
+        }
+        // The readout stands at the left while the mouse is over the plot.
+        marks(&self.p, self.r, self.wide, if self.resp.hovered() { 130.0 } else { 0.0 });
     }
     /// Logarithmic height: linear astro data has nearly every pixel at the dark end. The columns are two points
     /// wide: steps in the data would show as gaps in narrower ones.

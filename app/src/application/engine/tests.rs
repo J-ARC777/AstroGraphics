@@ -575,7 +575,7 @@ fn what_is_in_sight_comes_first_and_sharp() {
         }
         // The histogram is that of the whole image, not of the part.
         let Msg::Scope { histogram, .. } = next(&e, LONG) else { panic!("a histogram must follow") };
-        assert!(histogram.iter().sum::<u32>() > 300_000);
+        assert!(histogram.bins.iter().sum::<u32>() > 300_000);
         let Msg::Image { img, part: None, .. } = next(&e, LONG) else { panic!("the whole image must follow") };
         assert_eq!(bits(&read(&img)) == want, same);
         let Msg::Summary { .. } = next(&e, LONG) else { panic!("statistics come last") };
@@ -672,7 +672,7 @@ fn a_drag_keeps_updating_and_ends_on_the_last_value() {
     assert_eq!((first.reduced, first.size), (0, [3000, 2000]));
     let max = img.data[0].iter().copied().fold(0.0, f32::max);
     assert_eq!(s.stats[0].max, max, "the maximum counts every pixel");
-    assert!((s.stats[0].median - 0.7).abs() < 0.01 && s.histogram.iter().sum::<u32>() > 500_000);
+    assert!((s.stats[0].median - 0.7).abs() < 0.01 && s.histogram.bins.iter().sum::<u32>() > 500_000);
 
     // 125 moves a second. A preview must show for most of them, although each one interrupts the cook.
     let (mut previews, mut answered) = (0, 0);
@@ -1693,7 +1693,12 @@ fn the_scope_follows_a_drag() {
         }
     };
     if let Some(early) = early {
-        assert!((share(&early) - share(&whole)).abs() < 0.03, "{} and {}", share(&early), share(&whole));
+        assert!(
+            (share(&early.bins) - share(&whole.bins)).abs() < 0.03,
+            "{} and {}",
+            share(&early.bins),
+            share(&whole.bins)
+        );
     }
 }
 

@@ -1,6 +1,7 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
 use egui::{Frame, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::application::engine::Histogram;
 use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
@@ -425,12 +426,13 @@ fn expression(ui: &mut Ui, key: (NodeId, usize), text: &str) -> Option<String> {
     new
 }
 
-pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
+pub fn histogram(ui: &mut Ui, all: Option<&Histogram>) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
-    let Some(bins) = bins else {
+    let Some(Histogram { bins, top }) = all else {
         ui.painter().text(r.left_top(), egui::Align2::LEFT_TOP, "No image", regular(13.0), QUIET);
         return;
     };
+    crate::application::ui::plots::marks(ui.painter(), r, *top, 0.0);
     // Logarithmic height: linear astro data has nearly every pixel in the first few bins.
     let log = |v: u32| (v as f32 + 1.0).ln();
     let top = log(*bins.iter().max().unwrap_or(&1)).max(1.0);

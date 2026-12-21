@@ -175,11 +175,19 @@ pub struct Cooked {
     pub shared: bool,
 }
 
+/// All channels together.
+#[derive(Clone)]
+pub struct Histogram {
+    /// They go from 0 to `top`.
+    pub bins: Vec<u32>,
+    /// The largest value, but at least 1.
+    pub top: f32,
+}
+
 #[derive(Clone)]
 pub struct Summary {
     pub stats: Vec<Stats>,
-    /// 256 bins from 0 to the data maximum (at least 1), all channels together.
-    pub histogram: Vec<u32>,
+    pub histogram: Histogram,
     pub small: Arc<Small>,
 }
 
@@ -227,7 +235,7 @@ pub enum Msg {
     /// The histogram of a preview, until that of the whole image comes.
     Scope {
         id: u64,
-        histogram: Vec<u32>,
+        histogram: Histogram,
         small: Arc<Small>,
     },
     Failed {

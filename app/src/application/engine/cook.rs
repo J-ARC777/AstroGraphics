@@ -24,14 +24,13 @@ impl Op {
 }
 
 /// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
-/// 256 bins from 0 to the largest value, or to 1.
-fn histogram(tops: impl Iterator<Item = f32>, all: &[f32]) -> Vec<u32> {
+fn histogram(tops: impl Iterator<Item = f32>, all: &[f32]) -> Histogram {
     let top = tops.fold(1.0f32, f32::max);
     let mut bins = vec![0u32; 256];
     for v in all.iter().filter(|v| v.is_finite()) {
         bins[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
     }
-    bins
+    Histogram { bins, top }
 }
 
 /// The halvings after which an image is small enough for a histogram. A thousand pixels say enough.
@@ -1138,7 +1137,7 @@ impl<'a> Cooker<'a> {
     }
 
     /// Only what the scopes show, for a drag.
-    pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<(Vec<u32>, Arc<Small>)> {
+    pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<(Histogram, Arc<Small>)> {
         let (top, all, size) = self.samples(img)?;
         Ok((histogram(top.into_iter().take(img.channels as usize), &all), small(&all, size)))
     }
