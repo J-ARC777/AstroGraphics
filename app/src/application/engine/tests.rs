@@ -1539,6 +1539,39 @@ fn the_properties_get_a_histogram_and_a_picture() {
     }
 }
 
+#[test]
+fn the_result_in_the_properties_is_what_the_node_makes() {
+    let (f, _) = image("result", [400, 300], 3);
+    let e = engine(1 << 30);
+    // The properties work out the result of a node from this. It must be what the node really makes.
+    let (n, levels) = only(
+        &f,
+        Kind::Levels,
+        &[("black", F(0.1)), ("gamma", F(1.7)), ("red_white", F(0.8)), ("blue_out_white", F(0.9))],
+    );
+    let read = n.nodes[&levels].inputs[0].unwrap();
+    let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    let plot = k.plot(&n, read).unwrap();
+    let made = render(&e, &n, levels).unwrap();
+    for (c, (white, high)) in [(0.8, 1.0), (1.0, 1.0), (1.0, 0.9)].into_iter().enumerate() {
+        let curve = |v: f32| {
+            let v = (v - 0.1) / 0.9;
+            v.signum() * v.abs().powf(1.0 / 1.7) / white * high
+        };
+        let guess = plot.tones[c].columns(&curve, 1.0, 64);
+        let mut real = [0.0f32; 64];
+        for v in made.data[c].iter().filter(|v| (0.0..1.0).contains(*v)) {
+            real[(v * 64.0) as usize] += 1.0;
+        }
+        // One value per column of the image: a step of the histogram may fall on the other side of an edge.
+        let off = |i: usize| (guess[..i].iter().sum::<f32>() - real[..i].iter().sum::<f32>()).abs();
+        assert!((1..64).all(|i| off(i) <= 200.0), "channel {c}: {guess:?} {real:?}");
+        let mut all = made.data[c].clone();
+        let middle = crate::application::math::median(&mut all);
+        assert!((plot.tones[c].middle(&curve).unwrap() - middle).abs() < 0.01, "{middle}");
+    }
+}
+
 /// Two stars, blurred to a known width, on a noisy sky. Returns the peaks of both.
 fn blurred_stars(name: &str, fwhm: f32, noise: f32, stretch: bool) -> (File, Planes) {
     let s = fwhm / 2.3548;

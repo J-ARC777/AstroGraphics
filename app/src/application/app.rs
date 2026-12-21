@@ -1257,7 +1257,7 @@ impl App {
             }
             Msg::Plot { key, plot } if self.plotted == Some(key) => {
                 let picture = self.ctx.load_texture("input", plot.picture, Default::default());
-                self.behind = Some(Behind { bins: plot.bins, picture, size: plot.size });
+                self.behind = Some(Behind { bins: plot.bins, tones: plot.tones, picture, size: plot.size });
                 self.plotting = false;
             }
             Msg::Plot { .. } => {}

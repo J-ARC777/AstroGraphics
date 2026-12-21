@@ -183,6 +183,7 @@ pub struct Summary {
 pub struct Plot {
     /// For each channel, 4096 steps from 0 to 1.
     pub bins: Vec<Vec<u32>>,
+    pub tones: Vec<crate::application::math::Tones>,
     /// Bright enough to see, whatever the data is.
     pub picture: egui::ColorImage,
     /// The whole image.

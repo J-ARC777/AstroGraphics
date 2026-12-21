@@ -7,6 +7,7 @@ use egui::{TextureHandle, Ui};
 use crate::application::engine::stars::Stars;
 use crate::application::graph::doc::{Node, plain};
 use crate::application::io::image_io::Planes;
+use crate::application::math::Tones;
 use crate::application::params::{Param, ParamKind};
 use crate::nodes::{KINDS, Kind, SPECS};
 
@@ -311,6 +312,8 @@ pub struct Panel {
 pub struct Behind {
     /// For each channel, even steps from 0 to 1.
     pub bins: Vec<Vec<u32>>,
+    /// For each channel, to see what a curve makes of it.
+    pub tones: Vec<Tones>,
     pub picture: TextureHandle,
     /// The whole image, in pixels.
     pub size: [u32; 2],

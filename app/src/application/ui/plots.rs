@@ -2,6 +2,7 @@
 //! The panels of nodes are made of these. Like sliders they return new values and change nothing.
 use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
+use crate::application::graph::doc::Node;
 use crate::application::math::{curve_at, hue_at, slopes};
 use crate::application::params::MAX_POINTS;
 use crate::application::spec::Behind;
@@ -263,6 +264,58 @@ fn zoom(ui: &mut Ui) -> f32 {
     });
     ui.data_mut(|d| d.insert_temp(key, z));
     1.0 / z as f32
+}
+
+/// The histogram of what a node makes of its input, for nodes that treat each channel by itself. It comes from
+/// that of the input, so it follows a drag at once. `f` is the node's work on channel 1 to 3, or 0 of a mono image.
+/// Goes below the plot of the node, and spreads out the dark end like it.
+pub fn result(ui: &mut Ui, n: &Node, behind: Option<&Behind>, f: &dyn Fn(usize, f32) -> f32) {
+    let Some(b) = behind.filter(|b| !b.tones.is_empty()) else { return };
+    let wide = 1.0 / ui.data(|d| d.get_temp::<u32>(ui.scope_id().with("plot zoom"))).unwrap_or(1) as f32;
+    let color = b.tones.len() >= 3;
+    let mixed = |c: usize, v: f32| v + (f(if color { c + 1 } else { 0 }, v) - v) * n.mix;
+    let masked = n.inputs.get(1).is_some_and(|i| i.is_some());
+    let w = ui.available_width();
+    ui.label(small(if masked { "RESULT, WITHOUT THE MASK" } else { "RESULT" })).on_hover_text(
+        "The histogram of what this node puts out. Where red, green and blue lie on each other, the image is neutral.",
+    );
+    let (r, _) = ui.allocate_exact_size(vec2(w, w * 0.3), Sense::hover());
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    for x in [0.25, 0.5, 0.75] {
+        p.vline(r.left() + r.width() * x, r.y_range(), Stroke::new(1.0, CHIP));
+    }
+    // Two points wide: steps in the data would show as gaps in narrower ones.
+    let count = (r.width() / 2.0).round().max(1.0) as usize;
+    let all: Vec<Vec<f32>> =
+        b.tones.iter().take(3).enumerate().map(|(c, t)| t.columns(&|v| mixed(c, v), wide, count)).collect();
+    // One height for all channels, so that they compare.
+    let log = |v: f32| (v + 1.0).ln();
+    let top = log(all.iter().flatten().copied().fold(0.0, f32::max)).max(1.0);
+    for (c, columns) in all.iter().enumerate() {
+        let ink = if color { CHANNELS[c] } else { QUIET };
+        // The colors add up like light, to grey where all three are.
+        let [red, green, blue, _] = ink.gamma_multiply(0.36).to_array();
+        let fill = Color32::from_rgb_additive(red, green, blue);
+        let mut mesh = Mesh::default();
+        for (i, v) in columns.iter().enumerate() {
+            let [left, right] = [i, i + 1].map(|i| r.left() + r.width() * i as f32 / count as f32);
+            let up = r.bottom() - r.height() * 0.95 * log(*v) / top;
+            mesh.add_colored_rect(Rect::from_min_max(pos2(left, up), pos2(right, r.bottom())), fill);
+        }
+        p.add(mesh);
+    }
+    let middles: Vec<_> = b.tones.iter().take(3).enumerate().map(|(c, t)| t.middle(&|v| mixed(c, v))).collect();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(small("MEDIAN"))
+            .on_hover_text("The middle value of each channel. The same numbers mean no color cast.");
+        for (c, m) in middles.iter().enumerate() {
+            let Some(m) = m else { continue };
+            let ink = if color { CHANNELS[c] } else { TEXT };
+            p.vline(r.left() + r.width() * m / wide, r.y_range(), Stroke::new(1.0, ink));
+            ui.label(small(format!("{m:.4}")).color(ink));
+        }
+    });
 }
 
 /// The least distance of two handles that must not pass each other.

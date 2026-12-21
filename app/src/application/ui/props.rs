@@ -349,6 +349,11 @@ fn curves(ui: &mut Ui, n: &Node, id: NodeId, behind: Option<&Behind>) -> Option<
     if let Some(points) = plots::curve(ui, points, now, &others, behind) {
         edit = Some(Edit::Set { id, param: active, value: Value::Curve(points) });
     }
+    if all.len() == 4 {
+        let slopes: Vec<_> = all.iter().map(|(_, c)| crate::application::math::slopes(c)).collect();
+        let one = |c: usize, v| crate::application::math::curve_at(all[c].1, &slopes[c], v);
+        plots::result(ui, n, behind, &|c, v| if c == 0 { one(0, v) } else { one(c, one(0, v)) });
+    }
     if all.len() > 1 && ui.add_enabled(all.iter().any(|(i, _)| changed(*i)), egui::Button::new("RESET ALL")).clicked() {
         edit = Some(Edit::Reset { id, params: all.iter().map(|a| a.0).collect() });
     }

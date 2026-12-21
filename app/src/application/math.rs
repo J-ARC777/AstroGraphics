@@ -47,6 +47,68 @@ pub fn curve_at(p: &[[f32; 2]], m: &[f32], v: f32) -> f32 {
     p[i][1] * (1.0 + 2.0 * t) * s * s + p[i + 1][1] * t * t * (3.0 - 2.0 * t) + h * s * t * (m[i] * s - m[i + 1] * t)
 }
 
+/// How the values of a channel are spread, fine enough for linear data: the steps are narrow around 0. They go
+/// from -1 to 8, as a curve can bring values from outside of 0 to 1 back into sight.
+/// A curve can move them, which shows its result without a look at the pixels.
+#[derive(Clone, Default)]
+pub struct Tones {
+    bins: Vec<u32>,
+    /// How many values are below and above that.
+    beyond: [u32; 2],
+}
+
+impl Tones {
+    /// From 0 to 1. There are as many below 0, and two times as many above 1.
+    const STEPS: usize = 4096;
+
+    /// Where a step begins.
+    fn edge(i: usize) -> f32 {
+        (i as f32 / Self::STEPS as f32 - 1.0).powi(3)
+    }
+
+    pub fn of(values: &[f32]) -> Self {
+        let (mut bins, mut beyond) = (vec![0; 3 * Self::STEPS], [0; 2]);
+        for v in values.iter().filter(|v| v.is_finite()) {
+            match v {
+                v if *v < -1.0 => beyond[0] += 1,
+                v if *v > 8.0 => beyond[1] += 1,
+                v => bins[(((v.cbrt() + 1.0) * Self::STEPS as f32) as usize).min(3 * Self::STEPS - 1)] += 1,
+            }
+        }
+        Self { bins, beyond }
+    }
+
+    /// How many values land in each of so many columns from 0 to `wide`, after `f`.
+    pub fn columns(&self, f: &dyn Fn(f32) -> f32, wide: f32, count: usize) -> Vec<f32> {
+        let mut out = vec![0.0; count];
+        let place = |i: usize| f(Self::edge(i)) / wide * count as f32;
+        for (i, n) in self.bins.iter().enumerate().filter(|b| *b.1 > 0) {
+            // A step that the curve stretches fills all the columns it covers.
+            let (a, b) = (place(i), place(i + 1));
+            let (a, b) = (a.min(b), a.max(b).max(a.min(b) + 1e-3));
+            if !(a < count as f32 && b >= 0.0) {
+                continue;
+            }
+            for (c, v) in out.iter_mut().enumerate().take(b as usize + 1).skip(a.max(0.0) as usize) {
+                let covered = b.min(c as f32 + 1.0) - a.max(c as f32);
+                *v += *n as f32 * covered.max(0.0) / (b - a);
+            }
+        }
+        out
+    }
+
+    /// The middle value after `f`. None without any values.
+    pub fn middle(&self, f: &dyn Fn(f32) -> f32) -> Option<f32> {
+        let inside = self.bins.iter().enumerate().map(|(i, n)| ((Self::edge(i) + Self::edge(i + 1)) / 2.0, *n));
+        let all = inside.chain([(-1.0, self.beyond[0]), (8.0, self.beyond[1])]).filter(|b| b.1 > 0);
+        let mut all: Vec<(f32, u32)> = all.map(|(v, n)| (f(v), n)).collect();
+        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let half = all.iter().map(|b| b.1 as u64).sum::<u64>().div_ceil(2);
+        let mut seen = 0;
+        all.into_iter().find(|b| (seen += b.1 as u64, seen >= half).1).map(|b| b.0)
+    }
+}
+
 /// A curve that goes around the hue circle: what leaves at 1 comes in at 0.
 pub fn hue_at(points: &[[f32; 2]], x: f32) -> f32 {
     if points.iter().all(|p| p[1] == points[0][1]) {

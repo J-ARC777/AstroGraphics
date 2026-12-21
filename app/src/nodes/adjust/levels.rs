@@ -96,6 +96,8 @@ fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
         Some((_, [x, y])) => vec![(first + 2, x.max(black + GAP)), (first + 4, snap(y))],
         None => vec![],
     };
+    let sets = [0, 1, 2, 3].map(|c| curve(of(n, c)));
+    result(ui, n, behind, &|c, v| if c == 0 { sets[0](v) } else { sets[c](sets[0](v)) });
     ui.horizontal_wrapped(|ui| {
         for (label, on, range) in
             [("RESET CHANNEL", changed[now], first..first + EACH), ("RESET ALL", changed.contains(&true), 0..4 * EACH)]

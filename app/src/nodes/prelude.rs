@@ -28,7 +28,7 @@ pub use crate::application::params::{
     FAR, OFF_ON, Param, ParamKind, Scale, Value, choice, dark, float, grid, param, scaled,
 };
 pub use crate::application::spec::*;
-pub use crate::application::ui::plots::{Area, GAP, Picture, channel, channels, disk, reset, snap};
+pub use crate::application::ui::plots::{Area, GAP, Picture, channel, channels, disk, reset, result, snap};
 pub use crate::application::ui::slider::fine;
 pub use crate::application::ui::theme::{BG, TEXT, quiet, toggle};
 #[cfg(test)]

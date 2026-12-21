@@ -1142,6 +1142,7 @@ impl<'a> Cooker<'a> {
             bins
         });
         let bins = bins.collect();
+        let tones = channels.iter().map(|c| crate::application::math::Tones::of(c)).collect();
         let step = w.max(h).div_ceil(512);
         let places = (0..h).step_by(step).flat_map(|y| (0..w).step_by(step).map(move |x| y * w + x));
         let places: Vec<usize> = places.collect();
@@ -1157,7 +1158,7 @@ impl<'a> Cooker<'a> {
             egui::Color32::from_rgb(r, g, b)
         };
         let picture = egui::ColorImage::new([w.div_ceil(step), h.div_ceil(step)], places.iter().map(pixel).collect());
-        Ok(Plot { bins, picture, size })
+        Ok(Plot { bins, tones, picture, size })
     }
 
     /// A picture for the filmstrip, from a cook at a small size.
