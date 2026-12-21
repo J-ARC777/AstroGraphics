@@ -1860,6 +1860,48 @@ fn a_bypass_above_levels_gives_the_pixels_of_a_graph_without_that_node() {
 }
 
 #[test]
+fn bypass_and_back_makes_nothing_again() {
+    let (f, _) = image("bypass-hdr", [1500, 1000], 3);
+    let (mut d, hdr) = only(&f, Kind::Hdr, &[]);
+    let read = d.nodes[&hdr].inputs[0].unwrap();
+    let after = d.add(Kind::Exposure, Default::default());
+    d.node_mut(after).unwrap().inputs[0] = Some(hdr);
+    d.node_mut(after).unwrap().params[0] = F(0.5);
+    let off = with(&d, &[Edit::Bypass(hdr)]);
+    let whole = |e: &Engine, d: &Doc, id| {
+        e.view(Arc::new(d.clone()), id, None, None, false);
+        loop {
+            match next(e, LONG) {
+                Msg::Summary { .. } => return,
+                Msg::Failed { text, .. } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    };
+    let work = |e: &Engine, id| {
+        let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+        k.cook_part(&d, id, Area::ALL).unwrap();
+        k.flush(0).unwrap();
+        k.work
+    };
+    // Room for five images of this size.
+    let e = engine(5 * 1500 * 1000 * 16);
+    whole(&e, &d, hdr);
+    let key = Keys::new(&stat).key(&d, hdr);
+    let cost = e.shared.cache.lock().unwrap().map[&key].cost;
+    assert!(cost >= DEAR, "{cost} ms");
+    // Much else happens while it is off.
+    whole(&e, &off, read);
+    for i in 0..12 {
+        whole(&e, &with(&off, &[set(after, 0, F(i as f32 * 0.1))]), after);
+    }
+    assert!(e.shared.cache.lock().unwrap().pinned.contains(&key));
+    assert_eq!(work(&e, hdr), 0.0, "the result is still there");
+    whole(&e, &d, after);
+    assert_eq!(work(&e, after), 0.0);
+}
+
+#[test]
 fn the_color_mode_keeps_the_brightness_below_it() {
     let (f, below) = image("color-below", [64, 40], 3);
     let (g, _) = image("color-above", [64, 40], 3);

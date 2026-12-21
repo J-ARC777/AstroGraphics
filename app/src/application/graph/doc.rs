@@ -1,5 +1,5 @@
 //! The image graph: node manifests, typed wires, and edits that can be undone.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -272,6 +272,8 @@ pub struct Doc {
     pub nodes: BTreeMap<NodeId, Arc<Node>>,
     pub viewed: Option<NodeId>,
     next_id: NodeId,
+    /// Nodes that lost the view when they were bypassed. They get it back when they are turned on.
+    lent: BTreeSet<NodeId>,
 }
 
 /// The next free number does not count: it says nothing about the picture.
@@ -696,7 +698,7 @@ impl Doc {
     pub fn build(nodes: BTreeMap<NodeId, Arc<Node>>, viewed: Option<NodeId>) -> Result<Self, String> {
         let next_id =
             nodes.keys().next_back().map_or(Some(0), |i| i.checked_add(1)).ok_or("a node number is too large")?;
-        let d = Self { nodes, viewed, next_id };
+        let d = Self { nodes, viewed, next_id, lent: BTreeSet::new() };
         if d.viewed.is_some_and(|v| !d.nodes.contains_key(&v)) {
             return Err("the viewed node does not exist".into());
         }
@@ -1076,6 +1078,7 @@ impl Doc {
                     return Err(format!("{} holds no image", n.name));
                 }
                 self.viewed = Some(*id);
+                self.lent.clear();
                 // What one views is on.
                 if self.nodes[id].bypass {
                     self.node_mut(*id)?.bypass = false;
@@ -1098,12 +1101,16 @@ impl Doc {
                 }
                 n.bypass ^= true;
                 // A bypassed node shows what feeds it, so the view goes there. The pixels are the same.
-                // Turned on again, the node takes the view back.
+                // Turned on again, the node takes back a view that it had.
                 let off = n.bypass;
                 let from = self.behind(*id);
+                if off {
+                    self.lent.remove(id);
+                }
                 if off && self.viewed == Some(*id) && from.is_some() {
                     self.viewed = from;
-                } else if !off && from.is_some() && self.viewed == from {
+                    self.lent.insert(*id);
+                } else if !off && self.lent.contains(id) && from.is_some() && self.viewed == from {
                     self.viewed = Some(*id);
                 }
             }
@@ -1943,6 +1950,23 @@ mod tests {
         assert_eq!(run(Edit::Bypass(2)).1, Some(0), "past other bypassed nodes");
         let (_, viewed, first, second) = run(Edit::View(1));
         assert_eq!((viewed, first, second), (Some(1), false, true), "a viewed node is on");
+    }
+
+    #[test]
+    fn a_bypass_gives_back_only_the_view_that_it_took() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let mut run = |e: Edit| {
+            h.run(&mut d, e).unwrap();
+            d.viewed
+        };
+        run(Edit::View(1));
+        assert_eq!([run(Edit::Bypass(2)), run(Edit::Bypass(2))], [Some(1); 2], "it was not viewed before");
+        run(Edit::View(2));
+        assert_eq!([run(Edit::Bypass(2)), run(Edit::Bypass(2))], [Some(1), Some(2)]);
+        // Somebody chose to look at the other one meanwhile.
+        run(Edit::Bypass(2));
+        run(Edit::View(0));
+        assert_eq!([run(Edit::View(1)), run(Edit::Bypass(2))], [Some(1); 2]);
     }
 
     #[test]

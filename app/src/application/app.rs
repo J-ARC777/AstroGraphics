@@ -152,6 +152,8 @@ pub struct App {
     starnet_sought: bool,
     /// What was viewed at each level. The last one is viewed now.
     views: HashMap<Vec<NodeId>, Vec<NodeId>>,
+    /// The viewed node, when turning it on again was the last thing that changed the graph.
+    back_on: Option<NodeId>,
     /// The selected node that Preview Selected has dealt with.
     followed: Option<NodeId>,
     /// How long the last StarNet run of a node took, in seconds.
@@ -380,6 +382,7 @@ impl App {
             starnet: None,
             starnet_sought: false,
             views: HashMap::new(),
+            back_on: None,
             followed: None,
             fresh: None,
             tab: false,
@@ -663,6 +666,7 @@ impl App {
         // The contents of a subgraph are selected when they come out, and so is what was pasted.
         let unpack = here && matches!(edit, Unpack(_) | Paste { .. });
         let before: Option<Vec<NodeId>> = unpack.then(|| self.level.nodes.keys().copied().collect());
+        let turned = if let Bypass(id) = edit { here.then_some(id) } else { None };
         // Nobody wants to read about each node that was moved around.
         let quiet = self.by_mouse && matches!(edit, Move { .. } | Shift { .. } | Route { .. });
         match self.history.run_at(&mut self.doc, &path, edit) {
@@ -682,6 +686,8 @@ impl App {
             }
         }
         self.refresh();
+        let on = |id: &NodeId| self.level.viewed == Some(*id) && self.level.nodes.get(id).is_some_and(|n| !n.bypass);
+        self.back_on = turned.filter(on);
         if let Some(id) = if new { self.level.last_added() } else { fed } {
             let shows = self.level.nodes[&id].output().is_some() && self.level.has_image(id);
             self.fresh = (!shows).then_some(id);
@@ -984,7 +990,13 @@ impl App {
     /// V shows a node, and on the viewed node it goes back to the one before.
     fn toggle_view(&mut self, id: NodeId) {
         self.followed = self.graph.selected; // the flag counts more than the selection
-        if self.level.viewed != Some(id) {
+        let (viewed, on) = (self.level.viewed == Some(id), self.level.nodes.get(&id).is_some_and(|n| !n.bypass));
+        if self.back_on.take() == Some(id) && viewed && on {
+            // Bypass, bypass, V: whoever does that wants to see the node, and it took the view back already.
+            self.log("this node is viewed already; V again goes back to the one before".into(), QUIET);
+            return;
+        }
+        if !viewed || !on {
             self.edit(Edit::View(id));
             return;
         }

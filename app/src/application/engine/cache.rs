@@ -116,6 +116,9 @@ pub(super) const FRESH: u64 = 128 << 20;
 /// How much more a reduced result counts than a full one: a slider waits for it.
 pub(super) const QUICK: f32 = 16.0;
 
+/// Milliseconds from which the result of a bypassed node is worth its memory.
+pub(super) const DEAR: f32 = 50.0;
+
 pub(super) struct Entry {
     pub(super) img: Arc<Img>,
     pub(super) used: u64,

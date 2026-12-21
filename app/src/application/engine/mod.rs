@@ -13,6 +13,15 @@ mod gpu;
 pub mod kernels;
 pub mod starnet;
 pub mod stars;
+/// The key that a bypassed node has when it is on.
+fn turned_on(doc: &Doc, id: NodeId) -> u64 {
+    let mut on = doc.clone();
+    if let Ok(n) = on.node_mut(id) {
+        n.bypass = false;
+    }
+    Keys::new(&stat).key(&on, id)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -468,9 +477,15 @@ impl Worker {
         let inputs = edited.iter().flat_map(|(d, _, n)| n.inputs.iter().flatten().map(move |i| (*d, *i)));
         let inputs: Vec<u64> = inputs.map(|(d, i)| k.keys.key(d, i)).collect();
         let edited: Vec<u64> = edited.iter().map(|(d, i, _)| k.keys.key(d, *i)).collect();
+        // What a bypassed node makes when it is on. Turning it on again should not take the time once more.
+        let off = req.doc.nodes.iter().filter(|(_, n)| n.bypass).map(|(id, _)| *id);
+        let off: Vec<u64> = off.map(|id| turned_on(&req.doc, id)).collect();
         let pin = |level: u32| {
             let mut c = self.shared.cache.lock().unwrap();
             c.pinned = inputs.iter().flat_map(|key| [*key, at_level(*key, level)]).collect();
+            let dear = |key: &&u64| c.map.get(key).is_some_and(|e| e.cost >= DEAR);
+            let dear: Vec<u64> = off.iter().filter(dear).copied().collect();
+            c.pinned.extend(dear);
             c.viewed = [Some(req.target), req.reference].into_iter().flatten().collect();
             c.viewed
                 .extend([req.target].into_iter().chain(req.reference).filter_map(|i| Some(resolve(&req.doc, i)?.1)));
