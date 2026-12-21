@@ -12,6 +12,7 @@ pub mod menus;
 pub mod metrics;
 pub mod params;
 pub mod play;
+pub mod recipes;
 pub mod settings;
 pub mod spec;
 pub mod thumbs;

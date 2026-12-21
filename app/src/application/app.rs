@@ -23,14 +23,15 @@ use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
-use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT};
+use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT, RECIPES};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
+use crate::application::recipes::Shelf;
 use crate::application::settings::{Settings, USUAL_SCALE};
 use crate::application::spec::{Behind, Class, Ty};
 use crate::application::ui::graph_view::{Ghost, Graph, Node, Shape, State, Wire, kinds_menu};
 use crate::application::ui::props::{self, Ask};
-use crate::application::ui::search::{Did, Search};
+use crate::application::ui::search::{Did, Item, Search};
 use crate::application::ui::theme::{self, *};
 use crate::application::ui::viewer::{self, Compare, Layout, Mode, Stretch, View};
 use crate::application::win;
@@ -40,6 +41,7 @@ mod files;
 mod keys_window;
 mod panels;
 mod prefs;
+mod recipes;
 mod script;
 mod sizes;
 mod strip;
@@ -130,6 +132,8 @@ pub struct App {
     baking: Vec<Frozen>,
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
+    shelf: Shelf,
+    naming: Option<recipes::Naming>,
     /// Whether the preferences are open.
     prefs: bool,
     clip: clipboard::Clip,
@@ -331,6 +335,7 @@ impl App {
             tabs: vec![Tab::default()],
             level: Doc::default(),
             live: Live::default(),
+            shelf: Shelf::new(settings.recipes.clone()),
             settings,
             prefs: false,
             clip: Default::default(),
@@ -371,6 +376,7 @@ impl App {
             unlinked: 0,
             baking: vec![],
             asking: None,
+            naming: None,
             after_save: None,
             quitting: false,
             title: String::new(),
@@ -739,7 +745,8 @@ impl App {
                 let pointer = ctx.pointer_latest_pos().filter(|p| self.graph_rect.contains(*p));
                 let at = pointer.map_or(self.middle(), |p| self.graph.under(self.graph_rect, p));
                 let inside = !self.path.is_empty();
-                self.search = Some(Search::new(at, pointer.is_none(), |k| belongs(k, inside)));
+                let recipes = self.offered(None);
+                self.search = Some(Search::new(at, pointer.is_none(), |k| belongs(k, inside)).with(recipes));
             }
             Cmd::Compare(to) => self.compare(to),
             Cmd::StepBack => self.step(true),
@@ -797,6 +804,9 @@ impl App {
                     self.renaming = self.level.last_added().map(|id| (self.path.clone(), id, None));
                 }
             }
+            Cmd::SaveRecipe => self.name_recipe(),
+            Cmd::Recipes => self.list_recipes(),
+            Cmd::RecipeFolder => self.open_recipe_folder(),
             Cmd::Preferences => self.prefs ^= true,
             Cmd::Duplicate => {
                 let new = self.graph.selection().into_iter().filter(|id| self.edit(Edit::Duplicate(*id)));
@@ -1134,6 +1144,8 @@ impl App {
             Ok(Line::SaveAs(p)) => self.save(ctx, Some(p)),
             Ok(Line::Export(id)) => self.export_node(ctx, id),
             Ok(Line::Run(id)) => self.run_starnet(ctx, id),
+            Ok(Line::Recipe(name, after)) => self.recipe_line(ctx, &name, after),
+            Ok(Line::SaveRecipe(name)) => self.save_recipe(&name),
             Ok(Line::Tool(p)) => _ = self.set_starnet(p),
             Ok(Line::Math(text)) => {
                 if let Err(e) = Program::parse(&text) {
@@ -1609,7 +1621,12 @@ impl App {
         if std::mem::take(&mut self.tab) {
             self.run(ctx, Cmd::AddNode);
         }
-        if self.search.is_some() || self.asking.is_some() || self.keys.listening() || ctx.egui_wants_keyboard_input() {
+        if self.search.is_some()
+            || self.asking.is_some()
+            || self.naming.is_some()
+            || self.keys.listening()
+            || ctx.egui_wants_keyboard_input()
+        {
             return;
         }
         if self.clip.arrived() {
@@ -1780,6 +1797,7 @@ impl eframe::App for App {
         if self.search_in == ViewportId::ROOT {
             self.add_dialog(&ctx);
         }
+        self.naming_dialog(&ctx);
         self.ask_about_changes(&ctx);
     }
 }
@@ -1973,6 +1991,9 @@ impl App {
         if let Some(id) = self.graph.swap.take() {
             self.swap_dialog(id);
         }
+        if std::mem::take(&mut self.graph.recipe) {
+            self.name_recipe();
+        }
         if let Some(id) = self.graph.flagged.take() {
             self.toggle_view(id);
             ui.ctx().request_repaint();
@@ -1985,7 +2006,8 @@ impl App {
             let masks = matches!(hook, Hook::Into(id, i)
                 if self.level.nodes[&id].sockets().get(i) == Some(&Ty::Mask));
             let mask = |k: Kind| masks && k.spec().output == Some(Ty::Mask);
-            self.search = Some(Search::new(at, false, fits).first(mask));
+            let search = Search::new(at, false, fits).first(mask);
+            self.search = Some(search.with(self.offered(Some(hook))));
         }
         if let Some(edit) = self.ask_slot(ui.ctx()) {
             self.run_edits(ui.ctx(), vec![edit]);
@@ -2056,7 +2078,17 @@ impl App {
         match search.ui(ctx, self.graph_rect, selected.map(|n| n.name.as_str()), loose.is_some()) {
             Did::Nothing => {}
             Did::Close => self.close_menu(),
-            Did::Add(kind, after) => {
+            Did::Add(Item::Recipe(r), after) => {
+                let at = loose.map_or(search.at, |l| l.1);
+                let after = self.graph.selected.filter(|_| after).map(Hook::After);
+                let hook = loose.map(|l| l.0).or(after).filter(|h| {
+                    // What cannot follow the selected node is placed without a wire.
+                    let edit = Edit::Paste { from: r.doc.clone(), at, hook: Some(*h) };
+                    self.level.allows(&edit)
+                });
+                self.add_recipe(ctx, &r, at, hook);
+            }
+            Did::Add(Item::Node(kind), after) => {
                 let at = search.at;
                 let after = self.graph.selected.filter(|_| after);
                 let swap = search.swap.take();

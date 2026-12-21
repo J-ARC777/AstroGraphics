@@ -165,6 +165,10 @@ impl Node {
         }
     }
 
+    pub fn area(&self) -> egui::Rect {
+        egui::Rect::from_min_size(self.pos, self.size())
+    }
+
     /// Whether another node at this place would lie on it. A frame is there for that.
     pub fn crowds(&self, p: Pos2) -> bool {
         self.kind != Kind::Frame && (self.pos.x - p.x).abs() < 330.0 && (self.pos.y - p.y).abs() < 130.0
@@ -394,10 +398,12 @@ pub enum Edit {
         to: NodeId,
         param: usize,
     },
-    /// Puts copies of nodes from some graph into this one, the first of them at a place.
+    /// Puts copies of nodes from some graph into this one, the first of them at a place. With a hook they are
+    /// wired up, as far as their open input and their output fit.
     Paste {
         from: Arc<Doc>,
         at: Pos2,
+        hook: Option<Hook>,
     },
     /// Makes another kind of node out of one. Wires and parameters that fit stay.
     Swap {
@@ -1127,7 +1133,12 @@ impl Doc {
                 self.bind(*to, Bind { param: *param, from: *from, part: *part })?;
             }
             Edit::Unbind { to, param } => self.node_mut(*to)?.binds.retain(|b| b.param != *param),
-            Edit::Paste { from, at } => self.paste(from, *at)?,
+            Edit::Paste { from, at, hook } => {
+                let new = self.paste(from, *at)?;
+                if let Some(hook) = hook {
+                    self.join(&new, *hook)?;
+                }
+            }
             Edit::Swap { id, kind } => self.swap(*id, *kind)?,
             Edit::Frame { ids, pos } => {
                 let mut area = egui::Rect::NOTHING;
@@ -1211,7 +1222,123 @@ impl Doc {
         d
     }
 
-    fn paste(&mut self, from: &Doc, at: Pos2) -> Result<(), String> {
+    /// Nodes to save for other projects. Where one node outside fed several of them, a dot takes its place, so
+    /// that one wire is enough later. Results that belong to one image stay behind.
+    pub fn recipe(&self, ids: &[NodeId]) -> Self {
+        let mut d = self.part(|i, _| ids.contains(&i));
+        let mut feeds: BTreeMap<NodeId, Vec<(NodeId, usize)>> = BTreeMap::new();
+        for id in d.nodes.keys() {
+            for (k, from) in self.nodes[id].inputs.iter().enumerate() {
+                if let Some(f) = from.filter(|f| !ids.contains(f)) {
+                    feeds.entry(f).or_default().push((*id, k));
+                }
+            }
+        }
+        for n in d.nodes.values_mut() {
+            let n = Arc::make_mut(n);
+            n.result = None;
+            if n.group.is_none() {
+                n.frozen = None;
+            }
+        }
+        for (from, sockets) in feeds.into_iter().filter(|(_, s)| s.len() > 1) {
+            let Some(ty) = self.nodes.get(&from).and_then(|n| n.output()) else { continue };
+            // Left of all of them, at the height of the first input of the topmost one.
+            let at = sockets.iter().map(|s| d.nodes[&s.0].pos).fold(Pos2::new(f32::MAX, f32::MAX), |a, p| a.min(p));
+            let dot = d.add(Kind::Dot, at + vec2(-108.0, 36.0));
+            for (id, k) in sockets {
+                if let Ok(n) = d.node_mut(id) {
+                    n.inputs[k] = Some(dot);
+                    n.routes.remove(&k);
+                }
+            }
+            if let Ok(n) = d.node_mut(dot) {
+                n.follow(ty);
+            }
+        }
+        d
+    }
+
+    /// Whether an edit works here, without making it.
+    pub fn allows(&self, edit: &Edit) -> bool {
+        self.clone().apply(edit).is_ok()
+    }
+
+    /// Wires up nodes that were just pasted.
+    fn join(&mut self, new: &[NodeId], hook: Hook) -> Result<(), String> {
+        let feeds = |id: &NodeId| new.iter().any(|n| self.nodes[n].inputs.contains(&Some(*id)));
+        let ends = new.iter().copied().filter(|i| self.nodes[i].output().is_some() && !feeds(i));
+        let end = ends.max_by(|a, b| self.nodes[a].pos.x.total_cmp(&self.nodes[b].pos.x));
+        let from = match hook {
+            Hook::Into(to, input) => {
+                let from = end.ok_or("these nodes make no image")?;
+                return self.apply(&Edit::Connect { from, to, input });
+            }
+            Hook::After(from) | Hook::From(from) => from,
+        };
+        let gives = self.nodes.get(&from).ok_or("that node no longer exists")?.output();
+        let takes = |id: &NodeId| {
+            let n = &self.nodes[id];
+            let ty = if n.kind == Kind::Dot { gives } else { n.sockets().first().copied() };
+            n.inputs.first() == Some(&None) && gives.zip(ty).is_some_and(|(o, i)| accepts(o, i))
+        };
+        // The start of the main chain, or else the first node that can take it.
+        let main = end.and_then(|e| self.chain(e).last().copied());
+        let mut rest: Vec<NodeId> = new.to_vec();
+        rest.sort_by(|a, b| self.nodes[a].pos.x.total_cmp(&self.nodes[b].pos.x));
+        let start = main.into_iter().chain(rest).find(takes);
+        let name = &self.nodes[&from].name;
+        let to = start.ok_or_else(|| format!("nothing in it can follow {name}"))?;
+        let fed: Vec<(NodeId, usize)> = (self.nodes.iter())
+            .filter(|(i, _)| !new.contains(i))
+            .flat_map(|(i, n)| (0..n.inputs.len()).filter(|k| n.inputs[*k] == Some(from)).map(|k| (*i, k)))
+            .collect();
+        self.apply(&Edit::Connect { from, to, input: 0 })?;
+        // As a new node does, the last of them takes over what the one before fed.
+        let Some(end) = end.filter(|e| {
+            let types = (gives, self.nodes[e].output());
+            matches!(hook, Hook::After(_))
+                && self.is_upstream(to, *e)
+                && matches!(types, (_, Some(Ty::Image)) | (Some(Ty::Mask), Some(Ty::Mask)))
+        }) else {
+            return if matches!(hook, Hook::After(_)) { self.sink(new) } else { Ok(()) };
+        };
+        for (to, input) in fed {
+            self.apply(&Edit::Connect { from: end, to, input })?;
+        }
+        if self.viewed == Some(from) {
+            self.viewed = Some(end);
+        }
+        // Make room for them.
+        let area = |d: &Self| new.iter().fold(egui::Rect::NOTHING, |r, i| r.union(d.nodes[i].area()));
+        let below: Vec<NodeId> =
+            self.nodes.keys().copied().filter(|i| !new.contains(i) && self.is_upstream(end, *i)).collect();
+        let first = below.iter().map(|i| self.nodes[i].pos.x).fold(f32::MAX, f32::min);
+        let push = ((area(self).right() + 60.0 - first) / 18.0).ceil() * 18.0;
+        if push > 0.0 && first < f32::MAX {
+            for i in below {
+                self.node_mut(i)?.pos.x += push;
+            }
+        }
+        self.sink(new)
+    }
+
+    /// Moves new nodes down until they lie on no others.
+    fn sink(&mut self, new: &[NodeId]) -> Result<(), String> {
+        let lies = |d: &Self| {
+            let others = || d.nodes.iter().filter(|(i, n)| !new.contains(i) && n.kind != Kind::Frame);
+            new.iter().any(|i| others().any(|(_, n)| n.area().expand(12.0).intersects(d.nodes[i].area())))
+        };
+        while lies(self) {
+            for i in new {
+                self.node_mut(*i)?.pos.y += 144.0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the new nodes.
+    fn paste(&mut self, from: &Doc, at: Pos2) -> Result<Vec<NodeId>, String> {
         let corner = from.nodes.values().fold(Pos2::new(f32::MAX, f32::MAX), |c, n| c.min(n.pos));
         let mut new = HashMap::new();
         for (i, n) in &from.nodes {
@@ -1230,7 +1357,9 @@ impl Doc {
             n.binds.retain_mut(|b| new.get(&b.from).map(|f| b.from = *f).is_some());
             n.routes.retain(|_, r| new.get(&r.0).map(|f| r.0 = *f).is_some());
         }
-        Ok(())
+        let mut new: Vec<NodeId> = new.into_values().collect();
+        new.sort();
+        Ok(new)
     }
 
     /// Whether a node can become one of another kind: its image must go in, and something must come out.
@@ -1981,7 +2110,7 @@ mod tests {
         let from = Arc::new(read_copy(&text).unwrap().unwrap());
         assert!(read_copy("hello").is_none() && read_copy("node-editor project 6\nnonsense").unwrap().is_err());
         let before = d.clone();
-        h.run(&mut d, Edit::Paste { from: from.clone(), at: pos2(0.0, 900.0) }).unwrap();
+        h.run(&mut d, Edit::Paste { from: from.clone(), at: pos2(0.0, 900.0), hook: None }).unwrap();
         let new: Vec<_> = d.nodes.iter().filter(|(i, _)| !before.nodes.contains_key(i)).collect();
         let names: Vec<_> = new.iter().map(|(_, n)| n.name.as_str()).collect();
         assert_eq!(names, ["EXPOSURE 2", "Contrast 2", "GAUSS BLUR 2", "WRITE 2"]);
@@ -1995,10 +2124,10 @@ mod tests {
         // A subgraph has no Write node.
         h.run(&mut d, Edit::Merge { ids: vec![3], bake: false }).unwrap();
         let g = d.last_added().unwrap();
-        h.run_at(&mut d, &[g], Edit::Paste { from: from.clone(), at: Pos2::ZERO }).unwrap();
+        h.run_at(&mut d, &[g], Edit::Paste { from: from.clone(), at: Pos2::ZERO, hook: None }).unwrap();
         assert!(d.level(&[g]).unwrap().nodes.values().all(|n| n.kind != Kind::Write));
         let write = Arc::new(from.part(|_, n| n.kind == Kind::Write));
-        assert!(h.run_at(&mut d, &[g], Edit::Paste { from: write, at: Pos2::ZERO }).is_err());
+        assert!(h.run_at(&mut d, &[g], Edit::Paste { from: write, at: Pos2::ZERO, hook: None }).is_err());
     }
 
     #[test]
@@ -2401,7 +2530,7 @@ mod tests {
         assert!(h.run(&mut d, turn(vec![50.0, 90.0])).is_err() && h.run(&mut d, turn(vec![f32::NAN])).is_err());
         h.end_gesture();
         let mut copy = d.clone();
-        copy.apply(&Edit::Paste { from: Arc::new(d.clone()), at: pos2(0.0, 900.0) }).unwrap();
+        copy.apply(&Edit::Paste { from: Arc::new(d.clone()), at: pos2(0.0, 900.0), hook: None }).unwrap();
         let (id, n) = copy.nodes.iter().rfind(|(_, n)| n.kind == Kind::Blend).unwrap();
         assert!(*id != 4 && n.routes[&1].0 == n.inputs[1].unwrap(), "a copy has the turns too");
         h.run(&mut d, Edit::Connect { from: 1, to: 4, input: 1 }).unwrap();

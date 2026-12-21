@@ -26,6 +26,11 @@ pub enum Cmd {
     Dot,
     /// Puts a frame around the selected nodes.
     Frame,
+    /// Asks for a name to save the selected nodes under.
+    SaveRecipe,
+    /// Lists the recipes in the console.
+    Recipes,
+    RecipeFolder,
     Preferences,
     Add(Kind),
     /// Looks at the files on disk again.
@@ -120,6 +125,9 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("swap_node", Cmd::Swap),
     ("insert_dot", Cmd::Dot),
     ("add_frame", Cmd::Frame),
+    ("save_recipe", Cmd::SaveRecipe),
+    ("recipes", Cmd::Recipes),
+    ("recipe_folder", Cmd::RecipeFolder),
     ("preferences", Cmd::Preferences),
     ("duplicate", Cmd::Duplicate),
     ("delete", Cmd::Delete),
@@ -198,6 +206,8 @@ const fn c(label: &'static str, key: &'static str, cmd: Cmd) -> Item {
 pub const NODES: &str = "Nodes";
 /// The app lists the projects under it.
 pub const RECENT: &str = "Open recent";
+/// The app lists the recipes under it.
+pub const RECIPES: &str = "Recipes";
 
 #[rustfmt::skip]
 pub const MENUS: [(&str, &[Item]); 8] = [
@@ -209,11 +219,11 @@ pub const MENUS: [(&str, &[Item]); 8] = [
         c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), c("Clear console", "", Cmd::Clear), c("Preferences…", "Ctrl+,", Cmd::Preferences)]),
     ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), c("Swap node…", "Shift+S", Cmd::Swap), c("Insert dot", ".", Cmd::Dot), c("Add frame", "Shift+F", Cmd::Frame), SEP,
         c("Bake to Image", "F5", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Combine into Subgraph", "Ctrl+G", Cmd::Subgraph),
-        i("Save as recipe…", ""), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
+        c("Save as recipe…", "", Cmd::SaveRecipe), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
         c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "", Cmd::Freeze), c("Rename node…", "F2", Cmd::Rename), SEP,
         i("Work-item graph", "Ctrl+1"), i("Image graph", "Ctrl+2"), c("Open subgraph", "I", Cmd::Into), c("Up one level", "U", Cmd::Up)]),
     // The node groups come first; the app adds them.
-    (NODES, &[SEP, i("Recipes", "")]),
+    (NODES, &[SEP, i(RECIPES, "")]),
     ("View", &[i("View stretch", ""), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
         c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit), c("Fit graph", "C", Cmd::FitGraph),
         c("Actual pixels 1:1", "1", Cmd::Actual), SEP, c("Next channel", "]", Cmd::Channel(1)), c("Previous channel", "[", Cmd::Channel(-1)), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),

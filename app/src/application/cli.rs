@@ -20,6 +20,10 @@ pub enum Line {
     Run(NodeId),
     /// Where the StarNet program is.
     Tool(PathBuf),
+    /// Adds a recipe, after a node if there is one.
+    Recipe(String, Option<NodeId>),
+    /// Saves the selected nodes under a name.
+    SaveRecipe(String),
     /// Sets the selected Pixel Math node, or adds one after the selected node.
     Math(String),
 }
@@ -45,6 +49,7 @@ const USAGE: &[&str] = &[
     "import <image>     import \"<image>\" x y     output <node>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
+    "recipe <name> [after <node>]     save_recipe <name>     the selected nodes",
     "open <file>     save <file>     export [node]",
 ];
 
@@ -292,6 +297,13 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             }
             Edit::SetAll { id, values }
         }
+        "recipe" if !rest.is_empty() => {
+            // The name of a recipe can have " after " in it, too.
+            let after = rest.rsplit_once(" after ").and_then(|(name, node)| Some((name, doc.find(node.trim()).ok()?)));
+            let (name, after) = after.map_or((rest, None), |(name, id)| (name.trim(), Some(id)));
+            return Ok(Line::Recipe(unquote(name).into(), after));
+        }
+        "save_recipe" if !rest.is_empty() => return Ok(Line::SaveRecipe(unquote(rest).into())),
         "pm" if !rest.is_empty() => return Ok(Line::Math(unquote(rest).into())),
         "open" if !rest.is_empty() => return Ok(Line::Open(unquote(rest).into())),
         "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
@@ -419,6 +431,12 @@ mod tests {
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
         assert_eq!(line("set layer_merge_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
+        assert_eq!(line("recipe My Look"), Ok(Line::Recipe("My Look".into(), None)));
+        assert_eq!(line("recipe \"Look after dark\""), Ok(Line::Recipe("Look after dark".into(), None)));
+        assert_eq!(
+            line("recipe Look after dark after exposure_1"),
+            Ok(Line::Recipe("Look after dark".into(), Some(1)))
+        );
         assert_eq!(line("open a b.tif"), Ok(Line::Open("a b.tif".into())));
         assert_eq!(line("export write_1"), Ok(Line::Export(5)));
     }

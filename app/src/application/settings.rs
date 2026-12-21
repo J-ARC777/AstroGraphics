@@ -6,6 +6,7 @@ pub struct Settings {
     pub results: PathBuf,
     /// Small pictures of files that were in the filmstrip.
     pub thumbs: PathBuf,
+    pub recipes: PathBuf,
     /// The user's StarNet program.
     pub starnet: Option<PathBuf>,
     /// Size of everything in the window. 1 is the size of the design.
@@ -61,6 +62,7 @@ impl Settings {
             file,
             results: data.join("results"),
             thumbs: data.join("thumbs"),
+            recipes: crate::application::recipes::folder_of(settings),
             starnet,
             scale,
             grid,

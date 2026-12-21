@@ -81,17 +81,13 @@ impl App {
             _ => return self.log("error there are no nodes on the clipboard".into(), ERROR),
         };
         let area = from.nodes.values().fold(Rect::NOTHING, |r, n| r.union(Rect::from_min_size(n.pos, n.size())));
-        let mut at = match self.graph_pointer(ctx) {
+        let at = match self.graph_pointer(ctx) {
             Some(p) => p - area.size() * 0.5,
             None => self.middle(),
         };
-        at = Graph::on_grid(at);
-        // A second copy at the same place would hide the first one.
-        while self.level.nodes.values().any(|n| n.pos.distance(at) < 18.0) {
-            at += vec2(36.0, 36.0);
-        }
+        let at = self.free_spot(at);
         self.graph.fit = false;
-        self.edit(Edit::Paste { from, at });
+        self.edit(Edit::Paste { from, at, hook: None });
     }
 }
 

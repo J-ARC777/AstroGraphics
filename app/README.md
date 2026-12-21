@@ -86,6 +86,10 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - Click with Shift, or drag with Shift over empty graph, to add to the selected nodes.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or
   another window of the app. On the clipboard they are text.
+- Save as recipe, in the Graph menu and the right-click menu, keeps the selected nodes under a name for every project.
+  Recipes are in the node search (Tab), under Nodes > Recipes and in the console. After a node or at the end of a wire
+  they connect themselves. Highlight Mask and Custom SCNR come with the app. Each recipe is a file in the `recipes`
+  folder beside the settings; Nodes > Recipes > Open recipe folder shows it, to rename, delete or share them.
 - Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.
 - Alt+click on a wire, or . with the mouse over it, puts a dot into it, to lead the wire around other nodes. Its
   sockets show when the mouse is near.

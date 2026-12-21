@@ -77,6 +77,15 @@ The nodes and their parameters are in [nodes/README.md](nodes/README.md).
 | `rerun <node>` | Bakes a baked node again from its nodes. |
 | `import <image>` or `import "<image>" x y` | Puts an image into the graph as a subgraph of its own. |
 
+## Recipes
+
+| Command | What it does |
+| --- | --- |
+| `recipe <name> [after <node>]` | Adds the nodes of a recipe, in the middle of the graph or after a node. `recipe Highlight Mask after exposure_1` |
+| `save_recipe <name>` | Saves the selected nodes as a recipe. One with the same name is replaced. Without a name it asks for one. |
+| `recipes` | Lists the recipes. |
+| `recipe_folder` | Opens the folder with the recipes. Each is a file with its name. |
+
 ## StarNet
 
 | Command | What it does |
@@ -102,6 +111,7 @@ These do what the menu item or key of the same name does, often on the selected 
 | Files | `new` `open_project` `open` `save` `save_as` `export` `reload` `exit` |
 | Editing | `undo` `redo` `copy` `cut` `paste` `duplicate` `delete` `bake` `cook` `merge_selection` `make_subgraph` `rerun_stale` `clear` `cancel` |
 | Selecting | `select_all` `select_upstream` `select_downstream` |
+| Recipes | `save_recipe` `recipes` `recipe_folder` |
 | Nodes | `swap_node` `insert_dot` `add_frame` `view` `bypass` `freeze` `template` `apply_view` `into` `up` `new_graph` |
 | Viewer | `preview_selected` `zoom_in` `zoom_out` `fit` `actual` `compare` `compare_halves` `aoi` `step_back` `step_forward` `next_channel` `previous_channel` |
 | Layout | `full_image` `full_graph` `fit_graph` `image_layout` `graph_layout` `filmstrip` `properties` `console` `reset_layout` `pop_viewer` `pop_graph` `pop_properties` `pop_filmstrip` `pop_console` |

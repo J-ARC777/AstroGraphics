@@ -1,10 +1,44 @@
 //! The Add Node dialog: Tab opens it over the graph.
+use std::sync::Arc;
+
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::application::graph::doc::{GROUPS, KINDS, Kind, Node};
+use crate::application::recipes::Recipe;
 use crate::application::spec::{Class, Ty};
 use crate::application::ui::theme::*;
+
+const RECIPES: &str = "RECIPES";
+
+/// What one can add.
+#[derive(Clone)]
+pub enum Item {
+    Node(Kind),
+    Recipe(Arc<Recipe>),
+}
+
+impl Item {
+    fn name(&self) -> String {
+        match self {
+            Item::Node(k) => k.name().into(),
+            Item::Recipe(r) => r.name.to_uppercase(),
+        }
+    }
+    fn group(&self) -> &'static str {
+        match self {
+            Item::Node(k) => k.group(),
+            Item::Recipe(_) => RECIPES,
+        }
+    }
+    /// Other words to find it by.
+    fn words(&self) -> String {
+        match self {
+            Item::Node(k) => k.spec().words.to_uppercase(),
+            Item::Recipe(r) => r.doc.nodes.values().map(|n| n.kind.name().to_owned() + " ").collect(),
+        }
+    }
+}
 
 pub struct Search {
     text: String,
@@ -13,7 +47,7 @@ pub struct Search {
     /// The arrow keys act on the categories, not on the nodes.
     in_groups: bool,
     /// The nodes to choose from.
-    offer: Vec<Kind>,
+    offer: Vec<Item>,
     /// Where in the graph the node goes.
     pub at: Pos2,
     /// The mouse is not over the graph, so there is no cursor to add at.
@@ -27,34 +61,39 @@ pub enum Did {
     Nothing,
     Close,
     /// Add it, by itself or after the selected node.
-    Add(Kind, bool),
+    Add(Item, bool),
 }
 
 /// Nodes that fit the text, best first. Every word must fit the name, the group or a related word.
-fn find(text: &str, offer: &[Kind]) -> Vec<Kind> {
+fn find(text: &str, offer: &[Item]) -> Vec<Item> {
     let text = text.to_uppercase();
-    let fits = |k: Kind| {
+    let fits = |k: &Item| {
         let name = k.name();
-        let related = format!("{} {}", k.group(), k.spec().words.to_uppercase());
+        let related = format!("{} {}", k.group(), k.words());
         let whole = text.trim();
         let word = |w: &str| name.contains(w) || related.split(' ').any(|r| r.starts_with(w));
         let rank = [name.starts_with(whole), name.contains(whole)].iter().position(|b| *b).unwrap_or(2);
-        text.split_whitespace().all(word).then_some((rank, k))
+        text.split_whitespace().all(word).then(|| (rank, k.clone()))
     };
-    let mut found: Vec<_> = offer.iter().copied().filter_map(fits).collect();
+    let mut found: Vec<_> = offer.iter().filter_map(fits).collect();
     found.sort_by_key(|(rank, _)| *rank); // stable, so equal ones keep the menu order
     found.into_iter().map(|(_, k)| k).collect()
 }
 
 impl Search {
     pub fn new(at: Pos2, away: bool, fits: impl Fn(Kind) -> bool) -> Self {
-        let offer = KINDS.into_iter().filter(|k| fits(*k)).collect();
+        let offer = KINDS.into_iter().filter(|k| fits(*k)).map(Item::Node).collect();
         Self { text: String::new(), pick: 0, group: None, in_groups: false, offer, at, away, opened: false, swap: None }
     }
 
     /// Puts some nodes before the others.
     pub fn first(mut self, best: impl Fn(Kind) -> bool) -> Self {
-        self.offer.sort_by_key(|k| !best(*k));
+        self.offer.sort_by_key(|k| !matches!(k, Item::Node(k) if best(*k)));
+        self
+    }
+
+    pub fn with(mut self, recipes: Vec<Arc<Recipe>>) -> Self {
+        self.offer.extend(recipes.into_iter().map(Item::Recipe));
         self
     }
 
@@ -62,6 +101,9 @@ impl Search {
     pub fn ui(&mut self, ctx: &egui::Context, graph: Rect, selected: Option<&str>, wire: bool) -> Did {
         let all = find(&self.text, &self.offer);
         let selected = selected.filter(|_| self.swap.is_none());
+        // The category of the recipes comes last, and only when there are any.
+        let recipes = self.offer.iter().any(|k| k.group() == RECIPES).then_some(RECIPES);
+        let categories: Vec<&'static str> = GROUPS.into_iter().chain(recipes).collect();
         let mut did = Did::Nothing;
         let (up, down, left, right, after, add, close) = ctx.input_mut(|i| {
             let mut key = |m, k| i.consume_key(m, k);
@@ -87,12 +129,12 @@ impl Search {
         if self.in_groups && (up || down) {
             let has = |g: &&str| all.iter().any(|k| k.group() == *g);
             let mut groups = vec![None];
-            groups.extend(GROUPS.iter().copied().filter(|g| has(g)).map(Some));
+            groups.extend(categories.iter().copied().filter(|g| has(g)).map(Some));
             let at = groups.iter().position(|g| *g == self.group).unwrap_or(0);
             self.group = groups[(at + if down { 1 } else { groups.len() - 1 }) % groups.len()];
             (self.pick, moved) = (0, true);
         }
-        let shown: Vec<Kind> = all.iter().copied().filter(|k| self.group.is_none_or(|g| g == k.group())).collect();
+        let shown: Vec<Item> = all.iter().filter(|k| self.group.is_none_or(|g| g == k.group())).cloned().collect();
         let last = shown.len().saturating_sub(1);
         self.pick = self.pick.min(last);
         let (up, down) = (up && !self.in_groups, down && !self.in_groups);
@@ -106,7 +148,7 @@ impl Search {
         if close {
             did = Did::Close;
         } else if let Some(k) = shown.get(self.pick).filter(|_| add || after && !enter) {
-            did = Did::Add(*k, (after || self.away) && selected.is_some());
+            did = Did::Add(k.clone(), (after || self.away) && selected.is_some());
         }
 
         let window = ctx.content_rect();
@@ -158,7 +200,7 @@ impl Search {
                     };
                     column(ui, "groups", 170.0, &mut |ui| {
                         let count = |g: Option<&str>| all.iter().filter(|k| g.is_none_or(|g| g == k.group())).count();
-                        for g in std::iter::once(None).chain(GROUPS.map(Some)) {
+                        for g in std::iter::once(None).chain(categories.iter().copied().map(Some)) {
                             let n = count(g);
                             let on = Pick::of(self.group == g, self.in_groups);
                             let r = row(ui, plain_text(g.unwrap_or("ALL"), n > 0), &format!("{n}"), on, 22.0);
@@ -173,9 +215,9 @@ impl Search {
                     column(ui, "nodes", 220.0, &mut |ui| {
                         for (i, k) in shown.iter().enumerate() {
                             let on = Pick::of(i == self.pick, !self.in_groups);
-                            let r = row(ui, underlined(k.name(), &self.text), "", on, 28.0);
+                            let r = row(ui, underlined(&k.name(), &self.text), "", on, 28.0);
                             if r.clicked() {
-                                did = Did::Add(*k, self.away && selected.is_some());
+                                did = Did::Add(k.clone(), self.away && selected.is_some());
                             }
                             if moved && on != Pick::Off {
                                 r.scroll_to_me(None);
@@ -190,10 +232,10 @@ impl Search {
                     });
                     let rest = ui.available_width();
                     column(ui, "detail", rest, &mut |ui| {
-                        Frame::NONE.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
-                            if let Some(k) = shown.get(self.pick) {
-                                detail(ui, *k);
-                            }
+                        Frame::NONE.inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| match shown.get(self.pick) {
+                            Some(Item::Node(k)) => detail(ui, *k),
+                            Some(Item::Recipe(r)) => about(ui, r),
+                            None => {}
                         });
                     });
                 });
@@ -305,6 +347,13 @@ fn row(ui: &mut Ui, mut text: LayoutJob, right: &str, on: Pick, height: f32) -> 
     resp
 }
 
+fn about(ui: &mut Ui, r: &Recipe) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.label(egui::RichText::new(r.name.to_uppercase()).font(semibold(14.0)));
+    ui.label(quiet(if r.example { "RECIPE · EXAMPLE" } else { "RECIPE" }));
+    ui.add(egui::Label::new(&r.about).wrap());
+}
+
 fn detail(ui: &mut Ui, k: Kind) {
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.spacing_mut().interact_size.y = 18.0;
@@ -378,7 +427,10 @@ mod tests {
 
     #[test]
     fn finds_names_first_then_related_words() {
-        let find = |text: &str| find(text, &KINDS);
+        let kinds = |all: Vec<Item>| -> Vec<Kind> {
+            all.iter().map(|i| if let Item::Node(k) = i { *k } else { panic!() }).collect()
+        };
+        let find = |text: &str| kinds(find(text, &KINDS.map(Item::Node)));
         assert_eq!(find("").len(), KINDS.len());
         assert_eq!(
             find("blur"),
@@ -422,19 +474,22 @@ mod tests {
     fn the_arrow_keys_go_through_two_columns() {
         use Key::*;
         let menu = || Search::new(Pos2::ZERO, false, |_| true);
-        let Did::Add(k, false) = press(&mut menu(), &[ArrowDown, Enter]) else { panic!() };
+        let Did::Add(Item::Node(k), false) = press(&mut menu(), &[ArrowDown, Enter]) else { panic!() };
         assert_eq!(k, KINDS[1]);
         // The first category, and its first node. Enter goes into a category as Right does.
         let first = |g: &str| KINDS.into_iter().find(|k| k.group() == g).unwrap();
         for into in [ArrowRight, Enter] {
             let mut m = menu();
             assert!(matches!(press(&mut m, &[ArrowDown, ArrowLeft, ArrowDown, ArrowDown, into]), Did::Nothing));
-            let Did::Add(k, false) = press(&mut m, &[Enter]) else { panic!() };
+            let Did::Add(Item::Node(k), false) = press(&mut m, &[Enter]) else { panic!() };
             assert_eq!(k, first(GROUPS[1]));
         }
         assert!(matches!(press(&mut menu(), &[ArrowLeft, Escape]), Did::Close));
         let masks = Search::new(Pos2::ZERO, false, |k| k.takes(Ty::Points).is_some());
-        assert!(Search::new(Pos2::ZERO, false, |_| true).first(|k| k == Kind::Luma).offer[0] == Kind::Luma);
-        assert!(masks.offer.contains(&Kind::StarMask) && !masks.offer.contains(&Kind::Blur));
+        assert!(
+            Search::new(Pos2::ZERO, false, |_| true).first(|k| k == Kind::Luma).offer[0].name() == Kind::Luma.name()
+        );
+        let has = |k: Kind| masks.offer.iter().any(|i| i.name() == k.name());
+        assert!(has(Kind::StarMask) && !has(Kind::Blur));
     }
 }

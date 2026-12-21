@@ -265,9 +265,17 @@ pub fn read_copy(text: &str) -> Option<Result<Doc, String>> {
     text.trim_start().starts_with(HEAD).then(|| from_text(text.trim_start(), Path::new("")))
 }
 
-/// Writes beside the old file first, so a failure cannot destroy it.
 pub fn save(doc: &Doc, path: &Path) -> Result<(), String> {
-    let text = to_text(doc, path.parent().unwrap_or(Path::new("")));
+    write(to_text(doc, path.parent().unwrap_or(Path::new(""))), path)
+}
+
+/// Saves nodes with whole paths to their files, as they have nothing to do with the folder.
+pub fn save_copy(doc: &Doc, path: &Path) -> Result<(), String> {
+    write(to_text(doc, Path::new("")), path)
+}
+
+/// Writes beside the old file first, so a failure cannot destroy it.
+fn write(text: String, path: &Path) -> Result<(), String> {
     let part = PathBuf::from(format!("{}.part", path.display()));
     let done = std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, path));
     done.map_err(|e| {

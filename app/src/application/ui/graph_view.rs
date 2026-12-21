@@ -248,6 +248,8 @@ pub struct Graph {
     pub rename: Option<NodeId>,
     /// A node to make another kind of. The app takes it.
     pub swap: Option<NodeId>,
+    /// The selected nodes are to be saved as a recipe. The app takes it.
+    pub recipe: bool,
     /// The nodes that are being dragged together.
     moving: Vec<NodeId>,
     /// Where the wire turns whose part is being dragged, in the graph.
@@ -326,6 +328,7 @@ impl Graph {
             picked: false,
             rename: None,
             swap: None,
+            recipe: false,
             moving: vec![],
             turns: vec![],
             carried: false,
@@ -1240,6 +1243,9 @@ impl Graph {
                 }
                 if ui.button("Frame").on_hover_text("Puts a frame around the selected nodes.").clicked() {
                     edits.push(Edit::Frame { ids: all.clone(), pos });
+                }
+                if ui.button("Save as recipe…").on_hover_text("To add these nodes to any project.").clicked() {
+                    self.recipe = true;
                 }
                 if !baked && self.nodes.iter().any(|n| n.id == id && n.group) && ui.button("Open").clicked() {
                     self.open = Some(id);

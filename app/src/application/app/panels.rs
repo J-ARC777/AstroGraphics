@@ -33,6 +33,10 @@ impl App {
                             self.recent_menu(ui);
                             continue;
                         }
+                        if label == RECIPES {
+                            self.recipes_menu(ui);
+                            continue;
+                        }
                         let on = match cmd {
                             Some(Cmd::Preferences) if self.prefs => Some(true),
                             Some(Cmd::PreviewSelected) => Some(self.settings.preview_selected),
@@ -73,6 +77,7 @@ impl App {
                                 | Cmd::Duplicate
                                 | Cmd::Merge
                                 | Cmd::Subgraph
+                                | Cmd::SaveRecipe
                                 | Cmd::SelectUp
                                 | Cmd::SelectDown
                                 | Cmd::View
