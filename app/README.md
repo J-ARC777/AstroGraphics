@@ -71,6 +71,9 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - ] and [ step through the channels of the viewed image: RGB, red, green, blue. The box at the top left of the viewer
   says which one you see, or MONO or MASK.
 - AUTOSTRETCH stretches all channels with one black point and one curve, which keeps the colors.
+- F12 opens the keyboard shortcuts. The keyboard at the top shows which keys are in use; click Shift, Ctrl or Alt on
+  it, or hold them, to see the others, and click a key to see what it runs. In the list, click a key to change it or +
+  to add one. A key that another command has moves only after you agree.
 - F shows the image on the whole window until you press it again, and Space while you hold it. G does the same as F
   for the graph.
 - GRID above the graph sets how strong the dots behind the nodes are, from 0 to 100. Nodes snap to the dots when

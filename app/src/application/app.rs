@@ -269,6 +269,9 @@ struct Cli {
     focus: bool,
 }
 
+const DIGITS: [Key; 10] =
+    [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+
 const WELCOME: &str = "Drop an image here, or press Ctrl+O. It gets a subgraph of its own";
 
 impl App {
@@ -1491,6 +1494,9 @@ impl App {
                 self.graph.ghost = None;
             }
         }
+        if self.keys.asks() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.keys.keep();
+        }
         if self.graph.carried && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.graph.let_go();
         }
@@ -1516,7 +1522,9 @@ impl eframe::App for App {
         self.run_play(ctx, raw);
         // Take Tab before egui uses it to move between buttons.
         let is_tab = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Tab, modifiers: Modifiers::NONE, .. });
-        if self.search.is_some() || self.asking.is_none() && !ctx.egui_wants_keyboard_input() {
+        // The shortcuts window has to see it, to say that it is taken.
+        let mine = !self.keys.listening();
+        if mine && (self.search.is_some() || self.asking.is_none() && !ctx.egui_wants_keyboard_input()) {
             let first = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
             self.tab |= raw.events.iter().any(|e| is_tab(e) && first(e));
             raw.events.retain(|e| !is_tab(e));
@@ -1525,7 +1533,7 @@ impl eframe::App for App {
         for e in &mut raw.events {
             if let egui::Event::Key { key, physical_key: Some(p), modifiers, .. } = e
                 && modifiers.shift
-                && matches!(p, Key::Num1 | Key::Num2)
+                && DIGITS.contains(p)
             {
                 *key = *p;
             }

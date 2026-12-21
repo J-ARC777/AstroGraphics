@@ -113,9 +113,18 @@ impl App {
             ui.label(quiet(format!("JOBS {jobs}")).color(if jobs > 0 { FOCUS } else { QUIET }));
             ui.with_layout(rtl(), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let hints =
-                    [("F4", "CONSOLE"), ("F3", "PROPERTIES"), ("H", "FIT"), ("CTRL+Z", "UNDO"), ("CTRL+O", "OPEN")];
-                for (key, what) in hints {
+                let hints = [
+                    (Cmd::Console, "CONSOLE"),
+                    (Cmd::Properties, "PROPERTIES"),
+                    (Cmd::Fit, "FIT"),
+                    (Cmd::Undo, "UNDO"),
+                    (Cmd::Open, "OPEN"),
+                ];
+                for (cmd, what) in hints {
+                    let key = self.settings.keys.text(cmd).to_uppercase();
+                    if key.is_empty() {
+                        continue;
+                    }
                     if ui.available_width() < 130.0 {
                         break;
                     }
@@ -338,7 +347,7 @@ impl App {
                     inner.iter().for_each(|n| _ = ui.label(small(&n.name)));
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("OPEN").on_hover_text("Shows the graph inside (I). U goes back out.").clicked() {
+                    if ui.button("OPEN").on_hover_text(self.with_key("Shows the graph inside", Cmd::Into)).clicked() {
                         enter = Some(id);
                     }
                     for (label, edit) in [("BAKE", Edit::Freeze(id)), ("UNPACK INTO GRAPH", Edit::Unpack(id))] {
@@ -460,10 +469,10 @@ impl App {
                 if ab && comparable {
                     // Right to left, so listed in reverse.
                     for (label, cmd, tip) in [
-                        (">", Cmd::StepForward, "Reference one node closer (Right)"),
-                        ("<", Cmd::StepBack, "Reference one node back (Left)"),
+                        (">", Cmd::StepForward, "Reference one node closer"),
+                        ("<", Cmd::StepBack, "Reference one node back"),
                     ] {
-                        if ui.button(label).on_hover_text(tip).clicked() {
+                        if ui.button(label).on_hover_text(self.with_key(tip, cmd)).clicked() {
                             self.run(&ctx, cmd);
                         }
                     }
@@ -487,18 +496,18 @@ impl App {
                         region || self.region_nodes().is_some(),
                         "AOI",
                         Compare::Region,
-                        "Shows the viewed node inside a region, over its input (Alt+Shift+A)",
+                        "Shows the viewed node inside a region, over its input",
                     ),
                     (
                         ab,
                         ab || comparable,
                         "A/B",
                         Compare::Wipe,
-                        "Compares the viewed node with the one that has the REF flag (\\)",
+                        "Compares the viewed node with the one that has the REF flag",
                     ),
                 ] {
                     let button = ui.add_enabled_ui(possible, |ui| toggle(ui, on, label)).inner;
-                    if button.on_hover_text(tip).clicked() {
+                    if button.on_hover_text(self.with_key(tip, Cmd::Compare(cmd))).clicked() {
                         self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
                     }
                 }
@@ -643,7 +652,10 @@ impl App {
                 self.shown.is_some(),
                 egui::Button::new(if room > 340.0 { "APPLY AS NODE" } else { "APPLY" }),
             );
-            if button.on_hover_text("Adds an MTF Stretch node that does what the view does (Ctrl+Shift+A)").clicked() {
+            if button
+                .on_hover_text(self.with_key("Adds an MTF Stretch node that does what the view does", Cmd::ApplyView))
+                .clicked()
+            {
                 let ctx = ui.ctx().clone();
                 self.run(&ctx, Cmd::ApplyView);
             }

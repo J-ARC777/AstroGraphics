@@ -3,6 +3,19 @@ use egui::{Key, Modifiers};
 
 use crate::application::menus::{Cmd, MENUS, SHORTCUTS};
 
+/// A key as shown, in signs that the font has.
+pub fn sign(key: Key) -> &'static str {
+    match key {
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::Escape => "Esc",
+        Key::Quote => "'",
+        k => k.symbol_or_name(),
+    }
+}
+
 /// A key with the modifiers held.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Combo {
@@ -19,7 +32,7 @@ impl Combo {
     }
     /// As shown: `Ctrl+Shift+S`.
     pub fn text(self) -> String {
-        self.parts(self.key.symbol_or_name())
+        self.parts(sign(self.key))
     }
     /// As stored: key names that `Key::from_name` reads.
     fn stored(self) -> String {
