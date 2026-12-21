@@ -8,16 +8,16 @@ use egui::{
 pub const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
-pub const BG: Color32 = hex(0x090a0c);
-pub const PANEL: Color32 = hex(0x0d0f12);
-pub const RAISED: Color32 = hex(0x15181c);
-pub const CHIP: Color32 = hex(0x20242a);
+pub const BG: Color32 = hex(0x040506);
+pub const PANEL: Color32 = hex(0x08090b);
+pub const RAISED: Color32 = hex(0x0f1114);
+pub const CHIP: Color32 = hex(0x1a1d22);
 pub const BORDER: Color32 = hex(0x383e47);
 pub const BORDER_STRONG: Color32 = hex(0x58606b);
-pub const TEXT: Color32 = hex(0xece4d6);
-pub const QUIET: Color32 = hex(0xa39a8c);
-pub const WIRE: Color32 = hex(0x8d8376);
-pub const SURROUND: Color32 = hex(0x050505);
+pub const TEXT: Color32 = hex(0xf1f1f1);
+pub const QUIET: Color32 = hex(0xa6a6a6);
+pub const WIRE: Color32 = hex(0x8c8c8c);
+pub const SURROUND: Color32 = hex(0x020202);
 pub const BUFFER: Color32 = hex(0xe8893a);
 pub const BUFFER_FILL: Color32 = hex(0x3a2513);
 /// Subgraphs: redder than the lavender of analysis and data nodes.
@@ -27,13 +27,13 @@ pub const ANALYSIS: Color32 = hex(0xa99bff);
 /// Nodes that make masks, and the sockets and wires of masks.
 pub const MASK: Color32 = hex(0xffffff);
 /// Wires and sockets: not known yet, one channel, and red, green and blue.
-pub const UNKNOWN: Color32 = hex(0x68645e);
+pub const UNKNOWN: Color32 = hex(0x666666);
 pub const MONO: Color32 = hex(0x9ba1a9);
 pub const RGB: Color32 = hex(0x86a9de);
 pub const FOCUS: Color32 = hex(0x5aa9ff);
 /// Red, green and blue in plots.
 pub const CHANNELS: [Color32; 3] = [hex(0xd06a5e), hex(0x6fae6a), hex(0x6c93d8)];
-pub const WARN: Color32 = hex(0xf2dca8);
+pub const WARN: Color32 = hex(0xf5c842);
 pub const ERROR: Color32 = hex(0xff6b5e);
 
 pub fn regular(size: f32) -> FontId {
