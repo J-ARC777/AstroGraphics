@@ -107,10 +107,10 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - HSL shifts hue, saturation and lightness for all colors, and for eight regions of hue. Drag a region's handles to
   change where it begins and ends.
 - Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.
-- The stretches, Levels and Luminance Mask show their curve over the histogram of the node's input. Drag its handles.
+- Every histogram is live. The stretches, Levels, Curves and Luminance Mask show that of their result, which follows
+  while you drag a handle; the thin grey line is the input. Where red, green and blue lie on each other, the image has
+  no color cast, and MEDIAN gives the middle value of each channel in numbers. Luminance Mask shows what it selects.
   DARK END spreads out the dark values, where linear data is.
-- Levels and Curves also show the histogram of their result, which follows while you drag. Where red, green and blue lie
-  on each other, the image has no color cast. MEDIAN gives the middle value of each channel in numbers.
 - Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.
 - Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest
   size is mostly noise, so detail weaker than `noise` times the measured noise is not strengthened. At 0 everything is.

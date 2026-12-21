@@ -310,10 +310,10 @@ pub struct Panel {
 
 /// What the node gets as its input.
 pub struct Behind {
-    /// For each channel, even steps from 0 to 1.
-    pub bins: Vec<Vec<u32>>,
     /// For each channel, to see what a curve makes of it.
     pub tones: Vec<Tones>,
+    /// Some pixels of a color image.
+    pub some: Vec<[f32; 3]>,
     pub picture: TextureHandle,
     /// The whole image, in pixels.
     pub size: [u32; 2],

@@ -49,6 +49,8 @@ use gpu::*;
 const PREVIEW_SIZE: u32 = 2048; // longest side of the preview cook
 /// Pause between a preview and the full cook, so a drag spends its GPU time on previews.
 const SETTLE: Duration = Duration::from_millis(60);
+/// Least time between two histograms while dragging. One that takes long waits longer, as it takes time from the drag.
+const SCOPE: Duration = Duration::from_millis(50);
 /// Texel reads per GPU submission. Keeps each one to a few milliseconds on integrated graphics.
 const BATCH: f32 = 25e6;
 /// Texel reads per millisecond, roughly. Only to compare what results cost to make again.
@@ -181,9 +183,10 @@ pub struct Summary {
 
 /// What the properties of a node show about its input. Made from a small copy.
 pub struct Plot {
-    /// For each channel, 4096 steps from 0 to 1.
-    pub bins: Vec<Vec<u32>>,
+    /// How the values of each channel are spread.
     pub tones: Vec<crate::application::math::Tones>,
+    /// Some pixels of a color image.
+    pub some: Vec<[f32; 3]>,
     /// Bright enough to see, whatever the data is.
     pub picture: egui::ColorImage,
     /// The whole image.
@@ -210,6 +213,11 @@ pub enum Msg {
     Summary {
         id: u64,
         summary: Summary,
+    },
+    /// The histogram of a preview, until that of the whole image comes.
+    Scope {
+        id: u64,
+        histogram: Vec<u32>,
     },
     Failed {
         node: NodeId,
@@ -356,6 +364,8 @@ struct Worker {
     woke: Mutex<Instant>,
     /// The graph of the last request, to see which nodes are being edited, and those nodes.
     edited: Mutex<(Option<Arc<Doc>>, Vec<NodeId>)>,
+    /// When the next histogram of a preview is due.
+    scope: Mutex<Instant>,
 }
 
 impl Worker {
@@ -507,10 +517,31 @@ impl Worker {
                 let of = |v: u32, i: usize| v as f32 / img.size[i] as f32;
                 [of(area.at[0], 0), of(area.at[1], 1), of(area.to[0], 0), of(area.to[1], 1)]
             });
-            self.post(Msg::Image { id, img, reference, part, stars, at: at.take(), summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, part, stars, at: at.take(), summary: None });
             if !k.timed {
+                let scope = |k: &mut Cooker| -> Cook<()> {
+                    let started = Instant::now();
+                    let whole = if part.is_none() {
+                        img.clone()
+                    } else {
+                        k.level = small_level(full);
+                        k.cook_part(&req.doc, req.target, Area::ALL)?
+                    };
+                    let histogram = k.histogram(&whole)?;
+                    self.post(Msg::Scope { id, histogram });
+                    *self.scope.lock().unwrap() = Instant::now() + SCOPE.max(started.elapsed() * 8);
+                    Ok(())
+                };
+                let due = Instant::now() >= *self.scope.lock().unwrap();
+                if due {
+                    scope(&mut k)?;
+                }
                 let waiting = mail.waiting.lock().unwrap();
-                let _ = mail.wake.wait_timeout_while(waiting, SETTLE, |_| !newer()).unwrap();
+                drop(mail.wake.wait_timeout_while(waiting, SETTLE, |_| !newer()).unwrap());
+                // The last move of a drag, before the whole image takes its time.
+                if !due && !newer() {
+                    scope(&mut k)?;
+                }
             }
         }
         let mut k = cooker(&newer);
@@ -681,6 +712,7 @@ impl Engine {
             wake: wake.clone(),
             woke: Mutex::new(Instant::now()),
             edited: Default::default(),
+            scope: Mutex::new(Instant::now()),
         };
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             // Cooking walks the graph recursively, so allow for long chains.

@@ -573,6 +573,9 @@ fn what_is_in_sight_comes_first_and_sharp() {
         if same {
             same_part(&got, &img, &want, Area { at: [1500, 500], to: [2250, 1000] });
         }
+        // The histogram is that of the whole image, not of the part.
+        let Msg::Scope { histogram, .. } = next(&e, LONG) else { panic!("a histogram must follow") };
+        assert!(histogram.iter().sum::<u32>() > 300_000);
         let Msg::Image { img, part: None, .. } = next(&e, LONG) else { panic!("the whole image must follow") };
         assert_eq!(bits(&read(&img)) == want, same);
         let Msg::Summary { .. } = next(&e, LONG) else { panic!("statistics come last") };
@@ -1533,9 +1536,14 @@ fn the_properties_get_a_histogram_and_a_picture() {
         }
     };
     assert_eq!((plot.size, plot.picture.resolution()), ([300, 100], [300, 100]));
-    for (c, bins) in plot.bins.iter().enumerate() {
-        let full = (img.data[c][200] * 4096.0) as usize;
-        assert!(bins[full] == 225 * 100 && bins.iter().sum::<u32>() == 225 * 100, "values below 0 are left out");
+    for (c, tones) in plot.tones.iter().enumerate() {
+        let columns = tones.columns(&|v| v, 1.0, 64);
+        let full = (img.data[c][200] * 64.0) as usize;
+        let [here, all] = [columns[full], columns.iter().sum()];
+        assert!(
+            [here, all].iter().all(|n| (n - 225.0 * 100.0).abs() < 1.0),
+            "values below 0 are left out: {here} {all}"
+        );
     }
 }
 
@@ -1569,6 +1577,77 @@ fn the_result_in_the_properties_is_what_the_node_makes() {
         let mut all = made.data[c].clone();
         let middle = crate::application::math::median(&mut all);
         assert!((plot.tones[c].middle(&curve).unwrap() - middle).abs() < 0.01, "{middle}");
+    }
+}
+
+#[test]
+fn the_histogram_of_a_stretch_that_keeps_colors_is_what_it_makes() {
+    use crate::application::ui::plots::Live;
+    use crate::nodes::stretch::{asinh::asinh, ghs::Ghs};
+    let (f, _) = image("live", [400, 300], 3);
+    let e = engine(1 << 30);
+    let ghs = Ghs::new(2.0, 1.0, 0.3, 0.0, 1.0);
+    let bent = |v: f32| ghs.at(v as f64) as f32;
+    let arc = |v: f32| asinh(3.0, ((v - 0.05) / 0.95) as f64) as f32;
+    let of = [("stretch", F(2.0)), ("focus", F(1.0)), ("symmetry", F(0.3)), ("color", Value::Choice(1))];
+    for (kind, set, live) in [
+        (Kind::Ghs, &of[..], Live::Ratio(&bent, 0.0)),
+        (Kind::Asinh, &[("stretch", F(3.0)), ("black", F(0.05))][..], Live::Ratio(&arc, 0.05)),
+    ] {
+        for mix in [1.0, 0.4] {
+            let (d, id) = only(&f, kind, set);
+            let d = with(&d, &[Edit::Mix { id, value: mix }]);
+            let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+            let plot = k.plot(&d, d.nodes[&id].inputs[0].unwrap()).unwrap();
+            let (columns, middles) = live.columns(&plot.tones, &plot.some, mix, 1.0, 32);
+            let made = render(&e, &d, id).unwrap();
+            for (c, all) in made.data.iter().enumerate() {
+                let sum = columns[c].iter().sum::<f32>();
+                let inside = all.iter().filter(|v| (0.0..1.0).contains(*v)).count() as f32 / all.len() as f32;
+                assert!((sum / plot.some.len() as f32 - inside).abs() < 0.03, "{} channel {c}", kind.name());
+                for i in 1..32 {
+                    let guess = columns[c][..i].iter().sum::<f32>() / plot.some.len() as f32;
+                    let edge = i as f32 / 32.0;
+                    let real = all.iter().filter(|v| (0.0..edge).contains(*v)).count() as f32 / all.len() as f32;
+                    assert!((guess - real).abs() < 0.03, "{} channel {c} at {edge}: {guess}, {real}", kind.name());
+                }
+                let middle = crate::application::math::median(&mut all.clone());
+                assert!((middles[c].unwrap() - middle).abs() < 0.03, "{} channel {c}: {middle}", kind.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_scope_follows_a_drag() {
+    let (f, _) = image("scope", [3000, 2000], 3);
+    let e = engine(1 << 30);
+    let d = open(&f);
+    let share = |h: &[u32]| h[..128].iter().sum::<u32>() as f32 / h.iter().sum::<u32>() as f32;
+    e.view(Arc::new(d.clone()), 1, None, None, true);
+    let Msg::Image { summary: Some(_), .. } = next(&e, LONG) else { panic!("expected an image") };
+    let mut scopes = 0;
+    for i in 1..=100 {
+        let doc = with(&d, &[set(1, 0, Value::Float(i as f32 * -0.03))]);
+        e.view(Arc::new(doc), 1, None, None, false);
+        std::thread::sleep(Duration::from_millis(10));
+        while let Some(m) = e.poll() {
+            scopes += matches!(m, Msg::Scope { .. }) as u32;
+        }
+    }
+    println!("{scopes} histograms in a second");
+    assert!(scopes >= 4, "{scopes}");
+    // The last one of a drag comes before the whole image, and says the same.
+    let mut early = None;
+    let whole = loop {
+        match next(&e, LONG) {
+            Msg::Scope { histogram, .. } => early = Some(histogram),
+            Msg::Summary { summary, .. } => break summary.histogram,
+            _ => {}
+        }
+    };
+    if let Some(early) = early {
+        assert!((share(&early) - share(&whole)).abs() < 0.03, "{} and {}", share(&early), share(&whole));
     }
 }
 

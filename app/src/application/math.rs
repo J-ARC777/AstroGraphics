@@ -47,6 +47,11 @@ pub fn curve_at(p: &[[f32; 2]], m: &[f32], v: f32) -> f32 {
     p[i][1] * (1.0 + 2.0 * t) * s * s + p[i + 1][1] * t * t * (3.0 - 2.0 * t) + h * s * t * (m[i] * s - m[i + 1] * t)
 }
 
+/// How bright a color is, as `luminance` in the shaders.
+pub fn luminance([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 /// How the values of a channel are spread, fine enough for linear data: the steps are narrow around 0. They go
 /// from -1 to 8, as a curve can bring values from outside of 0 to 1 back into sight.
 /// A curve can move them, which shows its result without a look at the pixels.
@@ -82,9 +87,12 @@ impl Tones {
     pub fn columns(&self, f: &dyn Fn(f32) -> f32, wide: f32, count: usize) -> Vec<f32> {
         let mut out = vec![0.0; count];
         let place = |i: usize| f(Self::edge(i)) / wide * count as f32;
+        let mut last = (usize::MAX, 0.0);
         for (i, n) in self.bins.iter().enumerate().filter(|b| *b.1 > 0) {
             // A step that the curve stretches fills all the columns it covers.
-            let (a, b) = (place(i), place(i + 1));
+            let a = if last.0 == i { last.1 } else { place(i) };
+            let b = place(i + 1);
+            last = (i + 1, b);
             let (a, b) = (a.min(b), a.max(b).max(a.min(b) + 1e-3));
             if !(a < count as f32 && b >= 0.0) {
                 continue;

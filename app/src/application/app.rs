@@ -1191,7 +1191,8 @@ impl App {
         }
         match m {
             // An answer to a request that no longer stands.
-            Msg::Image { id, .. } | Msg::Summary { id, .. } if self.asked.is_none() || id < self.since => {}
+            Msg::Image { id, .. } | Msg::Summary { id, .. } | Msg::Scope { id, .. }
+                if self.asked.is_none() || id < self.since => {}
             Msg::Image { id, img, reference, part, stars, at, summary } => {
                 self.stars = stars;
                 if let Some(v) = self.gpu.renderer.write().callback_resources.get_mut::<viewer::Gpu>() {
@@ -1229,6 +1230,11 @@ impl App {
                 }
                 self.summary = Some(s);
             }
+            Msg::Scope { histogram, .. } => {
+                if let Some(s) = &mut self.summary {
+                    s.histogram = histogram;
+                }
+            }
             Msg::Failed { node, text, export } => {
                 let path = self.live.places.place.get(&node).cloned().unwrap_or(vec![node]);
                 let (id, above) = path.split_last().unwrap();
@@ -1257,7 +1263,7 @@ impl App {
             }
             Msg::Plot { key, plot } if self.plotted == Some(key) => {
                 let picture = self.ctx.load_texture("input", plot.picture, Default::default());
-                self.behind = Some(Behind { bins: plot.bins, tones: plot.tones, picture, size: plot.size });
+                self.behind = Some(Behind { tones: plot.tones, some: plot.some, picture, size: plot.size });
                 self.plotting = false;
             }
             Msg::Plot { .. } => {}

@@ -24,6 +24,21 @@ impl Op {
 }
 
 /// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
+/// 256 bins from 0 to the largest value, or to 1.
+fn histogram(tops: impl Iterator<Item = f32>, all: &[f32]) -> Vec<u32> {
+    let top = tops.fold(1.0f32, f32::max);
+    let mut bins = vec![0u32; 256];
+    for v in all.iter().filter(|v| v.is_finite()) {
+        bins[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
+    }
+    bins
+}
+
+/// The halvings after which an image is small enough for a histogram. A thousand pixels say enough.
+pub(super) fn small_level(size: [u32; 2]) -> u32 {
+    (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6)
+}
+
 pub(super) fn in_runs(kind: Kind) -> bool {
     matches!(kind.spec().work, Work::Pixel(_) | Work::Layers(..) | Work::StarNet(_))
 }
@@ -1118,38 +1133,36 @@ impl<'a> Cooker<'a> {
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         });
         stats.iter_mut().zip(top).for_each(|(s, t)| s.max = t);
-        let top = stats.iter().fold(1.0f32, |a, s| a.max(s.max));
-        let mut histogram = vec![0u32; 256];
-        for v in all.iter().filter(|v| v.is_finite()) {
-            histogram[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
-        }
+        let histogram = histogram(stats.iter().map(|s| s.max), &all);
         Ok(Summary { stats, histogram })
+    }
+
+    /// Only the histogram, for a drag.
+    pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<Vec<u32>> {
+        let (top, all, _) = self.samples(img)?;
+        Ok(histogram(top.into_iter().take(img.channels as usize), &all))
     }
 
     pub(super) fn plot(&mut self, doc: &Doc, id: NodeId) -> Cook<Plot> {
         let size = self.size(doc, id)?;
         // A thousand pixels say enough.
-        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6);
+        self.level = small_level(size);
         self.timed = false;
         self.count(doc, &[id]);
         let img = self.cook_part(doc, id, Area::ALL)?;
         let (_, all, [w, h]) = self.samples(&img)?;
         let channels: Vec<&[f32]> = all.chunks_exact(w * h).collect();
-        let bins = channels.iter().map(|c| {
-            let mut bins = vec![0u32; 4096];
-            let inside = c.iter().filter(|v| (0.0..=1.0).contains(*v));
-            inside.for_each(|v| bins[((v * 4096.0) as usize).min(4095)] += 1);
-            bins
-        });
-        let bins = bins.collect();
         let tones = channels.iter().map(|c| crate::application::math::Tones::of(c)).collect();
+        let every = (w * h).div_ceil(20_000) | 1;
+        let color = channels.len() >= 3;
+        let some = (0..w * h).step_by(every).filter(|_| color).map(|i| [0, 1, 2].map(|c| channels[c][i])).collect();
         let step = w.max(h).div_ceil(512);
         let places = (0..h).step_by(step).flat_map(|y| (0..w).step_by(step).map(move |x| y * w + x));
         let places: Vec<usize> = places.collect();
         // Linear data gets its middle value to a quarter, as the viewer does.
-        let mut some: Vec<f32> = places.iter().flat_map(|i| channels.iter().map(move |c| c[*i])).collect();
-        some.retain(|v| v.is_finite());
-        let mid = median(&mut some).clamp(1e-4, 0.25) as f64;
+        let mut seen: Vec<f32> = places.iter().flat_map(|i| channels.iter().map(move |c| c[*i])).collect();
+        seen.retain(|v| v.is_finite());
+        let mid = median(&mut seen).clamp(1e-4, 0.25) as f64;
         let midtones = mid * (1.0 - 0.25) / (mid * (1.0 - 2.0 * 0.25) + 0.25);
         let t = Mtf { shadows: 0.0, midtones, highlights: 1.0 };
         let shade = |v: f32| if v.is_finite() { (t.at(v as f64).clamp(0.0, 1.0) * 255.0) as u8 } else { 0 };
@@ -1158,7 +1171,7 @@ impl<'a> Cooker<'a> {
             egui::Color32::from_rgb(r, g, b)
         };
         let picture = egui::ColorImage::new([w.div_ceil(step), h.div_ceil(step)], places.iter().map(pixel).collect());
-        Ok(Plot { bins, tones, picture, size })
+        Ok(Plot { tones, some, picture, size })
     }
 
     /// A picture for the filmstrip, from a cook at a small size.
