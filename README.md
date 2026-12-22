@@ -10,6 +10,50 @@ With AstroGraphics you can take an image from a linear stack all the way to a fi
 
 As an amateur astrophotographer with a general interest in understanding image processing better, this is essentially my dream open-source image processing playground.
 
+## Features
+
+**Compositing and multi-file workflow**
+- Work with many images in one project: each file opens as its own graph, and all of them come together in the main graph
+- Combine stacks from different filters, telescopes or nights, for example LRGB, narrowband, or stars and nebulosity edited apart
+- Layer merging with blend modes, opacity and a mask for each layer, and Transform to place images of different sizes on one canvas
+- Synthetic luminance, channel combination and star recomposition
+- A filmstrip with the files of the folder and every graph in the project; drag a file in to add it
+- Image sequences: one graph for a whole folder, exported in one go
+
+**Node graph**
+- Non-destructive node graph with a large image processing library: every step stays editable, without files in between
+- Subgraphs, recipes (saved groups of nodes), frames, and full undo
+- Bake a branch to pixels and unpack it again later
+- Data nodes that drive the parameters of several other nodes at once
+
+**Astrophotography**
+- Stretches: MTF, GHS, asinh and masked stretch
+- Background extraction and neutralization, green noise removal (SCNR), noise reduction, deconvolution and cosmetic correction
+- Star detection, star masks, star reduction, synthetic stars and diffraction spikes
+- Star removal through a separate StarNet++ installation
+
+**General editing**
+- Levels, curves, HSL, hue curves, color balance, selective color, white balance and LUTs
+- Masks by brightness, color, gradient or stars
+- Sharpening, blurs, local contrast, HDR, dehaze, retouching, lens corrections, crop and transform
+- Pixel Math for formulas of your own
+
+**Viewing**
+- Live histograms in the tools, plus waveform, RGB parade, vectorscope and image statistics
+- A/B comparison, view of a region, mask overlay, and an automatic stretch for viewing linear data
+- GPU processing in 32-bit float
+
+**Files**
+- Opens TIFF, FITS, PNG, JPG and DNG; writes TIFF, FITS, PNG and JPG
+- Reads and embeds color profiles (sRGB, Display P3, Adobe RGB), and carries EXIF and FITS metadata over, with or without the location
+
+**Customizing**
+- Editable keyboard shortcuts, two layouts, pop-out panels and a command console
+- Documentation for writing your own nodes
+
+**Not included**
+- Stacking, alignment and plate solving: start from stacked images, and align them to each other before you combine them
+
 ## AI disclosure
 
 While I know some programming, I could not have built something of this scale to the quality I want on my own, so this beta has been built entirely with artificial intelligence, using Claude Code. Because of that, and because development has moved so quickly, the software is very much an early beta, and I expect a good handful of quirks I haven't run into in testing yet.
