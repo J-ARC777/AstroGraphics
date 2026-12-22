@@ -279,6 +279,8 @@ pub struct Graph {
     edge: Option<(Pos2, [bool; 2])>,
     /// The box adds to what is selected.
     more: bool,
+    /// The box is drawn with the right button, and its menu comes when that is let go.
+    ask: bool,
     /// Why letting go of a wire did nothing. The app takes it.
     pub note: Option<String>,
 }
@@ -347,6 +349,7 @@ impl Graph {
             menu: (Pos2::ZERO, None),
             edge: None,
             more: false,
+            ask: false,
             note: None,
         }
     }
@@ -931,16 +934,20 @@ impl Graph {
         by
     }
 
+    /// The button that holds what is being dragged.
+    fn button(&self) -> PointerButton {
+        if self.ask { PointerButton::Secondary } else { PointerButton::Primary }
+    }
+
     /// Moves the graph while something is held at an edge of the canvas.
     fn pan_at_edge(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) {
         let (at, busy, turning, dt) = ui.input(|i| {
             let p = &i.pointer;
-            let turning = p.secondary_down() || p.middle_down();
-            (p.latest_pos(), p.any_down() || p.any_released(), turning, i.stable_dt.min(0.05))
+            (p.latest_pos(), p.any_down() || p.any_released(), p.middle_down(), i.stable_dt.min(0.05))
         });
         let held = self.drag.is_some() && !self.carried;
         let at = if held {
-            resp.interact_pointer_pos().filter(|_| resp.dragged_by(PointerButton::Primary))
+            resp.interact_pointer_pos().filter(|_| resp.dragged_by(self.button()))
         } else if self.carried || self.ghost.is_some() {
             // Nothing is pressed: the pointer may go to a menu, or rest anywhere. So this ends with the canvas,
             // and where no node is in sight any more.
@@ -970,8 +977,10 @@ impl Graph {
             self.zoom = (rect.width() / b.width()).min(rect.height() / b.height()).clamp(0.1, 1.0);
             self.pan = (rect.size() - b.size() * self.zoom) * 0.5 - b.min.to_vec2() * self.zoom;
         }
-        // The right or the middle button moves the graph, whatever is under the mouse.
-        if [PointerButton::Secondary, PointerButton::Middle].iter().any(|b| resp.dragged_by(*b)) {
+        // The middle button moves the graph, whatever is under the mouse, and the left one where nothing is.
+        if resp.dragged_by(PointerButton::Middle)
+            || resp.dragged_by(PointerButton::Primary) && self.drag.is_none() && !resp.drag_started()
+        {
             self.pan += resp.drag_delta();
             self.fit = false;
         }
@@ -1034,15 +1043,22 @@ impl Graph {
                 return edits;
             }
         }
-        let left = PointerButton::Primary;
-        if resp.drag_started_by(left) && self.ghost.is_none() && !carried {
+        self.ask =
+            resp.drag_started_by(PointerButton::Secondary) || self.ask && (resp.dragged() || resp.drag_stopped());
+        let button = self.button();
+        if resp.drag_started_by(button) && self.ghost.is_none() && !carried {
             let press = ui.input(|i| i.pointer.press_origin());
             self.more = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             self.drag = press.map(to_graph).and_then(|p| match self.begin_drag(p) {
+                _ if self.ask => Some(Drag::Box(p)),
                 None if self.more => Some(Drag::Box(p)),
-                None => self.grab_run(p).or(Some(Drag::Box(p))),
+                None => self.grab_run(p),
                 some => some,
             });
+            if self.drag.is_none() {
+                self.pan += resp.drag_delta();
+                self.fit = false;
+            }
             if let (Some(Drag::Node(id, _)), Some(p)) = (self.drag, press.map(to_graph)) {
                 if !self.selection().contains(&id) {
                     self.select(Some(id));
@@ -1109,7 +1125,7 @@ impl Graph {
         }
         // Alt moves nodes freely, off the grid.
         let free = ui.input(|i| i.modifiers.alt);
-        if resp.dragged_by(left) {
+        if resp.dragged_by(button) {
             match (self.drag, pointer) {
                 (Some(Drag::Node(id, hold)), Some(p)) => {
                     self.fit = false; // or the canvas would move under the pointer
@@ -1160,16 +1176,17 @@ impl Graph {
         {
             let n = &self.nodes[i];
             self.splice = self.wire_under(n, p - hold - n.pos, p);
-            if resp.drag_stopped_by(left)
+            if resp.drag_stopped_by(button)
                 && let Some(w) = self.splice.map(|s| &self.wires[s])
             {
                 let (from, to) = (self.nodes[w.from].id, self.nodes[w.to].id);
                 edits.push(Edit::Splice { id, from, to, input: w.input });
             }
         }
+        let mut boxed = false;
         let put_down = carried && resp.clicked();
-        self.carried &= !(put_down || resp.drag_stopped_by(left));
-        if (resp.drag_stopped_by(left) || put_down)
+        self.carried &= !(put_down || resp.drag_stopped_by(button));
+        if (resp.drag_stopped_by(button) || put_down)
             && let (Some(drag), Some(p)) = (self.drag.take(), pointer)
         {
             if let Drag::Box(from) = drag {
@@ -1179,9 +1196,13 @@ impl Graph {
                     |n: &&Node| if n.is_frame() { area.contains_rect(n.rect()) } else { area.intersects(n.rect()) };
                 let inside = self.nodes.iter().filter(hit).map(|n| n.id);
                 let inside: Vec<_> = inside.collect();
+                let some = !inside.is_empty();
                 let keep = if self.more { self.selection() } else { vec![] };
                 self.select_all(inside.into_iter().chain(keep));
                 self.lead(p);
+                if let Some(hit) = self.selected.filter(|_| self.ask && some) {
+                    (self.menu, boxed) = ((p, Some(hit)), true);
+                }
             }
             if let Some(from) = self.data_wire(drag) {
                 let to = self.takes_data(p);
@@ -1206,7 +1227,7 @@ impl Graph {
                 self.select(hit);
             }
         }
-        let opens = resp.secondary_clicked().then_some(egui::SetOpenCommand::Bool(true));
+        let opens = (resp.secondary_clicked() || boxed).then_some(egui::SetOpenCommand::Bool(true));
         egui::Popup::menu(&resp).id(resp.id.with("menu")).open_memory(opens).at_pointer_fixed().show(|ui| {
             let (pos, node) = self.menu;
             let all = self.selection();
@@ -2055,6 +2076,45 @@ mod tests {
         assert!(run(&[start, pos2(108.0, 300.0)]).x > 0.0);
         assert!(run(&[start, middle, start]).x > 0.0);
         assert!(run(&[start, pos2(120.0, 495.0)]).y < 0.0, "the other direction is free");
+    }
+
+    #[test]
+    fn the_left_button_moves_the_graph_and_the_right_one_draws_a_box() {
+        use PointerButton::*;
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        // One node at 300 to 500 across, and a drag from one place to another.
+        let drag = |button, [from, to]: [Pos2; 2], shift: bool| {
+            let mut g = Graph::demo();
+            g.nodes.truncate(1);
+            (g.wires, g.links) = (vec![], vec![]);
+            (g.fit, g.zoom, g.pan, g.nodes[0].pos) = (false, 1.0, Vec2::ZERO, pos2(300.0, 300.0));
+            g.select(None);
+            let ctx = egui::Context::default();
+            crate::application::ui::theme::apply(&ctx);
+            let modifiers = egui::Modifiers { shift, ..Default::default() };
+            let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers };
+            let steps = [0.0, 0.1, 0.5, 1.0, 1.0].map(|t| egui::Event::PointerMoved(from.lerp(to, t)));
+            let steps = [steps[0].clone(), press(from, true)].into_iter().chain(steps[1..].to_vec());
+            let mut edits = vec![];
+            for event in steps.chain([press(to, false)]) {
+                let events = vec![egui::Event::ModifiersChanged(modifiers), event];
+                let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
+                let _ = ctx.run_ui(input, |ui| edits.extend(g.ui(ui)));
+            }
+            let menu = egui::Popup::is_any_open(&ctx);
+            (g.pan, g.selection().len(), menu, edits.len())
+        };
+        let (empty, node) = (pos2(150.0, 200.0), pos2(400.0, 340.0));
+        let (over, far) = (pos2(420.0, 420.0), pos2(200.0, 260.0));
+        let by = |[a, b]: [Pos2; 2]| b - a;
+        assert_eq!(drag(Primary, [empty, over], false), (by([empty, over]), 0, false, 0), "left moves the graph");
+        assert_eq!(drag(Primary, [empty, pos2(998.0, 200.0)], false).0.x, 848.0, "and has no edge that pushes");
+        assert_eq!(drag(Primary, [empty, over], true), (Vec2::ZERO, 1, false, 0), "with Shift it selects");
+        assert_eq!(drag(Secondary, [empty, over], false), (Vec2::ZERO, 1, true, 0), "right selects and asks");
+        assert_eq!(drag(Secondary, [empty, far], false), (Vec2::ZERO, 0, false, 0), "nothing in the box, no menu");
+        let (pan, _, _, moves) = drag(Primary, [node, over], false);
+        assert!(pan == Vec2::ZERO && moves > 0, "left moves a node");
+        assert_eq!(drag(Middle, [node, over], false), (by([node, over]), 0, false, 0), "middle moves the graph");
     }
 
     #[test]
