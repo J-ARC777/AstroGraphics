@@ -377,11 +377,12 @@ impl Kind {
         matches!(self.spec().inputs, [Ty::Image, Ty::Mask, ..])
     }
 
-    /// Can show its effect inside a region, over its own input.
+    /// Can show its effect inside a region, over its own input. A mask made from an image shows over that image.
     pub fn previews(self) -> bool {
-        // A region over the input makes no sense where the pixels moved.
+        // A region over the input makes no sense where the pixels moved, or where the input is no picture.
+        let pictures = matches!(self.spec().inputs.first(), Some(Ty::Image | Ty::Mask));
         let masks = self.spec().inputs.first() == Some(&Ty::Mask);
-        (self.class() == Class::Live || masks) && !self.moves_pixels()
+        (self.class() == Class::Live || self.class() == Class::Mask && pictures || masks) && !self.moves_pixels()
     }
 }
 
