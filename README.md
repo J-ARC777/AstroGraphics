@@ -10,6 +10,43 @@ With AstroGraphics you can take an image from a linear stack all the way to a fi
 
 As an amateur astrophotographer with a general interest in understanding image processing better, this is essentially my dream open-source image processing playground.
 
+## Features
+
+**Node graph**
+- Non-destructive: every step stays editable, and results in between are kept in memory instead of files
+- Subgraphs, recipes (saved groups of nodes), frames, and full undo
+- Bake a branch to pixels and unpack it again later
+- Data nodes that drive the parameters of several other nodes at once
+
+**Astrophotography**
+- Stretches: MTF, GHS, asinh and masked stretch
+- Background extraction and neutralization, green noise removal (SCNR), noise reduction, deconvolution and cosmetic correction
+- Star detection, star masks, star reduction, synthetic stars and diffraction spikes
+- Synthetic luminance and channel combination, for example for narrowband data
+- Star removal through a separate StarNet++ installation
+
+**General editing**
+- Levels, curves, HSL, hue curves, color balance, selective color, white balance and LUTs
+- Layer merging with blend modes, and masks by brightness, color, gradient or stars
+- Sharpening, blurs, local contrast, HDR, dehaze, retouching, lens corrections, crop and transform
+- Pixel Math for formulas of your own
+
+**Viewing**
+- Live histograms in the tools, plus waveform, RGB parade, vectorscope and image statistics
+- A/B comparison, view of a region, mask overlay, and an automatic stretch for viewing linear data
+- GPU processing in 32-bit float
+
+**Files**
+- Opens TIFF, FITS, PNG, JPG and DNG; writes TIFF, FITS, PNG and JPG
+- Reads and embeds color profiles (sRGB, Display P3, Adobe RGB), and carries EXIF and FITS metadata over, with or without the location
+- Image sequences: one graph for a whole folder
+
+**Customizing**
+- Editable keyboard shortcuts, two layouts, pop-out panels and a command console
+- Documentation for writing your own nodes
+
+AstroGraphics does not stack, align or plate solve images. It starts from a stacked image.
+
 ## AI disclosure
 
 While I know some programming, I could not have built something of this scale to the quality I want on my own, so this beta has been built entirely with artificial intelligence, using Claude Code. Because of that, and because development has moved so quickly, the software is very much an early beta, and I expect a good handful of quirks I haven't run into in testing yet.
