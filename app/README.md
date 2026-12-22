@@ -22,8 +22,9 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 
 ## Use
 
-- Panels follow the window's size and keep the share you drag them to. Ctrl++, Ctrl+- and Ctrl+0 change the size of the
-  whole interface (Window menu), and the app remembers it. It starts at 87 % of the design.
+- Panels follow the window's size and keep the share you drag them to. The filmstrip and the properties go as
+  wide as you pull them, until the room between them is too small for the graph. Ctrl++, Ctrl+- and Ctrl+0 change
+  the size of the whole interface (Window menu), and the app remembers it. It starts at 87 % of the design.
 - Drop an image on the window or press Ctrl+O. It gets a subgraph of its own, named after the file, and that opens.
   The main graph shows one node per image. Dropping an image that is already there opens its subgraph again.
 - A new project is empty. Press Tab over the graph to add nodes, or drop an image there.

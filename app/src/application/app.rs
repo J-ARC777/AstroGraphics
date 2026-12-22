@@ -1952,7 +1952,12 @@ impl eframe::App for App {
             return self.ask_about_changes(&ctx);
         }
         let window = ui.available_size();
+        let right = self.show[1] || self.show[3] || self.settings.graph_first && self.graph_only.is_none();
+        let sides = [self.show[0], right];
         self.sizes.follow(window);
+        if sides != std::mem::replace(&mut self.sizes.sides, sides) {
+            self.sizes.set = 2; // so that both fit
+        }
         Panel::top("menu").exact_size(26.0).frame(bar(BG)).show(ui, |ui| self.menu_bar(ui));
         Panel::bottom("status").exact_size(24.0).frame(bar(PANEL)).show(ui, |ui| self.status_bar(ui));
         if self.settings.graph_first {
