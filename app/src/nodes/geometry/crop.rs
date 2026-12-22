@@ -4,8 +4,9 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "CROP",
     group: "GEOMETRY",
-    about: "Cuts the image to a rectangle, of any shape or with a ratio of width to height.",
-    words: "geometry frame trim aspect ratio square",
+    about: "Cuts the image to a rectangle, of any shape or with a ratio of width to height. Turn swaps the two, for a \
+            picture that stands instead of one that lies.",
+    words: "geometry frame trim aspect ratio square portrait landscape preset",
     inputs: &[Ty::Image],
     params: &[
         float("left", 0.0, 1.0, 0.0, 4),
@@ -13,9 +14,11 @@ pub const NODE: Spec = Spec {
         float("right", 0.0, 1.0, 1.0, 4),
         float("bottom", 0.0, 1.0, 1.0, 4),
         choice("ratio", RATIOS),
+        choice("turn", OFF_ON),
     ],
     work: Work::Geometry(warp),
     panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
+    offers: Some(|n, param, _| param != 5 || !matches!(RATIOS[n.choice(4)], "Free" | "1:1")),
     ..OP
 };
 
@@ -23,14 +26,15 @@ const RATIOS: &[&str] = &["Free", "Original", "1:1", "5:4", "4:3", "3:2", "16:9"
 
 /// Width by height of the frame as parts of the image's own, if it is to have a ratio.
 fn ratio(n: &Node, aspect: f32) -> Option<f32> {
-    match RATIOS[n.choice(4)] {
-        "Free" => None,
-        "Original" => Some(1.0),
+    let shape = match RATIOS[n.choice(4)] {
+        "Free" => return None,
+        "Original" => aspect,
         text => {
             let (w, h) = text.split_once(':')?;
-            Some(w.parse::<f32>().ok()? / h.parse::<f32>().ok()? / aspect)
+            w.parse::<f32>().ok()? / h.parse::<f32>().ok()?
         }
-    }
+    };
+    Some(if n.choice(5) == 1 { 1.0 / shape } else { shape } / aspect)
 }
 
 /// Left, top, right and bottom. With a ratio, the largest frame of that shape in the middle of what the sides say.
@@ -123,6 +127,18 @@ mod tests {
         near(moved(n, None, 0, [0.8, -0.5]), &[(0, 0.59), (1, 0.0)]);
         near(moved(n, None, 5, [3.0, 0.5]), &[(2, 1.0)]);
         near(moved(n, None, 8, [1.0, 1.0]), &[(0, 0.6), (1, 0.4), (2, 1.0), (3, 1.0)]);
+    }
+
+    #[test]
+    fn a_ratio_turns() {
+        let mut n = Node::new(Kind::Crop, "C".into(), Default::default());
+        for (name, want) in [("Original", [800, 1200]), ("16:9", [800, 1422]), ("1:1", [800, 800])] {
+            n.params[4] = Value::Choice(RATIOS.iter().position(|r| *r == name).unwrap());
+            n.params[5] = Value::Choice(1);
+            let [w, h] = warp(&n, [1800, 1200]).size;
+            assert!((w as f32 / h as f32 / (want[0] as f32 / want[1] as f32) - 1.0).abs() < 0.01, "{name}: {w} {h}");
+            assert_eq!(h, 1200, "{name}");
+        }
     }
 
     #[test]

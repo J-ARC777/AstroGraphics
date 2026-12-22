@@ -163,6 +163,8 @@ pub struct App {
     search: Option<Search>,
     /// What the headers of the files in the graph say. `None` while one is being read, or when it cannot be.
     files: HashMap<PathBuf, Option<image_io::Info>>,
+    /// What the files say about their images: names and values.
+    said: HashMap<PathBuf, Vec<(String, String)>>,
     /// Channels of every node in the flat graph that is seen, where they are known.
     channels: HashMap<NodeId, u32>,
     /// The same for the bit depth of the files they come from.
@@ -291,7 +293,7 @@ enum Done {
     Lists(Sweep),
     Dismissed,
     Listed(Vec<PathBuf>),
-    Info(PathBuf, Option<image_io::Info>),
+    Info(PathBuf, Option<image_io::Info>, Vec<(String, String)>),
     StarNet(Option<starnet::Program>),
     Saved(PathBuf, Doc),
     Loaded(PathBuf, Doc),
@@ -432,6 +434,7 @@ impl App {
             title: String::new(),
             search: None,
             files: HashMap::new(),
+            said: HashMap::new(),
             channels: HashMap::new(),
             depths: HashMap::new(),
             took: HashMap::new(),
@@ -583,7 +586,8 @@ impl App {
             self.files.insert(path.clone(), None);
             self.background(ctx, move || {
                 let info = image_io::info(&path).ok();
-                Done::Info(path, info)
+                let said = crate::application::io::meta::read(&path).list();
+                Done::Info(path, info, said)
             });
         }
     }

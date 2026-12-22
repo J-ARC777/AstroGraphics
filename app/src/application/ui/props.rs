@@ -60,7 +60,8 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     for (i, value) in n.params.iter().enumerate() {
         // A dot takes what it gets, and a frame has its size from its corner.
         let own = n.kind == Kind::Dot || n.kind == Kind::Frame && i < 2;
-        if own || shown.as_ref().is_some_and(|s| !s.contains(&i)) {
+        let offers = |option| n.kind.spec().offers.is_none_or(|f| f(n, i, option));
+        if own || !offers(None) || shown.as_ref().is_some_and(|s| !s.contains(&i)) {
             continue;
         }
         let p = n.param(i);
@@ -140,7 +141,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                         .truncate()
                         .selected_text(options[*v])
                         .show_ui(ui, |ui| {
-                            for (k, o) in options.iter().enumerate() {
+                            for (k, o) in options.iter().enumerate().filter(|(k, _)| offers(Some(*k))) {
                                 ui.selectable_value(&mut pick, k, *o);
                             }
                         });

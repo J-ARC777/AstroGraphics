@@ -9,7 +9,7 @@ use egui::{Pos2, Vec2, pos2, vec2};
 use crate::application::graph::data::{Bind, MIX};
 use crate::application::graph::expr::Program;
 use crate::application::graph::merge::Group;
-use crate::application::io::image_io::is_image;
+use crate::application::io::image_io::{Format, is_image};
 pub use crate::application::params::{Param, ParamKind, Value};
 pub use crate::application::spec::GROUPS;
 use crate::application::spec::{Class, Ty, Work};
@@ -18,7 +18,7 @@ pub use crate::nodes::{KINDS, Kind};
 pub type NodeId = u32;
 
 pub const MAX_ROWS: usize = 4;
-pub const DEPTHS: &[&str] = &["As source", "32F", "16", "8"];
+pub const DEPTHS: &[&str] = &["As source", "32F", "16", "8", "32"];
 
 /// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
 pub fn plain(name: &str) -> String {
@@ -232,6 +232,14 @@ impl Node {
             Some(Value::Choice(c)) => *c,
             _ => 0,
         }
+    }
+    /// Whether a Read File node leaves the numbers of a file with a color profile as they are.
+    pub fn raw_colors(&self) -> bool {
+        self.kind == Kind::Read && self.choice(3) == 1
+    }
+    /// The kind of file that a Write node makes under this name.
+    pub fn format(&self, name: &Path) -> Format {
+        Format::chosen(self.choice(3)).or(Format::of(name)).unwrap_or(Format::Tiff)
     }
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
@@ -1562,16 +1570,38 @@ pub fn target(doc: &Doc, id: NodeId) -> Option<PathBuf> {
     let n = doc.nodes.get(&id)?;
     let folder = n.path();
     if folder.as_os_str().is_empty() || is_image(folder) {
-        return Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
+        let fits = |f: PathBuf| if is_image(&f) { f.with_extension(n.format(&f).ending()) } else { f };
+        let given = Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
+        return if n.choice(3) == 0 { given } else { given.map(fits) };
     }
     let mut name = match &n.params[1] {
         Value::Expr(s) if !s.trim().is_empty() => s.trim().to_owned(),
         _ => default_name(doc, id),
     };
-    if !is_image(Path::new(&name)) {
-        name += ".tif";
+    let format = n.format(Path::new(&name));
+    if Format::of(Path::new(&name)) != Some(format) {
+        // Another ending of an image gives way, and anything else with a dot is part of the name.
+        if is_image(Path::new(&name)) {
+            name.truncate(name.rfind('.').unwrap_or(name.len()));
+        }
+        name = format!("{name}.{}", format.ending());
     }
     Some(folder.components().collect::<PathBuf>().join(name))
+}
+
+/// The file whose metadata an exported one gets, which is that nearest to the node, and whether something on
+/// the way moves the pixels.
+pub fn heritage(doc: &Doc, id: NodeId) -> (Option<PathBuf>, bool) {
+    let from = sources(doc, id).into_iter().next();
+    let (mut seen, mut todo, mut moved) = (std::collections::HashSet::new(), vec![(doc, id)], false);
+    while let Some((doc, id)) = todo.pop() {
+        let Some((doc, id, n)) = follow(doc, id, false) else { continue };
+        if seen.insert((std::ptr::from_ref(doc), id)) {
+            moved |= matches!(n.kind.spec().work, crate::application::spec::Work::Geometry(_));
+            todo.extend(n.inputs.iter().flatten().map(|i| (doc, *i)));
+        }
+    }
+    (from, moved)
 }
 
 /// What a file is called when nobody names it: `m42_edit` for a graph that reads `m42.fits`.
@@ -1783,6 +1813,7 @@ impl<'a> Keys<'a> {
         let (kind, count) = if n.kind.reads() { (Kind::Read, 1) } else { (n.kind, n.params.len()) };
         kind.hash(&mut h);
         n.bayer().hash(&mut h);
+        n.raw_colors().hash(&mut h);
         for p in &n.params[..count] {
             match p {
                 Value::Float(v) => v.to_bits().hash(&mut h),

@@ -9,18 +9,19 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-buffer-io.html">BUFFER / IO</a></nav>
 <h1>READ FILE</h1>
-<p>Loads a TIFF, FITS, PNG or JPG image. Debayer turns a raw one-channel color sensor image into colors as it loads (bilinear), with the pattern of the camera.</p>
+<p>Loads a TIFF, FITS, PNG or JPG image. Debayer turns a raw one-channel color sensor image into colors as it loads (bilinear), with the pattern of the camera. An image with a color profile comes in with the colors of sRGB, and keeps its tones. A profile set to Ignore leaves its numbers as they are.</p>
 <dl>
 <dt>Console name</dt><dd><code>read_file</code></dd>
 <dt>In</dt><dd>none</dd>
 <dt>Out</dt><dd>image, with the channels of its input</dd>
-<dt>Search words</dt><dd>open load import file debayer bayer cfa raw demosaic</dd>
+<dt>Search words</dt><dd>open load import file debayer bayer cfa raw demosaic icc color profile exif metadata</dd>
 </dl>
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
 <tr><td><code>file</code></td><td>a file to read</td></tr>
 <tr><td><code>data</code></td><td>Auto / Linear / Normalized; default auto</td></tr>
 <tr><td><code>debayer</code></td><td>Off / RGGB / BGGR / GRBG / GBRG; default off</td></tr>
+<tr><td><code>profile</code></td><td>Convert / Ignore; default convert</td></tr>
 </table>
 <nav class="steps"><a class="next" href="read_sequence.html">READ SEQUENCE →</a></nav>
 </body>

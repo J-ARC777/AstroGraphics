@@ -3,6 +3,9 @@ use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use eframe::wgpu;
+
+use crate::application::io::color;
+use crate::application::io::meta::Meta;
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
@@ -277,6 +280,14 @@ impl Planes {
 
 /// An image whose longest side has at most `most` pixels, each the mean of those that it stands for.
 pub fn small(path: &Path, most: u32) -> Result<Planes, String> {
+    let mut planes = small_as_stored(path, most)?;
+    if let Some(icc) = crate::application::io::meta::read(path).icc {
+        color::to_working(&mut planes, &icc);
+    }
+    Ok(planes)
+}
+
+fn small_as_stored(path: &Path, most: u32) -> Result<Planes, String> {
     let go = |_: f32| Ok(());
     if has_extension(path, FITS) {
         let (_, info, _) = open_fits(path)?;
@@ -324,6 +335,73 @@ pub const FITS: &[&str] = &["fits", "fit", "fts"];
 pub const PNG: &[&str] = &["png"];
 pub const JPG: &[&str] = &["jpg", "jpeg"];
 
+/// The kinds of files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Tiff,
+    Fits,
+    Png,
+    Jpg,
+}
+
+/// What a Write node offers: the kind that the name asks for, or one of these whatever the name says.
+pub const FORMATS: &[&str] = &["By name", "TIFF", "FITS", "PNG", "JPG"];
+
+impl Format {
+    pub fn of(path: &Path) -> Option<Self> {
+        let all = [(TIFF, Self::Tiff), (FITS, Self::Fits), (PNG, Self::Png), (JPG, Self::Jpg)];
+        all.into_iter().find(|(e, _)| has_extension(path, e)).map(|(_, f)| f)
+    }
+    /// One of [`FORMATS`], and none for the first.
+    pub fn chosen(i: usize) -> Option<Self> {
+        [None, Some(Self::Tiff), Some(Self::Fits), Some(Self::Png), Some(Self::Jpg)][i]
+    }
+    pub fn ending(self) -> &'static str {
+        match self {
+            Self::Tiff => "tif",
+            Self::Fits => "fits",
+            Self::Png => "png",
+            Self::Jpg => "jpg",
+        }
+    }
+    /// The depth a file gets when this one is wanted. PNG has no floats, and JPG has 8 bits only. Large
+    /// integers are for FITS.
+    pub fn holds(self, depth: &'static str) -> &'static str {
+        match (self, depth) {
+            (Self::Jpg, _) | (_, "8") => "8",
+            (Self::Png, _) => "16",
+            (Self::Fits, d) => d,
+            (_, "32") => "32F",
+            (_, d) => d,
+        }
+    }
+}
+
+/// How TIFF files get smaller, without a loss.
+pub const COMPRESSIONS: &[&str] = &["None", "LZW", "Deflate"];
+
+/// How to write a file.
+pub struct Save<'a> {
+    /// "32F", "32", "16" or "8". The format makes the best of it, see [`Format::holds`].
+    pub depth: &'static str,
+    /// One of [`COMPRESSIONS`].
+    pub compression: usize,
+    /// Of a JPG, from 1 to 100.
+    pub quality: u8,
+    /// Which parts of a PNG are solid.
+    pub alpha: Option<Vec<f32>>,
+    pub profile: Option<Vec<u8>>,
+    /// Whether the colors are those of sRGB.
+    pub srgb: bool,
+    pub meta: Option<&'a Meta>,
+}
+
+impl Save<'_> {
+    pub fn plain(depth: &'static str) -> Self {
+        Save { depth, compression: 0, quality: 95, alpha: None, profile: None, srgb: true, meta: None }
+    }
+}
+
 /// Endings of all files that open.
 pub fn endings() -> Vec<&'static str> {
     [TIFF, FITS, PNG, JPG].concat()
@@ -333,14 +411,9 @@ pub fn is_image(p: &Path) -> bool {
     has_extension(p, &endings())
 }
 
-/// The depth a file gets when this one is wanted. PNG has no floats, and JPG has 8 bits only.
+/// The depth that a file with this name gets, see [`Format::holds`].
 pub fn holds(path: &Path, depth: &'static str) -> &'static str {
-    match depth {
-        _ if has_extension(path, JPG) => "8",
-        "8" => "8",
-        _ if has_extension(path, PNG) => "16",
-        d => d,
-    }
+    Format::of(path).map_or(depth, |f| f.holds(depth))
 }
 
 pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
@@ -371,6 +444,56 @@ fn open_photo(path: &Path) -> Result<(impl image::ImageDecoder, image::metadata:
     let channels = if color.has_color() { 3 } else { 1 };
     let depth = if color.bytes_per_pixel() / color.channel_count() > 1 { "16" } else { "8" };
     Ok((dec, turn, Info { size: [w, h], channels, depth, middle: None }))
+}
+
+/// EXIF and the color profile of a PNG or JPG, as they are in the file.
+pub fn photo_extras(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    use image::ImageDecoder;
+    let Ok((mut dec, ..)) = open_photo(path) else { return (None, None) };
+    (dec.exif_metadata().ok().flatten(), dec.icc_profile().ok().flatten())
+}
+
+/// The fourth channel of a file, which says how solid each pixel is.
+pub fn alpha(path: &Path) -> Option<([u32; 2], Vec<f32>)> {
+    if has_extension(path, TIFF) {
+        let (mut dec, info) = open_tiff(path).ok()?;
+        let samples = dec.colortype().ok()?.num_samples() as usize;
+        let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).ok()? == Some(2);
+        if planar || !matches!(samples, 2 | 4) {
+            return None;
+        }
+        let w = info.size[0] as usize;
+        let mut out = vec![1.0; w * info.size[1] as usize];
+        tiff_chunks(path, &|_| Ok(()), &mut |c| {
+            for (y, row) in c.values.chunks_exact(c.width * c.stride).take(c.height).enumerate() {
+                let at = (c.at[1] + y) * w + c.at[0];
+                let alpha = row.iter().skip(samples - 1).step_by(c.stride);
+                out[at..at + c.width].iter_mut().zip(alpha).for_each(|(o, v)| *o = *v);
+            }
+        })
+        .ok()?;
+        return Some((info.size, out));
+    }
+    if !has_extension(path, PNG) {
+        return None;
+    }
+    let (dec, turn, info) = open_photo(path).ok()?;
+    let mut img = image::DynamicImage::from_decoder(dec).ok()?;
+    if !img.color().has_alpha() {
+        return None;
+    }
+    img.apply_orientation(turn);
+    let all = img.into_rgba16();
+    Some((info.size, all.pixels().map(|p| p.0[3] as f32 / 65535.0).collect()))
+}
+
+/// Reads a file with the colors that the app works with, unless its profile is to be left alone.
+pub fn read_colors(path: &Path, keep: bool, report: Report) -> Result<Planes, String> {
+    let mut planes = read(path, report)?;
+    if !keep && let Some(icc) = crate::application::io::meta::read(path).icc {
+        color::to_working(&mut planes, &icc);
+    }
+    Ok(planes)
 }
 
 /// PNG and JPG, turned the way the camera was held.
@@ -470,9 +593,12 @@ pub fn list_folder(path: &Path) -> Vec<PathBuf> {
 
 const BLOCK: usize = 2880; // FITS files are made of blocks this long
 
-/// One FITS header: its keywords and values, as text.
-fn fits_header(f: &mut impl Read) -> Result<Vec<(String, String)>, String> {
-    let mut cards = vec![];
+/// Keywords and values.
+type Cards = Vec<(String, String)>;
+
+/// One FITS header: its keywords and values, as text, and all its lines as they are.
+fn fits_header(f: &mut impl Read) -> Result<(Cards, Vec<String>), String> {
+    let (mut cards, mut lines) = (vec![], vec![]);
     loop {
         let mut block = [0u8; BLOCK];
         f.read_exact(&mut block).map_err(|_| "the FITS header is cut short or has no image")?;
@@ -480,8 +606,9 @@ fn fits_header(f: &mut impl Read) -> Result<Vec<(String, String)>, String> {
             let card = String::from_utf8_lossy(card);
             let key = card.get(..8).unwrap_or("").trim().to_owned();
             if key == "END" {
-                return Ok(cards);
+                return Ok((cards, lines));
             }
+            lines.push(card.trim_end().to_owned());
             if let Some(v) = card.get(8..).and_then(|c| c.strip_prefix("= ")) {
                 let v = v.trim();
                 let v = match v.strip_prefix('\'') {
@@ -491,7 +618,7 @@ fn fits_header(f: &mut impl Read) -> Result<Vec<(String, String)>, String> {
                 cards.push((key, v.trim().to_owned()));
             }
         }
-        if cards.len() > 100_000 {
+        if lines.len() > 100_000 {
             return Err("the FITS header never ends".into());
         }
     }
@@ -504,6 +631,13 @@ struct Stored {
     scale: f64,
     /// FITS counts rows from the bottom unless the file says otherwise.
     top_down: bool,
+    /// The lines of the header.
+    lines: Vec<String>,
+}
+
+/// The lines of a FITS header, those that hold for the whole file first, and whether the rows go down.
+pub fn fits_cards(path: &Path) -> Option<(Vec<String>, bool)> {
+    open_fits(path).ok().map(|(_, _, s)| (s.lines, s.top_down))
 }
 
 impl Stored {
@@ -550,8 +684,11 @@ impl Stored {
 fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), String> {
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut f = BufReader::with_capacity(1 << 20, std::fs::File::open(path).map_err(|e| err(&e))?);
+    let mut lines: Vec<String> = vec![];
     for hdu in 0.. {
-        let cards = fits_header(&mut f).map_err(|e| err(&e))?;
+        let (cards, more) = fits_header(&mut f).map_err(|e| err(&e))?;
+        // Those of an image count more than what the file says before it. Tables in between are about themselves.
+        let first = hdu == 0;
         let text = |k: &str| cards.iter().find(|c| c.0 == k).map(|c| c.1.as_str());
         // Old writers use D for the exponent.
         let num = |k: &str, or: f64| text(k).map_or(Some(or), |v| v.replace('D', "E").parse::<f64>().ok());
@@ -568,6 +705,9 @@ fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), St
             return Err(err(&"compressed FITS is not supported yet"));
         }
         if axes.len() < 2 || table {
+            if first {
+                lines = more;
+            }
             let count = if axes.is_empty() { 0 } else { axes.iter().product::<u64>() };
             let size = (count + num("PCOUNT", 0.0).unwrap_or(0.0) as u64) * bytes;
             f.seek_relative(size.next_multiple_of(BLOCK as u64) as i64).map_err(|e| err(&e))?;
@@ -597,9 +737,14 @@ fn open_fits(path: &Path) -> Result<(BufReader<std::fs::File>, Info, Stored), St
             -32 => "32F",
             _ => "64F",
         };
+        let named =
+            |l: &String| l.get(..8).filter(|k| l.get(8..10) == Some("= ") && !k.trim().is_empty()).map(str::to_owned);
+        let new: std::collections::HashSet<_> = more.iter().filter_map(named).collect();
+        lines.retain(|l| named(l).is_none_or(|k| !new.contains(&k)));
+        lines.extend(more);
         let top_down = text("ROWORDER").is_some_and(|v| v.eq_ignore_ascii_case("TOP-DOWN"));
         let info = Info { size: [w as u32, h as u32], channels: channels as u32, depth, middle: None };
-        return Ok((f, info, Stored { bitpix, zero, scale, top_down }));
+        return Ok((f, info, Stored { bitpix, zero, scale, top_down, lines }));
     }
     unreachable!()
 }
@@ -636,20 +781,22 @@ pub fn read_fits(path: &Path, report: Report) -> Result<Planes, String> {
     Ok(Planes { size, data, depth })
 }
 
-/// Writes TIFF, FITS, PNG or JPG, by extension. `depth` is "32F", "16" or "8"; PNG and JPG make the best of
-/// it, see [`holds`]. Integers clamp and round;
+/// Writes TIFF, FITS, PNG or JPG, by extension, with nothing but the pixels. See [`save`].
+pub fn write(path: &Path, img: &Planes, depth: &'static str, report: Report) -> Result<(), String> {
+    save(path, img, &Save::plain(depth), report)
+}
+
+/// Writes TIFF, FITS, PNG or JPG, by extension. Integers clamp and round;
 /// floats are written as they are. The file appears under its name only once it is complete.
-pub fn write(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
-    if !is_image(path) {
+pub fn save(path: &Path, img: &Planes, how: &Save, report: Report) -> Result<(), String> {
+    let Some(format) = Format::of(path) else {
         return Err(format!("{}: use a .tif, .fits, .png or .jpg file name", path.display()));
-    }
+    };
     let part = path.with_added_extension(format!("{}.part", std::process::id()));
-    let result = if has_extension(path, FITS) {
-        write_fits(&part, img, depth, report)
-    } else if !has_extension(path, TIFF) {
-        write_photo(&part, img, has_extension(path, PNG), depth, report)
-    } else {
-        write_tiff(&part, img, depth, report)
+    let result = match format {
+        Format::Fits => write_fits(&part, img, how, report),
+        Format::Tiff => write_tiff(&part, img, how, report),
+        _ => write_photo(&part, img, format == Format::Png, how, report),
     };
     let result = result.and_then(|_| std::fs::rename(&part, path).map_err(|e| e.to_string()));
     if result.is_err() {
@@ -662,29 +809,63 @@ fn quantize(v: f32, max: f32) -> f32 {
     (v.clamp(0.0, 1.0) * max).round() // NaN becomes 0 in the integer cast
 }
 
-fn write_tiff(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
-    use tiff::encoder::{TiffEncoder, colortype as ct};
+fn write_tiff(path: &Path, img: &Planes, how: &Save, report: Report) -> Result<(), String> {
+    use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, colortype as ct};
+    let depth = Format::Tiff.holds(how.depth);
     let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
     let mut enc = TiffEncoder::new(&mut file).map_err(|e| e.to_string())?;
+    // Steps between neighbors pack better than the numbers do. The encoder knows them for integers only.
+    let steps = if depth == "32F" || how.compression == 0 { Predictor::None } else { Predictor::Horizontal };
+    enc = enc.with_predictor(steps).with_compression(match COMPRESSIONS[how.compression] {
+        "LZW" => Compression::Lzw,
+        "Deflate" => Compression::Deflate(DeflateLevel::Balanced),
+        _ => Compression::Uncompressed,
+    });
+    let extras = how.meta.map(|m| m.write_tiff(&mut enc, how.srgb)).transpose().map_err(|e| e.to_string())?;
     let [w, h] = img.size;
     let mono = img.data.len() == 1;
     macro_rules! save {
         ($color:ty, $convert:expr) => {{
             let convert = $convert;
             let mut out = enc.new_image::<$color>(w, h).map_err(|e| e.to_string())?;
-            let mut done = 0;
-            loop {
-                let n = out.next_strip_sample_count() as usize;
-                if n == 0 {
-                    break;
-                }
-                let c = img.data.len();
-                let strip: Vec<_> = (done..done + n).map(|i| convert(img.data[i % c][i / c])).collect();
-                out.write_strip(&strip).map_err(|e| e.to_string())?;
-                done += n;
-                report(done as f32 / (c * img.data[0].len()) as f32)?;
+            if let Some(d) = &extras {
+                out.encoder().extend_from(d);
             }
-            out.finish().map_err(|e| e.to_string())
+            if let Some(icc) = &how.profile {
+                let dir = out.encoder();
+                let entry = dir.write_entry_bytes(tiff::tags::Type::UNDEFINED, icc).map_err(|e| e.to_string())?;
+                let mut d = tiff::Directory::empty();
+                d.extend([(Tag::IccProfile, entry)]);
+                dir.extend_from(&d);
+            }
+            let c = img.data.len();
+            let total = c * img.data[0].len();
+            // The encoder compresses only what it gets in one piece. Strips of their own would be stored as they
+            // are, in a file that says otherwise.
+            if how.compression != 0 {
+                let mut all = Vec::with_capacity(total);
+                for (at, row) in (0..total).step_by(w as usize * c).enumerate() {
+                    all.extend((row..row + w as usize * c).map(|i| convert(img.data[i % c][i / c])));
+                    if at % 64 == 0 {
+                        report(row as f32 / total as f32 * 0.5)?;
+                    }
+                }
+                report(0.5)?;
+                out.write_data(&all).map_err(|e| e.to_string())
+            } else {
+                let mut done = 0;
+                loop {
+                    let n = out.next_strip_sample_count() as usize;
+                    if n == 0 {
+                        break;
+                    }
+                    let strip: Vec<_> = (done..done + n).map(|i| convert(img.data[i % c][i / c])).collect();
+                    out.write_strip(&strip).map_err(|e| e.to_string())?;
+                    done += n;
+                    report(done as f32 / total as f32)?;
+                }
+                out.finish().map_err(|e| e.to_string())
+            }
         }};
     }
     let saved: Result<(), String> = match (depth, mono) {
@@ -699,12 +880,23 @@ fn write_tiff(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<
     file.flush().map_err(|e| e.to_string()) // a full disk shows up here
 }
 
-fn write_photo(path: &Path, img: &Planes, png: bool, depth: &str, report: Report) -> Result<(), String> {
+fn write_photo(path: &Path, img: &Planes, png: bool, how: &Save, report: Report) -> Result<(), String> {
     use image::{ExtendedColorType as Color, ImageEncoder, codecs};
-    let err = |e: image::ImageError| e.to_string();
+    /// Puts the profile and EXIF in, and then the pixels.
+    fn finish(mut enc: impl ImageEncoder, how: &Save, px: &[u8], size: [u32; 2], color: Color) -> Result<(), String> {
+        if let Some(icc) = &how.profile {
+            enc.set_icc_profile(icc.clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(exif) = how.meta.and_then(|m| m.blob(how.srgb)) {
+            enc.set_exif_metadata(exif).map_err(|e| e.to_string())?;
+        }
+        enc.write_image(px, size[0], size[1], color).map_err(|e| e.to_string())
+    }
+    let depth = how.depth;
     let [w, h] = img.size;
     let mono = img.data.len() == 1;
-    let values = || (0..img.data[0].len()).flat_map(|i| img.data.iter().map(move |p| p[i]));
+    let alpha = how.alpha.as_ref().filter(|a| png && a.len() == img.data[0].len());
+    let values = || (0..img.data[0].len()).flat_map(|i| img.data.iter().chain(alpha).map(move |p| p[i]));
     let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
     if !png && w.max(h) > 65535 {
         return Err("a JPG cannot have more than 65535 pixels along a side".into());
@@ -713,24 +905,35 @@ fn write_photo(path: &Path, img: &Planes, png: bool, depth: &str, report: Report
         // The encoder takes words in the order of this computer.
         let words: Vec<u16> = values().map(|v| quantize(v, 65535.0) as u16).collect();
         report(0.3)?;
-        let color = if mono { Color::L16 } else { Color::Rgb16 };
-        let enc = codecs::png::PngEncoder::new(&mut file);
-        enc.write_image(bytemuck::cast_slice(&words), w, h, color).map_err(err)?;
+        let color = match (mono, alpha.is_some()) {
+            (true, false) => Color::L16,
+            (true, true) => Color::La16,
+            (false, false) => Color::Rgb16,
+            (false, true) => Color::Rgba16,
+        };
+        finish(codecs::png::PngEncoder::new(&mut file), how, bytemuck::cast_slice(&words), [w, h], color)?;
     } else {
         let bytes: Vec<u8> = values().map(|v| quantize(v, 255.0) as u8).collect();
         report(0.3)?;
-        let color = if mono { Color::L8 } else { Color::Rgb8 };
+        let color = match (mono, alpha.is_some()) {
+            (true, false) => Color::L8,
+            (true, true) => Color::La8,
+            (false, false) => Color::Rgb8,
+            (false, true) => Color::Rgba8,
+        };
         if png {
-            codecs::png::PngEncoder::new(&mut file).write_image(&bytes, w, h, color).map_err(err)?;
+            finish(codecs::png::PngEncoder::new(&mut file), how, &bytes, [w, h], color)?;
         } else {
-            codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95).write_image(&bytes, w, h, color).map_err(err)?;
+            let enc = codecs::jpeg::JpegEncoder::new_with_quality(&mut file, how.quality);
+            finish(enc, how, &bytes, [w, h], color)?;
         }
     }
     report(1.0)?;
     file.flush().map_err(|e| e.to_string())
 }
 
-fn write_fits(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<(), String> {
+fn write_fits(path: &Path, img: &Planes, how: &Save, report: Report) -> Result<(), String> {
+    let depth = how.depth;
     let mut f = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(|e| e.to_string())?);
     let [w, h] = img.size.map(|v| v as usize);
     let n = img.data.len();
@@ -744,8 +947,14 @@ fn write_fits(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<
     if depth == "16" {
         cards.extend([("BZERO", "32768".into()), ("BSCALE", "1".into())]); // unsigned 16-bit
     }
+    if depth == "32" {
+        cards.extend([("BZERO", "2147483648".into()), ("BSCALE", "1".into())]);
+    }
     let mut header: String = cards.iter().map(|(k, v)| format!("{:<80}", format!("{k:<8}= {v:>20}"))).collect();
-    header += &format!("{:<80}{:<80}", "ROWORDER= 'BOTTOM-UP'", "END");
+    header += &format!("{:<80}", "ROWORDER= 'BOTTOM-UP'");
+    let lines = how.meta.map(|m| m.for_fits()).unwrap_or_default();
+    lines.iter().filter(|l| l.is_ascii() && l.len() <= 80).for_each(|l| header += &format!("{l:<80}"));
+    header += &format!("{:<80}", "END");
     let size = header.len().next_multiple_of(BLOCK);
     let mut write = |b: &[u8]| f.write_all(b).map_err(|e| e.to_string());
     write(format!("{header:<size$}").as_bytes())?;
@@ -758,6 +967,10 @@ fn write_fits(path: &Path, img: &Planes, depth: &str, report: Report) -> Result<
                     .iter()
                     .flat_map(|v| ((quantize(*v, 65535.0) as u16) ^ 0x8000).to_be_bytes()) // minus BZERO
                     .collect(),
+                "32" => {
+                    let whole = |v: f32| (v.clamp(0.0, 1.0) as f64 * u32::MAX as f64).round() as u32;
+                    row.iter().flat_map(|v| (whole(*v) ^ 0x8000_0000).to_be_bytes()).collect()
+                }
                 _ => row.iter().map(|v| quantize(*v, 255.0) as u8).collect(),
             };
             write(&bytes)?;

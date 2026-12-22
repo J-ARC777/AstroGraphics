@@ -294,7 +294,8 @@ impl App {
             Done::Dismissed => self.after_save = None,
             Done::Listed(files) => self.folder.1 = files,
             Done::StarNet(found) => (self.starnet, self.starnet_sought) = (found, true),
-            Done::Info(path, info) => {
+            Done::Info(path, info, said) => {
+                self.said.insert(path.clone(), said);
                 self.files.insert(path, info);
                 self.foretell();
             }

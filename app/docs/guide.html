@@ -12,6 +12,7 @@
 <p>What each node does is in <a href="index.html">its own page</a>. The keys here are the ones the app comes with; F12 changes them.</p>
 <ul>
 <li><a href="#start">Opening and saving</a></li>
+<li><a href="#colors">Color profiles, metadata and formats</a></li>
 <li><a href="#graph">Adding and wiring nodes</a></li>
 <li><a href="#arrange">Moving, selecting and arranging</a></li>
 <li><a href="#viewing">Viewing the image</a></li>
@@ -37,6 +38,18 @@
 <li>Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else under the image's name with <code>_edit</code>. If there is such a file already, the new one gets a number.</li>
 <li>Ctrl+S saves a project (<code>.nodegraph</code>, a text file). Images are linked, not copied.</li>
 <li>Ctrl+, opens the preferences. File &gt; Open recent has the last ten projects.</li>
+</ul>
+
+<h2 id="colors">Color profiles, metadata and formats</h2>
+<ul>
+<li>The app works with the colors of sRGB. Read File converts an image with another color profile, such as Display P3 or Adobe RGB, as it loads. Colors outside sRGB are kept, as numbers below 0 or above 1. Linear images stay linear. Set profile to Ignore to take the numbers as they are.</li>
+<li>FITS files have no profile, and mono images are not converted.</li>
+<li>METADATA under Read File shows what the file says about the image: camera, lens, exposure and date, or the keywords of a FITS header.</li>
+<li>Write puts the metadata of the image that is nearest above it into the new file, also from FITS to a photo format and back as far as they have the same words. Without location leaves out where the picture was taken. None writes no metadata.</li>
+<li>Write shows the options of the format. <b>format</b> decides over the ending of the name; By name follows the ending.</li>
+<li>TIFF: 32F, 16 or 8 bits, and LZW or Deflate for smaller files without a loss. FITS: also 32-bit integers. PNG: 16 or 8 bits. JPG: quality.</li>
+<li>alpha on a PNG keeps the transparent parts of the source file, if nothing on the way moves the pixels.</li>
+<li>The profile of Write is that of the new file. sRGB is right for the web, and Linear sRGB for data that was not stretched.</li>
 </ul>
 
 <h2 id="graph">Adding and wiring nodes</h2>

@@ -9,18 +9,24 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-buffer-io.html">BUFFER / IO</a></nav>
 <h1>WRITE</h1>
-<p>Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT. It never writes over a file.</p>
+<p>Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT. It never writes over a file. The options are those of the format. Profile turns the colors into those of sRGB, Display P3 or Adobe RGB, and puts the profile into the file; Linear sRGB marks data that was not stretched. Metadata comes from the image that this one was made from.</p>
 <dl>
 <dt>Console name</dt><dd><code>write</code></dd>
 <dt>In</dt><dd>image</dd>
 <dt>Out</dt><dd>none</dd>
-<dt>Search words</dt><dd>save export output file</dd>
+<dt>Search words</dt><dd>save export output file jpeg quality compression lzw deflate alpha icc color profile exif metadata</dd>
 </dl>
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
 <tr><td><code>folder</code></td><td>a folder</td></tr>
 <tr><td><code>name</code></td><td>a file name</td></tr>
-<tr><td><code>depth</code></td><td>As source / 32F / 16 / 8; default as source</td></tr>
+<tr><td><code>depth</code></td><td>As source / 32F / 16 / 8 / 32; default as source</td></tr>
+<tr><td><code>format</code></td><td>By name / TIFF / FITS / PNG / JPG; default by name</td></tr>
+<tr><td><code>compress</code></td><td>None / LZW / Deflate; default none</td></tr>
+<tr><td><code>quality</code></td><td>1 to 100, default 95</td></tr>
+<tr><td><code>alpha</code></td><td>Drop / Keep; default drop</td></tr>
+<tr><td><code>profile</code></td><td>sRGB / Display P3 / Adobe RGB / Linear sRGB / None; default srgb</td></tr>
+<tr><td><code>metadata</code></td><td>Keep / Without location / None; default keep</td></tr>
 </table>
 <nav class="steps"><a href="output.html">← OUTPUT</a><a class="next" href="switch.html">SWITCH →</a></nav>
 </body>
