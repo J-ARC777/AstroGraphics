@@ -369,7 +369,7 @@ mod tests {
         {
             let d = open(file);
             assert_eq!((target(&d, 1), d.nodes[&1].depth(None)), (to.clone(), "16"), "{file}");
-            assert_eq!(d.nodes[&0].params, [Value::Path(dir().join("a.tif")), Value::Choice(0)]);
+            assert_eq!(d.nodes[&0].params, [Value::Path(dir().join("a.tif")), Value::Choice(0), Value::Choice(0)]);
             let again = from_text(&to_text(&d, &dir()), &dir()).unwrap();
             assert_eq!(target(&again, 1), to);
         }

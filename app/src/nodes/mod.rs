@@ -16,6 +16,7 @@ pub mod adjust {
     pub mod background;
     pub mod bit_depth;
     pub mod black_white;
+    pub mod calibrate;
     pub mod chromatic;
     pub mod clahe;
     pub mod color_balance;
@@ -37,8 +38,10 @@ pub mod adjust {
     pub mod retouch;
     pub mod saturation;
     pub mod scnr;
+    pub mod selective_color;
     pub mod shadows_highlights;
     pub mod threshold;
+    pub mod unpurple;
     pub mod vignette;
     pub mod white_balance;
 }
@@ -46,6 +49,7 @@ pub mod geometry {
     pub mod crop;
     pub mod resample;
     pub mod rotate;
+    pub mod transform;
 }
 pub mod filter {
     pub mod blur;
@@ -62,6 +66,7 @@ pub mod filter {
     pub mod pixelate;
     pub mod radial_blur;
     pub mod spikes;
+    pub mod star_reduction;
     pub mod starnet;
     pub mod surface_blur;
     pub mod synthetic_stars;
@@ -70,17 +75,21 @@ pub mod filter {
 }
 pub mod noise {
     pub mod add_noise;
+    pub mod banding;
+    pub mod cosmetic;
     pub mod denoise;
     pub mod median;
 }
 pub mod stretch {
     pub mod asinh;
     pub mod ghs;
+    pub mod masked_stretch;
     pub mod mtf;
 }
 pub mod channel {
     pub mod blend;
     pub mod combine;
+    pub mod constant;
     pub mod extract;
     pub mod lum_insert;
     pub mod mixer;
@@ -97,7 +106,9 @@ pub mod mask {
     pub mod star_mask;
 }
 pub mod analysis {
+    pub mod noise_estimate;
     pub mod stars;
+    pub mod statistics;
 }
 pub mod data {
     pub mod bool;
@@ -155,6 +166,15 @@ nodes! {
     HueCurves = adjust::hue_curves,
     ColorBalance = adjust::color_balance,
     Scnr = adjust::scnr,
+    SelectiveColor = adjust::selective_color,
+    Unpurple = adjust::unpurple,
+    Calibrate = adjust::calibrate,
+    Transform = geometry::transform,
+    StarReduction = filter::star_reduction,
+    Banding = noise::banding,
+    Cosmetic = noise::cosmetic,
+    MaskedStretch = stretch::masked_stretch,
+    Constant = channel::constant,
     BlackWhite = adjust::black_white,
     Invert = adjust::invert,
     GradientMap = adjust::gradient_map,
@@ -211,6 +231,8 @@ nodes! {
     RadialGradient = mask::radial_gradient,
     ColorRange = mask::color_range,
     Stars = analysis::stars,
+    Statistics = analysis::statistics,
+    NoiseEstimate = analysis::noise_estimate,
     Float = data::float,
     Int = data::int,
     Bool = data::bool,

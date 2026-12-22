@@ -387,7 +387,7 @@ impl App {
             if node.kind == Kind::Sequence {
                 turn = self.about_sequence(ui, id);
             }
-            let key = matches!(node.kind, Kind::Background | Kind::Resample)
+            let key = matches!(node.kind, Kind::Background | Kind::Resample | Kind::Statistics | Kind::NoiseEstimate)
                 .then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
             // A baked node is an image. All it offers is the way back, and an update when it is out of date.

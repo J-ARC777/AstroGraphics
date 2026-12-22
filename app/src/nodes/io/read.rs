@@ -4,12 +4,18 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "READ FILE",
     group: "BUFFER / IO",
-    about: "Loads a TIFF, FITS, PNG or JPG image.",
-    words: "open load import file",
+    about: "Loads a TIFF, FITS, PNG or JPG image. Debayer turns a raw one-channel color sensor image into colors \
+            as it loads (bilinear), with the pattern of the camera.",
+    words: "open load import file debayer bayer cfa raw demosaic",
     class: Class::Buffer,
     inputs: &[],
     // The type says how to look at the image. It changes no pixel, so it is not in the cache key either.
-    params: &[param("file", ParamKind::Open), choice("data", &["Auto", "Linear", "Normalized"])],
+    // Bayer makes colors from a raw one-channel sensor image as it loads, so that every size has them.
+    params: &[
+        param("file", ParamKind::Open),
+        choice("data", &["Auto", "Linear", "Normalized"]),
+        choice("debayer", crate::application::io::image_io::BAYER),
+    ],
     work: Work::Read,
     ..OP
 };

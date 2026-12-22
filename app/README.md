@@ -12,14 +12,14 @@ REFERENCE window at that node (also Help > Node reference, or `node_reference` i
 | Group | Nodes |
 | --- | --- |
 | BUFFER / IO | Read File, Write, Switch, Input and Output (inside subgraphs) |
-| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold, Relight |
-| GEOMETRY | Crop, Rotate, Resample |
-| FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Normal Map, Pixelate, Synthetic Stars, Diffraction Spikes |
-| NOISE | Noise Reduction, Median, Add Noise |
-| STRETCH | MTF, GHS, Asinh |
-| CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Selective Color, Unpurple, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold, Relight, Calibrate |
+| GEOMETRY | Crop, Rotate, Resample, Transform |
+| FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Normal Map, Pixelate, Star Reduction, Synthetic Stars, Diffraction Spikes |
+| NOISE | Noise Reduction, Median, Cosmetic Correction, Banding Reduction, Add Noise |
+| STRETCH | MTF, GHS, Asinh, Masked Stretch |
+| CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert, Constant |
 | MASK | Star Mask, Luminance Mask, Combine Mask, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
-| ANALYSIS | Star Detect |
+| ANALYSIS | Star Detect, Statistics, Noise Estimate |
 | DATA | Float, Int, Bool, Enum, Vector, Color, Curve, Path |
 
 ## Use
@@ -33,6 +33,8 @@ REFERENCE window at that node (also Help > Node reference, or `node_reference` i
 - Read File shows what the file holds. Its "data" says whether that is linear, as from a camera, or normalized, so
   already stretched. Auto guesses: linear if the median brightness is below 0.1 and the file has more than 8 bits.
   This changes no pixel. On normalized images the viewer stays in LINEAR, and AUTOSTRETCH leaves them as they are.
+- Its "debayer" turns a raw one-channel color sensor image into colors as the file loads (bilinear), with the
+  camera's pattern (RGGB, BGGR, GRBG or GBRG). That happens before the previews are made, so they show colors too.
 - The viewer starts in LINEAR and shows the values as they are. Linear data is nearly black then, and a button in
   the viewer offers AUTOSTRETCH.
 - To read a file directly where you are, add a Read File node and press OPEN FILE.

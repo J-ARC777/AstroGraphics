@@ -2214,3 +2214,100 @@ fn blocks_are_means_and_flat() {
         }
     }
 }
+
+/// Selective Color changes only its group; Unpurple only the fringe around a bright spot.
+#[test]
+fn selective_color_and_unpurple_stay_in_their_place() {
+    let e = engine(1 << 30);
+    // Left half red, right half grey.
+    let (f, _) = painted("groups", [16, 8], 3, |c, x, _| if x < 8 { [0.8, 0.1, 0.1][c] } else { 0.5 });
+    let (d, id) = only(&f, Kind::SelectiveColor, &[("reds_cyan", F(0.5))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[0][2] < 0.6, "red loses red: {}", out.data[0][2]);
+    assert!((out.data[0][12] - 0.5).abs() < 0.03, "grey keeps it: {}", out.data[0][12]);
+    // A bright spot with a purple ring, and a purple area far away.
+    let (f, _) = painted("fringe", [64, 32], 3, |c, x, y| {
+        let r = ((x as f32 - 12.0).powi(2) + (y as f32 - 16.0).powi(2)).sqrt();
+        if r < 1.5 {
+            1.0
+        } else if r < 4.0 || x > 48 {
+            [0.3, 0.1, 0.4][c]
+        } else {
+            0.05
+        }
+    });
+    let (d, id) = only(&f, Kind::Unpurple, &[]);
+    let out = render(&e, &d, id).unwrap();
+    let at = |x: u32, y: u32, c: usize| out.data[c][(y * 64 + x) as usize];
+    assert!(at(15, 16, 2) < 0.25, "the fringe loses blue: {}", at(15, 16, 2));
+    assert!((at(56, 16, 2) - 0.4).abs() < 1e-4, "far away stays: {}", at(56, 16, 2));
+}
+
+/// Cosmetic Correction fixes the hot pixel only, Transform moves, Constant fills, Star Reduction leaves large
+/// shapes, and Banding Reduction smooths steps.
+#[test]
+fn the_new_single_image_nodes_do_their_work() {
+    let e = engine(1 << 30);
+    let base = |x: u32, y: u32| 0.2 + 0.01 * ((x * 3 + y * 5) % 7) as f32;
+    let (f, img) = painted("hot", [32, 32], 3, |_, x, y| if (x, y) == (10, 12) { 1.0 } else { base(x, y) });
+    let (d, id) = only(&f, Kind::Cosmetic, &[]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[0][12 * 32 + 10] < 0.3, "hot pixel: {}", out.data[0][12 * 32 + 10]);
+    let changed = (0..32 * 32).filter(|i| (out.data[1][*i] - img.data[1][*i]).abs() > 1e-6).count();
+    assert_eq!(changed, 1, "only the hot pixel changes");
+
+    let (d, id) = only(&f, Kind::Transform, &[("x", F(0.25))]);
+    let out = render(&e, &d, id).unwrap();
+    assert_eq!(out.size, [32, 32]);
+    assert_eq!(out.data[0][12 * 32 + 18], 1.0, "moved by a quarter of the width");
+
+    let (d, id) = only(&f, Kind::Constant, &[("red", F(0.1)), ("green", F(0.2)), ("blue", F(0.3))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[2].iter().all(|v| (v - 0.3).abs() < 1e-6));
+
+    // A star on the left and a large bright square on the right.
+    let (f, _) = painted("stars", [64, 32], 3, |_, x, y| {
+        let r = ((x as f32 - 12.0).powi(2) + (y as f32 - 16.0).powi(2)).sqrt();
+        if r < 2.5 {
+            0.9
+        } else if (40..60).contains(&x) && (6..26).contains(&y) {
+            0.6
+        } else {
+            0.1
+        }
+    });
+    let (d, id) = only(&f, Kind::StarReduction, &[("amount", F(1.0))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[0][16 * 64 + 14] < 0.5, "the star's edge goes: {}", out.data[0][16 * 64 + 14]);
+    assert!((out.data[0][16 * 64 + 50] - 0.6).abs() < 1e-5, "the square stays");
+
+    // Steps of 1/255 across.
+    let (f, img) = painted("steps", [64, 16], 3, |_, x, _| 0.3 + (x / 8) as f32 / 255.0);
+    let (d, id) = only(&f, Kind::Banding, &[("dither", F(0.0))]);
+    let out = render(&e, &d, id).unwrap();
+    let jump = |p: &Vec<f32>| (1..64).map(|x| (p[8 * 64 + x] - p[8 * 64 + x - 1]).abs()).fold(0.0f32, f32::max);
+    assert!(jump(&out.data[0]) < jump(&img.data[0]) * 0.5, "{} {}", jump(&out.data[0]), jump(&img.data[0]));
+}
+
+/// Calibrate takes the dark off and divides by the flat at its level; open inputs change nothing.
+#[test]
+fn calibrate_takes_dark_and_flat() {
+    let e = engine(1 << 30);
+    let (f, _) = painted("light", [16, 8], 3, |_, x, _| 0.3 + 0.01 * x as f32);
+    let (mut d, cal) = only(&f, Kind::Calibrate, &[]);
+    assert!((render(&e, &d, cal).unwrap().data[0][5] - 0.35).abs() < 1e-6, "nothing connected");
+    let add = |d: &mut Doc, kind: Kind, params: &[(usize, Value)]| {
+        let n = d.add(kind, Default::default());
+        let node = d.node_mut(n).unwrap();
+        node.inputs[0] = Some(0);
+        params.iter().for_each(|(i, v)| node.params[*i] = v.clone());
+        n
+    };
+    let dark = add(&mut d, Kind::Constant, &[(0, F(0.05)), (1, F(0.05)), (2, F(0.05))]);
+    let flat = add(&mut d, Kind::Constant, &[(0, F(0.25)), (1, F(0.25)), (2, F(0.25))]);
+    let node = d.node_mut(cal).unwrap();
+    (node.inputs[2], node.inputs[3]) = (Some(dark), Some(flat));
+    let out = render(&e, &d, cal).unwrap();
+    // (0.35 - 0.05) / 0.25 * 0.5
+    assert!((out.data[1][5] - 0.6).abs() < 1e-5, "{}", out.data[1][5]);
+}

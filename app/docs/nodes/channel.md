@@ -2,6 +2,21 @@
 
 [All nodes](README.md)
 
+## CONSTANT
+
+One color everywhere, at the size of its input, as a plate to blend over or a mask of one value. A mono input gives a mono image of the red value.
+
+- Console name: `constant`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Search words: solid fill color plate flat value
+
+| Parameter | Values |
+| --- | --- |
+| red | 0.000 to 1.000, default 0.500 |
+| green | 0.000 to 1.000, default 0.500 |
+| blue | 0.000 to 1.000, default 0.500 |
+
 ## LAYER MERGE
 
 Stacks layers on a base image: B lies over A, C over both. Each row has a blend mode, opacity and mask. Color takes the color of the layer and the brightness of what is below it.

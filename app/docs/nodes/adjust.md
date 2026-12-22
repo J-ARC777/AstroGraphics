@@ -311,6 +311,86 @@ Subtractive Chromatic Noise Reduction: removes a green or magenta cast.
 | limit | Average / Maximum; default average |
 | brightness | Keep / Change; default keep |
 
+## SELECTIVE COLOR
+
+Adds or takes away cyan, magenta, yellow and black in one group of colors at a time: reds to magentas, and whites, neutrals and blacks. The other colors stay.
+
+- Console name: `selective_color`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Works on colors: a mono image goes through unchanged.
+- Search words: cmyk color range print correct
+
+| Parameter | Values |
+| --- | --- |
+| reds_cyan | -1.00 to 1.00, default 0.00 |
+| reds_magenta | -1.00 to 1.00, default 0.00 |
+| reds_yellow | -1.00 to 1.00, default 0.00 |
+| reds_black | -1.00 to 1.00, default 0.00 |
+| yellows_cyan | -1.00 to 1.00, default 0.00 |
+| yellows_magenta | -1.00 to 1.00, default 0.00 |
+| yellows_yellow | -1.00 to 1.00, default 0.00 |
+| yellows_black | -1.00 to 1.00, default 0.00 |
+| greens_cyan | -1.00 to 1.00, default 0.00 |
+| greens_magenta | -1.00 to 1.00, default 0.00 |
+| greens_yellow | -1.00 to 1.00, default 0.00 |
+| greens_black | -1.00 to 1.00, default 0.00 |
+| cyans_cyan | -1.00 to 1.00, default 0.00 |
+| cyans_magenta | -1.00 to 1.00, default 0.00 |
+| cyans_yellow | -1.00 to 1.00, default 0.00 |
+| cyans_black | -1.00 to 1.00, default 0.00 |
+| blues_cyan | -1.00 to 1.00, default 0.00 |
+| blues_magenta | -1.00 to 1.00, default 0.00 |
+| blues_yellow | -1.00 to 1.00, default 0.00 |
+| blues_black | -1.00 to 1.00, default 0.00 |
+| magentas_cyan | -1.00 to 1.00, default 0.00 |
+| magentas_magenta | -1.00 to 1.00, default 0.00 |
+| magentas_yellow | -1.00 to 1.00, default 0.00 |
+| magentas_black | -1.00 to 1.00, default 0.00 |
+| whites_cyan | -1.00 to 1.00, default 0.00 |
+| whites_magenta | -1.00 to 1.00, default 0.00 |
+| whites_yellow | -1.00 to 1.00, default 0.00 |
+| whites_black | -1.00 to 1.00, default 0.00 |
+| neutrals_cyan | -1.00 to 1.00, default 0.00 |
+| neutrals_magenta | -1.00 to 1.00, default 0.00 |
+| neutrals_yellow | -1.00 to 1.00, default 0.00 |
+| neutrals_black | -1.00 to 1.00, default 0.00 |
+| blacks_cyan | -1.00 to 1.00, default 0.00 |
+| blacks_magenta | -1.00 to 1.00, default 0.00 |
+| blacks_yellow | -1.00 to 1.00, default 0.00 |
+| blacks_black | -1.00 to 1.00, default 0.00 |
+
+## UNPURPLE
+
+Takes the purple or blue halos off bright stars, which lenses make. It works only around small bright spots no wider than star size, out to the radius, and leaves the rest of the image alone, unlike SCNR.
+
+- Console name: `unpurple`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Works on colors: a mono image goes through unchanged.
+- Search words: fringe halo chromatic aberration purple blue stars lens
+
+| Parameter | Values |
+| --- | --- |
+| amount | 0.00 to 1.00, default 1.00 |
+| radius | 1 to 50, default 8 |
+| threshold | 0.000 to 0.500, default 0.050 |
+| star_size | 1 to 20, default 4 |
+
+## CALIBRATE
+
+Takes a master dark off a light frame and divides it by a master flat, for one image; stacking is not part of it. The dark should hold the bias, or use a master bias in its place. Flat level is the mean of the flat, so that the light keeps its brightness: STATISTICS shows it. Either input may be left open. Use it on linear data, before Debayer's colors are judged.
+
+- Console name: `calibrate`
+- In: image, mask (optional, where the node works), image, image
+- Out: image, with the channels of its input
+- Search words: dark flat bias master preprocess light frame
+
+| Parameter | Values |
+| --- | --- |
+| dark_scale | 0.000 to 2.000, default 1.000 |
+| flat_level | 0.010 to 1.000, default 0.500 |
+
 ## BLACK AND WHITE
 
 Turns color into grey, with a weight for each channel.

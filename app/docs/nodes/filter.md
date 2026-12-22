@@ -2,6 +2,23 @@
 
 [All nodes](README.md)
 
+## STAR REDUCTION
+
+Makes stars smaller or fainter. It finds small bright spots, up to star size, and shrinks them by up to the shrink radius or pulls them towards the sky around them. Nebulae and other large shapes stay. Works best after the stretch.
+
+- Console name: `star_reduction`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Search words: stars smaller shrink reduce minimize morphological
+
+| Parameter | Values |
+| --- | --- |
+| amount | 0.00 to 1.00, default 0.50 |
+| star_size | 1 to 30, default 6 |
+| shrink | 1 to 10, default 2 |
+| threshold | 0.000 to 0.500, default 0.020 |
+| mode | Shrink / Dim; default shrink |
+
 ## GAUSS BLUR
 
 Smooths the image with a bell-shaped kernel.

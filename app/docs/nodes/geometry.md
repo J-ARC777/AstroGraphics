@@ -2,6 +2,23 @@
 
 [All nodes](README.md)
 
+## TRANSFORM
+
+Moves, scales and turns the image on a canvas of its own size, around its center. What leaves the canvas is cut off, and what comes in is black. To keep everything, use ROTATE or RESAMPLE.
+
+- Console name: `transform`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Search words: geometry move translate offset shift scale zoom rotate turn position
+
+| Parameter | Values |
+| --- | --- |
+| x | -1.000 to 1.000, default 0.000 |
+| y | -1.000 to 1.000, default 0.000 |
+| scale | 0.050 to 8.000, default 1.000 |
+| angle | -180.00 to 180.00, default 0.00 |
+| sampling | Lanczos / Bicubic / Bilinear / Nearest / Area; default lanczos |
+
 ## CROP
 
 Cuts the image to a rectangle, of any shape or with a ratio of width to height.

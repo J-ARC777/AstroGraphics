@@ -448,8 +448,8 @@ mod tests {
         assert_eq!(find("gaussian"), [Kind::Blur]);
         assert_eq!(find("bl")[..3], [Kind::BlackWhite, Kind::Blur, Kind::BoxBlur]);
         assert_eq!(find("adjust")[..3], [Kind::Exposure, Kind::Curves, Kind::Math]);
-        assert_eq!(find("stretch"), [Kind::Mtf, Kind::Ghs, Kind::Asinh]);
-        assert_eq!(find("star")[..3], [Kind::StarNet, Kind::StarMask, Kind::Stars]);
+        assert_eq!(find("stretch"), [Kind::MaskedStretch, Kind::Mtf, Kind::Ghs, Kind::Asinh]);
+        assert_eq!(find("star")[..4], [Kind::StarReduction, Kind::StarNet, Kind::StarMask, Kind::Stars]);
         assert_eq!(find("layer screen"), [Kind::Blend]);
         assert_eq!(find("mask merge")[..1], [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());

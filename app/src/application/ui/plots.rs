@@ -544,8 +544,12 @@ impl Picture {
 
     pub fn oval(&self, c: [f32; 2], half: [f32; 2]) {
         let on = |i: i32| Vec2::angled(i as f32 / 64.0 * std::f32::consts::TAU);
-        let points = (0..=64).map(|i| self.at([c[0] + on(i).x * half[0], c[1] + on(i).y * half[1]]));
-        let points: Vec<Pos2> = points.collect();
+        self.outline((0..=64).map(|i| [c[0] + on(i).x * half[0], c[1] + on(i).y * half[1]]));
+    }
+
+    /// A line through places of the image, closed by the caller.
+    pub fn outline(&self, places: impl Iterator<Item = [f32; 2]>) {
+        let points: Vec<Pos2> = places.map(|q| self.at(q)).collect();
         // Dark below the line, so that it shows on a bright image.
         self.p.line(points.clone(), Stroke::new(3.5, BG.gamma_multiply(0.6)));
         self.p.line(points, Self::LINE);

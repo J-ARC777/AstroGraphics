@@ -416,7 +416,7 @@ impl<'a> Cooker<'a> {
         let Some((doc, id, node)) = resolve(doc, id) else { return Ok([1; 2]) };
         if node.kind.reads() {
             let key = self.keys.key(doc, id);
-            return Ok(self.load(key, node.path(), id)?.full);
+            return Ok(self.load(key, node.path(), node.bayer(), id)?.full);
         }
         let Some(input) = node.inputs.first().copied().flatten() else { return Ok([1; 2]) };
         let size = self.size(doc, input)?;
@@ -461,7 +461,7 @@ impl<'a> Cooker<'a> {
         };
         let key = self.keys.key(doc, id);
         if node.kind.reads() {
-            let img = self.load(key, node.path(), id)?;
+            let img = self.load(key, node.path(), node.bayer(), id)?;
             return Ok(self.reduced(img));
         }
         let own_key = at_level(key, self.level);
@@ -859,7 +859,7 @@ impl<'a> Cooker<'a> {
                 use std::hash::{DefaultHasher, Hash, Hasher};
                 let mut h = DefaultHasher::new();
                 ("starnet", &r.path, stat(&r.path)).hash(&mut h);
-                let starless = self.load(h.finish(), &r.path, id)?;
+                let starless = self.load(h.finish(), &r.path, 0, id)?;
                 if starless.full != src.full {
                     return fail("the StarNet result is for an image of another size. Press RUN again".into());
                 }
@@ -1000,7 +1000,7 @@ impl<'a> Cooker<'a> {
     }
 
     /// Loads a file, always at full size and with mips.
-    pub(super) fn load(&mut self, key: u64, path: &Path, id: NodeId) -> Cook<Arc<Img>> {
+    pub(super) fn load(&mut self, key: u64, path: &Path, bayer: usize, id: NodeId) -> Cook<Arc<Img>> {
         if let Some(img) = self.shared.cache.lock().unwrap().get(key) {
             return Ok(img);
         }
@@ -1014,7 +1014,7 @@ impl<'a> Cooker<'a> {
             if stopped() { Err("cancelled".to_owned()) } else { Ok(()) }
         };
         let fail = |e: String| if stopped() { Fail::Cancelled } else { Fail::Node(id, e) };
-        let planes = image_io::read(path, &|f| step(f * 0.7)).map_err(fail)?;
+        let planes = image_io::debayer(image_io::read(path, &|f| step(f * 0.7)).map_err(fail)?, bayer);
         let n = planes.data.len() as u32;
         let tex = self.room(planes.size, n, Area::ALL, id)?.0;
         let gpu = &self.shared.gpu;

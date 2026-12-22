@@ -223,6 +223,16 @@ impl Node {
     pub fn expr(&self) -> &str {
         if let Some(Value::Expr(s)) = self.params.first() { s } else { "" }
     }
+    /// The pattern of a raw sensor image that a Read File node turns into colors, as one of `BAYER`. 0 is none.
+    pub fn bayer(&self) -> usize {
+        if self.kind != Kind::Read {
+            return 0;
+        }
+        match self.params.get(2) {
+            Some(Value::Choice(c)) => *c,
+            _ => 0,
+        }
+    }
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
     }
@@ -1772,6 +1782,7 @@ impl<'a> Keys<'a> {
         // Only the file of a node that reads one makes a difference.
         let (kind, count) = if n.kind.reads() { (Kind::Read, 1) } else { (n.kind, n.params.len()) };
         kind.hash(&mut h);
+        n.bayer().hash(&mut h);
         for p in &n.params[..count] {
             match p {
                 Value::Float(v) => v.to_bits().hash(&mut h),

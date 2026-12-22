@@ -45,11 +45,18 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
     let f = Picture::new(ui, behind);
     let (x, y) = (n.float(3), n.float(4));
-    let half = n.float(1) * f.aspect.hypot(1.0) / 2.0;
-    f.oval([x, y], [half / f.aspect, half]);
-    match f.handles(ui, &[[x, y], [x, y + half]]) {
+    // The oval of the shader: as wide as roundness says, then turned.
+    let k = 1.0 + (f.aspect - 1.0) * n.float(5);
+    let r = n.float(1) * k.hypot(1.0) / 2.0;
+    let (s, c) = n.float(6).to_radians().sin_cos();
+    let on = |i: i32| Vec2::angled(i as f32 / 64.0 * std::f32::consts::TAU);
+    f.outline((0..=64).map(|i| {
+        let (u, v) = (r * on(i).x * f.aspect / k, r * on(i).y);
+        [x + (c * u - s * v) / f.aspect, y + s * u + c * v]
+    }));
+    match f.handles(ui, &[[x, y], [x, y + r]]) {
         Some((0, to)) => vec![(3, to[0].clamp(-0.5, 1.5)), (4, to[1].clamp(-0.5, 1.5))],
-        Some((_, to)) => vec![(1, (to[1] - y).abs() * 2.0 / f.aspect.hypot(1.0))],
+        Some((_, to)) => vec![(1, ((to[1] - y).abs() * 2.0 / k.hypot(1.0)).min(3.0))],
         None => vec![],
     }
 }

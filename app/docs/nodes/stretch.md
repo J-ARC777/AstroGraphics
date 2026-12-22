@@ -2,6 +2,21 @@
 
 [All nodes](README.md)
 
+## MASKED STRETCH
+
+Stretches linear data in many small steps. Each step is held back where the image is already bright, so star cores and bright nebulae keep their color and shape while the sky comes up to the target. Clip takes that much off the sky first. It measures the image by itself.
+
+- Console name: `masked_stretch`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Search words: linear stretch nonlinear stars protect auto
+
+| Parameter | Values |
+| --- | --- |
+| target | 0.050 to 0.500, default 0.200 |
+| steps | 2 to 100, default 30 |
+| clip | 0.000 to 0.500, default 0.000 |
+
 ## MTF STRETCH
 
 Brightens faint data with a midtones curve between a black and a white point.

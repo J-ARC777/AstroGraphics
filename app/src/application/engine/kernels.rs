@@ -126,7 +126,7 @@ pub(super) const LAYER_NOISE: [f32; 6] = [0.8908, 0.2007, 0.0856, 0.0413, 0.0205
 #[derive(Default)]
 pub struct Noise {
     channels: [f32; 3],
-    grey: f32,
+    pub grey: f32,
 }
 
 impl Noise {
