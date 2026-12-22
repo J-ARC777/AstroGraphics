@@ -1751,10 +1751,42 @@ impl Graph {
             };
             return way(a, b, &[x]);
         }
+        if let Some(x) = self.parting(w) {
+            return route(a, b, x);
+        }
         let turn = Rect::from_two_pos(a, pos2(a.x + lane + MORE, b.y)).expand(10.0);
         let blocked = |(i, n): (usize, &Node)| i != w.from && !n.is_frame() && turn.intersects(n.rect());
         let free = b.x > a.x + lane + MORE + 40.0 && !self.nodes.iter().enumerate().any(blocked);
         route(a, b, if free { lane + MORE } else { lane })
+    }
+
+    /// Where a wire turns first when its output has more wires: all of them part right after the output. Those that
+    /// go the same way turn one after the other, so that none runs along or across another: first those that go
+    /// around to a node behind, nearest first, as they run back to the left, then the others, farthest first.
+    fn parting(&self, w: &Wire) -> Option<f32> {
+        const STEP: f32 = 12.0;
+        let lane = self.nodes[w.from].output.unwrap_or(Ty::Image).lane();
+        let dot = |i: usize| self.nodes[i].shape == Shape::Dot;
+        let a = self.nodes[w.from].start();
+        // Up or down and how far, and whether it goes around. A wire around to a node behind turns halfway.
+        let way = |o: &Wire| {
+            let r = route(a, self.nodes[o.to].end(o.input), lane);
+            let y = r.get(2).map_or(r[r.len() - 1].y, |p| p.y);
+            (y - a.y, r.len() > 4)
+        };
+        let (mine, _) = way(w);
+        let mut others = self.wires.iter().filter(|o| o.from == w.from && !std::ptr::eq(*o, w)).peekable();
+        others.peek()?;
+        // Dragged wires keep their way, and those of dots have their own.
+        let others: Vec<&Wire> = others.filter(|o| o.turns.is_empty() && !dot(o.to)).collect();
+        if mine.abs() < 0.5 {
+            return Some(lane);
+        }
+        let rank = |(d, back): (f32, bool)| (!back, if back { d.abs() } else { -d.abs() });
+        let key = |o: &Wire| (rank(way(o)), o.to, o.input);
+        let before =
+            |o: &&&Wire| way(o).0 * mine > 0.0 && key(o).partial_cmp(&key(w)) == Some(std::cmp::Ordering::Less);
+        Some(lane + STEP * others.iter().filter(before).count() as f32)
     }
 
     fn paint_wires(&self, c: &Canvas) {
@@ -1799,10 +1831,6 @@ impl Graph {
                     Some((d, g)) => c.dashed(&line, 1.25, color, d, g),
                     None => c.line(&line, 1.25, color),
                 }
-            }
-            let branches = self.wires.iter().filter(|o| o.from == w.from).count() > 1;
-            if branches && pts.len() > 2 {
-                c.dot(pts[1], 3.5, color);
             }
         }
     }
@@ -2115,6 +2143,76 @@ mod tests {
         let (pan, _, _, moves) = drag(Primary, [node, over], false);
         assert!(pan == Vec2::ZERO && moves > 0, "left moves a node");
         assert_eq!(drag(Middle, [node, over], false), (by([node, over]), 0, false, 0), "middle moves the graph");
+    }
+
+    #[test]
+    fn wires_of_one_output_part_right_after_it() {
+        // How long two paths run along each other, and whether one crosses the other.
+        fn shared(p: &[Pos2], q: &[Pos2]) -> (f32, f32, bool) {
+            let (mut along, mut flat, mut cross) = (0.0f32, 0.0f32, false);
+            for s in p.windows(2) {
+                for t in q.windows(2) {
+                    let level = |s: &[Pos2]| s[0].y == s[1].y;
+                    let span = |s: &[Pos2], k: usize| (s[0][k].min(s[1][k]), s[0][k].max(s[1][k]));
+                    match (level(s), level(t)) {
+                        (true, true) if s[0].y == t[0].y => {
+                            let ((a, b), (c, d)) = (span(s, 0), span(t, 0));
+                            let l = (b.min(d) - a.max(c)).max(0.0);
+                            along += l;
+                            flat += l;
+                        }
+                        (false, false) if s[0].x == t[0].x => {
+                            let ((a, b), (c, d)) = (span(s, 1), span(t, 1));
+                            along += (b.min(d) - a.max(c)).max(0.0);
+                        }
+                        (true, false) | (false, true) => {
+                            let (h, v) = if level(s) { (s, t) } else { (t, s) };
+                            let ((x0, x1), (y0, y1)) = (span(h, 0), span(v, 1));
+                            let (x, y) = (v[0].x, h[0].y);
+                            cross |= x0 < x - 0.5 && x < x1 - 0.5 && y0 < y - 0.5 && y < y1 - 0.5;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            (along, flat, cross)
+        }
+        let targets = [
+            ("straight", pos2(700.0, 300.0)),
+            ("up", pos2(700.0, 0.0)),
+            ("down", pos2(700.0, 600.0)),
+            ("far down", pos2(900.0, 900.0)),
+            ("behind", pos2(-200.0, 700.0)),
+        ];
+        let pick: &[&[usize]] = &[&[0, 1], &[0, 2], &[1, 2], &[0, 1, 2], &[2, 3], &[0, 2, 3], &[1, 4], &[0, 2, 4]];
+        for (dragged, set) in [false, true].into_iter().flat_map(|d| pick.iter().map(move |s| (d, *s))) {
+            let mut g = Graph::demo();
+            g.nodes.truncate(1 + set.len());
+            g.nodes[0].pos = pos2(0.0, 300.0 - 53.0);
+            (g.wires, g.links) = (vec![], vec![]);
+            for (k, i) in set.iter().enumerate() {
+                g.nodes[k + 1].pos = targets[*i].1 - vec2(0.0, 53.0);
+                g.wires.push(Wire { from: 0, to: k + 1, input: 0, turns: vec![] });
+            }
+            if dragged {
+                g.wires[0].turns = vec![160.0];
+            }
+            let a = g.nodes[0].start();
+            let names: Vec<&str> = set.iter().map(|i| targets[*i].0).collect();
+            let paths: Vec<Vec<Pos2>> = g.wires.iter().map(|w| g.path(w)).collect();
+            let stub = Ty::Image.lane() + 12.0 * set.len() as f32;
+            for i in 0..paths.len() {
+                for k in i + 1..paths.len() {
+                    let (along, flat, cross) = shared(&paths[i], &paths[k]);
+                    let what = format!("{names:?} {} and {}, dragged {dragged}", names[i], names[k]);
+                    assert!(!cross, "{what} cross");
+                    assert!(along == flat && flat <= stub, "{what} share {along} and {flat}");
+                    // Only right after the output.
+                    let first = |p: &[Pos2]| p[1].x - a.x;
+                    assert!(flat <= first(&paths[i]).min(first(&paths[k])) + 0.5, "{what} part late");
+                }
+            }
+        }
     }
 
     #[test]
