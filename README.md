@@ -4,7 +4,7 @@
 
 ## What is AstroGraphics
 
-AstroGraphics is a lightweight, node-based image processor focused on multi-source astrophotography compositing and advanced image processing. Many astrophotography workflows rely on destructive processing, intermediate file management, niche features spread across several programs, limited customization and utilitarian interfaces. AstroGraphics takes a page from the 3D graphics industry and moves the whole processing stack into a node graph.
+AstroGraphics is a lightweight, node-based image processor focused on multi-source astrophotography compositing and advanced image processing. Many astrophotography workflows rely on destructive processing, intermediate file management, niche features spread across several programs, limited customization and utilitarian interfaces. AstroGraphics takes a page from the 3D graphics industry and moves the whole processing stack into a single node graph.
 
 With AstroGraphics you can take an image from a linear stack all the way to a final composite, with synthetic luminance, nebulosity processing (through a separate StarNet++ integration), star recomposition, and the full range of standard editing tools to nail the final look, without ever saving an intermediate file or switching software. It is also built to be extended, with documentation for writing your own image processing nodes.
 
