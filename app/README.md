@@ -11,8 +11,8 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 | Group | Nodes |
 | --- | --- |
 | BUFFER / IO | Read File, Write, Switch, Input and Output (inside subgraphs) |
-| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold |
-| FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Synthetic Stars, Diffraction Spikes |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold, Relight |
+| FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Normal Map, Synthetic Stars, Diffraction Spikes |
 | NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |
 | CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert |
@@ -152,6 +152,9 @@ The sliders below do the same, and a drag is one undo step.
   image, or over a starless one, with Layer Merge in Screen or Add mode.
 - Lens Profile takes the numbers k1 and k2 of a lens profile, as other programs and lens databases give them; the app
   has no database. Chromatic Aberration moves red and blue by pixels at the corners.
+- Normal Map takes brightness as height and makes normals, x y z as red green blue. Relight lights the image
+  over them from an azimuth and elevation, with ambient, a light color and a highlight. Level places keep their
+  brightness; Shade also darkens slopes away from the light, Light only brightens.
 - LUT reads .cube files, 1D and 3D. Convolve takes a square of numbers, such as `1 2 1; 2 4 2; 1 2 1`.
 - Switch passes on one of four inputs. An Int or Enum node can choose it.
 - CLAHE equalizes each tile of the image by itself; "limit" caps the contrast it adds. HDR Multiscale brings down bright

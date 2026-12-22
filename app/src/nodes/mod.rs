@@ -34,6 +34,7 @@ pub mod adjust {
     pub mod lut;
     pub mod math;
     pub mod neutralize;
+    pub mod relight;
     pub mod resample;
     pub mod retouch;
     pub mod rotate;
@@ -55,6 +56,7 @@ pub mod filter {
     pub mod maximum;
     pub mod minimum;
     pub mod motion_blur;
+    pub mod normal_map;
     pub mod radial_blur;
     pub mod spikes;
     pub mod starnet;
@@ -165,6 +167,7 @@ nodes! {
     Retouch = adjust::retouch,
     BitDepth = adjust::bit_depth,
     Threshold = adjust::threshold,
+    Relight = adjust::relight,
     Blur = filter::blur,
     StarNet = filter::starnet,
     BoxBlur = filter::box_blur,
@@ -180,6 +183,7 @@ nodes! {
     Deconvolve = filter::deconvolve,
     Glow = filter::glow,
     Convolve = filter::convolve,
+    NormalMap = filter::normal_map,
     SyntheticStars = filter::synthetic_stars,
     Spikes = filter::spikes,
     Denoise = noise::denoise,

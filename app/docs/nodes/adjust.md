@@ -542,3 +542,25 @@ Leaves only a few steps of brightness. With one bit, what is above the threshold
 | bits | 1 to 16, default 1 |
 | dither | Off / On; default off |
 | threshold | 0.0000 to 1.0000, default 0.5000 |
+
+## RELIGHT
+
+Lights the image from a direction, over the surface of a normal map (from NORMAL MAP). Level places keep their brightness; slopes toward the light get brighter. Shade also darkens the slopes away from it.
+
+- Console name: `relight`
+- In: image, mask (optional, where the node works), image
+- Out: image, with the channels of its input
+- Search words: light shading relief bump normal lamp direction specular
+
+| Parameter | Values |
+| --- | --- |
+| azimuth | 0 to 360, default 315 |
+| elevation | 5 to 90, default 45 |
+| intensity | 0.00 to 4.00, default 1.00 |
+| ambient | 0.00 to 1.00, default 0.00 |
+| red | 0.000 to 1.000, default 1.000 |
+| green | 0.000 to 1.000, default 1.000 |
+| blue | 0.000 to 1.000, default 1.000 |
+| specular | 0.00 to 2.00, default 0.00 |
+| shininess | 1 to 200, default 32 |
+| mode | Shade / Light; default shade |

@@ -1272,7 +1272,9 @@ fn neutral_new_nodes_change_no_bit() {
         assert!(render(&e, &d, id).unwrap().data == grey.data, "{}", kind.name());
     }
     // And with the mix at 0, nothing changes anything.
-    for k in KINDS.into_iter().filter(|k| k.has_strip() && !matches!(k, Kind::LumInsert | Kind::StarNet)) {
+    for k in
+        KINDS.into_iter().filter(|k| k.has_strip() && !matches!(k, Kind::LumInsert | Kind::StarNet | Kind::Relight))
+    {
         let (mut d, id) = only(&f, k, &[]);
         d.node_mut(id).unwrap().mix = 0.0;
         assert!(render(&e, &d, id).unwrap().data == img.data, "{}", k.name());
@@ -1518,7 +1520,7 @@ fn parts_of_every_node_are_the_same_as_in_the_whole() {
     // Those that need one image and nothing else.
     let alone = |k: &Kind| {
         let s = k.spec();
-        let more = matches!(k, Kind::StarNet | Kind::Write | Kind::Combine | Kind::LumInsert);
+        let more = matches!(k, Kind::StarNet | Kind::Write | Kind::Combine | Kind::LumInsert | Kind::Relight);
         s.inputs.first() == Some(&Ty::Image) && s.output != Some(Ty::Points) && !more
     };
     for kind in KINDS.into_iter().filter(alone) {
@@ -2119,4 +2121,47 @@ fn a_mask_comes_along_with_the_image_it_lies_over() {
     // One of another size, or none because of an error. The image shows all the same.
     assert_eq!(seen(small), None);
     assert_eq!(seen(empty), None);
+}
+
+/// Normal Map makes normals from brightness, and Relight lights the image by them.
+#[test]
+fn normals_and_light_go_together() {
+    let e = engine(1 << 30);
+    let (w, h) = (40u32, 30u32);
+    let mid = (15 * w + 20) as usize;
+    // Rises to the right in the middle, level elsewhere.
+    let (f, img) = painted("relief", [w, h], 3, |_, x, _| 0.3 + 0.01 * (x.clamp(10, 30) as f32 - 10.0));
+    let normals = |d: &mut Doc, from: NodeId| {
+        let n = d.add(Kind::NormalMap, Default::default());
+        let node = d.node_mut(n).unwrap();
+        (node.inputs[0], node.params[1]) = (Some(from), F(0.0));
+        n
+    };
+    let (mut d, map) = only(&f, Kind::NormalMap, &[("scale", F(0.0))]);
+    let got = render(&e, &d, map).unwrap();
+    assert_eq!(got.data.len(), 3);
+    // A level place faces straight out; the slope faces away from its high side, to the left.
+    assert_eq!([got.data[0][0], got.data[1][0], got.data[2][0]], [0.5, 0.5, 1.0]);
+    assert!(got.data[0][mid] < 0.5 && (got.data[1][mid] - 0.5).abs() < 1e-6, "{}", got.data[0][mid]);
+
+    let light = |d: &mut Doc, azimuth: f32, elevation: f32| {
+        let r = d.add(Kind::Relight, Default::default());
+        let n = normals(d, 0);
+        let node = d.node_mut(r).unwrap();
+        (node.inputs[0], node.inputs[2]) = (Some(0), Some(n));
+        (node.params[0], node.params[1]) = (F(azimuth), F(elevation));
+        r
+    };
+    // From straight above, the level parts keep their brightness and the slope gets a little darker.
+    let above = light(&mut d, 0.0, 90.0);
+    let out = render(&e, &d, above).unwrap();
+    let level = [0, (w - 1) as usize, mid + 15];
+    assert!(level.iter().all(|i| (0..3).all(|c| (out.data[c][*i] - img.data[c][*i]).abs() < 1e-5)));
+    assert!(out.data[0][mid] < img.data[0][mid] && out.data[0][mid] > img.data[0][mid] * 0.95);
+    let left = light(&mut d, 270.0, 30.0);
+    let out = render(&e, &d, left).unwrap();
+    assert!((out.data[0][0] - img.data[0][0]).abs() < 1e-5, "level stays");
+    assert!(out.data[0][mid] > img.data[0][mid] * 1.05, "the slope faces the light: {}", out.data[0][mid]);
+    let right = light(&mut d, 90.0, 30.0);
+    assert!(render(&e, &d, right).unwrap().data[0][mid] < img.data[0][mid] * 0.95, "and turns from this one");
 }

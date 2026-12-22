@@ -686,7 +686,9 @@ impl<'a> Cooker<'a> {
             size: src.size,
             ..Default::default()
         };
-        let result = self.output(id, src, c, area)?;
+        // A node that always makes colors writes three channels at the end, whatever it gets.
+        let out = if matches!(node.kind.spec().channels, crate::application::spec::Channels::Three) { 3 } else { c };
+        let result = self.output(id, src, out, area)?;
         let mut last_use = vec![0; passes.len() + 1];
         for (i, p) in passes.iter().enumerate() {
             p.with.iter().chain([&p.from]).for_each(|k| last_use[*k] = i);
@@ -702,7 +704,11 @@ impl<'a> Cooker<'a> {
                 (Some(tex), pic)
             };
             let has_mask = (last && mask.is_some()) as u32;
-            let host = if last { Host { mix: if strip { node.mix } else { 1.0 }, has_mask, ..plain } } else { plain };
+            let host = if last {
+                Host { mix: if strip { node.mix } else { 1.0 }, has_mask, channels: out, ..plain }
+            } else {
+                plain
+            };
             let mut extra = vec![Some(src.pic()), mask.clone().filter(|_| last)];
             extra.extend(p.with.iter().map(|k| Some(images[*k].1.clone())));
             let from = images[p.from].1.clone();

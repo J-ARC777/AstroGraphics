@@ -221,6 +221,21 @@ Adds up the pixels around each one with weights that you type: rows apart by ; (
 | kernel | a square of numbers, rows apart by `;`; default `0 -1 0; -1 5 -1; 0 -1 0` |
 | divide | By sum / No; default by sum |
 
+## NORMAL MAP
+
+Takes brightness as height and makes the normals of that surface, x y z as red green blue (0.5 is level). Feed it into RELIGHT. Scale smooths the height first, so that larger shapes count.
+
+- Console name: `normal_map`
+- In: image, mask (optional, where the node works)
+- Out: image, RGB
+- Search words: bump emboss relief height surface shading light
+
+| Parameter | Values |
+| --- | --- |
+| strength | 0.0 to 1000.0, default 20.0 |
+| scale | 0.0 to 50.0, default 2.0 |
+| invert | Off / On; default off |
+
 ## SYNTHETIC STARS
 
 Draws a round star (Moffat profile) with the light of each star that Star Detect found, as a mono layer. Put it over a starless image with Layer Merge, mode Screen or Add.
