@@ -344,18 +344,16 @@ pub enum Format {
     Jpg,
 }
 
-/// What a Write node offers: the kind that the name asks for, or one of these whatever the name says.
-pub const FORMATS: &[&str] = &["By name", "TIFF", "FITS", "PNG", "JPG"];
+/// What a Write node offers.
+pub const FORMATS: &[&str] = &["TIFF", "FITS", "PNG", "JPG"];
 
 impl Format {
     pub fn of(path: &Path) -> Option<Self> {
         let all = [(TIFF, Self::Tiff), (FITS, Self::Fits), (PNG, Self::Png), (JPG, Self::Jpg)];
         all.into_iter().find(|(e, _)| has_extension(path, e)).map(|(_, f)| f)
     }
-    /// One of [`FORMATS`], and none for the first.
-    pub fn chosen(i: usize) -> Option<Self> {
-        [None, Some(Self::Tiff), Some(Self::Fits), Some(Self::Png), Some(Self::Jpg)][i]
-    }
+    /// In the order of [`FORMATS`].
+    pub const ALL: [Self; 4] = [Self::Tiff, Self::Fits, Self::Png, Self::Jpg];
     pub fn ending(self) -> &'static str {
         match self {
             Self::Tiff => "tif",

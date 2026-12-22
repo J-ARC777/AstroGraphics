@@ -21,7 +21,7 @@ pub use egui::{Sense, Stroke, Ui, Vec2, vec2};
 
 pub use crate::application::engine::kernels::Noise;
 pub use crate::application::engine::stars::{Stars, mask as star_disc, spread};
-pub use crate::application::graph::doc::{DEPTHS, Node};
+pub use crate::application::graph::doc::Node;
 pub use crate::application::io::image_io::Planes;
 pub use crate::application::math::{Mtf, gaussian, hue_at, median, slopes};
 pub use crate::application::params::{

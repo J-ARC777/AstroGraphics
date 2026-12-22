@@ -9,7 +9,7 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-buffer-io.html">BUFFER / IO</a></nav>
 <h1>WRITE</h1>
-<p>Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT. It never writes over a file. The options are those of the format. Profile turns the colors into those of sRGB, Display P3 or Adobe RGB, and puts the profile into the file; Linear sRGB marks data that was not stretched. Metadata comes from the image that this one was made from.</p>
+<p>Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT. It never writes over a file. The bit depth is that of the source, as far as the format can hold it; <a href="bit_depth.html">BIT DEPTH</a> before this node changes it. The options are those of the format. Profile turns the colors into those of sRGB, Display P3 or Adobe RGB, and puts the profile into the file; Linear sRGB marks data that was not stretched. Metadata comes from the image that this one was made from.</p>
 <dl>
 <dt>Console name</dt><dd><code>write</code></dd>
 <dt>In</dt><dd>image</dd>
@@ -20,8 +20,7 @@
 <tr><th>Parameter</th><th>Values</th></tr>
 <tr><td><code>folder</code></td><td>a folder</td></tr>
 <tr><td><code>name</code></td><td>a file name</td></tr>
-<tr><td><code>depth</code></td><td>As source / 32F / 16 / 8 / 32; default as source</td></tr>
-<tr><td><code>format</code></td><td>By name / TIFF / FITS / PNG / JPG; default by name</td></tr>
+<tr><td><code>format</code></td><td>TIFF / FITS / PNG / JPG; default tiff</td></tr>
 <tr><td><code>compress</code></td><td>None / LZW / Deflate; default none</td></tr>
 <tr><td><code>quality</code></td><td>1 to 100, default 95</td></tr>
 <tr><td><code>alpha</code></td><td>Drop / Keep; default drop</td></tr>

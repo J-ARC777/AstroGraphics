@@ -34,7 +34,9 @@ use std::time::{Duration, Instant};
 use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::application::engine::stars::Stars;
-use crate::application::graph::doc::{Depths, Doc, Frozen, Keys, Kind, Node, NodeId, heritage, loads, resolve, target};
+use crate::application::graph::doc::{
+    Depths, Doc, Frozen, Keys, Kind, Node, NodeId, heritage, loads, resolve, target, written,
+};
 use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Format, Planes, Save, Stats};
 use crate::application::io::{color, meta};
@@ -772,20 +774,20 @@ impl Worker {
         // No file is ever written over: not the sources, and not what was exported before.
         let path = image_io::free(&path);
         let file = |p: &Path| image_io::info(p).ok().map(|i| i.depth);
-        let depth = node.depth(Depths::new(&file).of(&job.doc, job.node));
+        let depth = written(Depths::new(&file).of(&job.doc, job.node));
         let (from, moved) = heritage(&job.doc, job.node);
-        let format = node.format(&path);
-        let meta = from.as_deref().and_then(|f| meta::read(f).for_export(node.choice(8), moved));
+        let format = node.format();
+        let meta = from.as_deref().and_then(|f| meta::read(f).for_export(node.choice(7), moved));
         // A profile is for pictures. FITS holds measured values.
-        let profile = if format == Format::Fits { color::PROFILES.len() - 1 } else { node.choice(7) };
+        let profile = if format == Format::Fits { color::PROFILES.len() - 1 } else { node.choice(6) };
         let icc = color::to_file(&mut planes, profile);
         // Only where every pixel is still the one it was.
-        let alpha = from.filter(|_| format == Format::Png && node.choice(6) == 1 && !moved);
+        let alpha = from.filter(|_| format == Format::Png && node.choice(5) == 1 && !moved);
         let alpha = alpha.and_then(|f| image_io::alpha(&f as &Path)).filter(|a| a.0 == planes.size).map(|a| a.1);
         let how = Save {
             depth,
-            compression: node.choice(4),
-            quality: node.float(5).round() as u8,
+            compression: node.choice(3),
+            quality: node.float(4).round() as u8,
             alpha,
             profile: icc,
             srgb: color::PROFILES[profile] == "sRGB",

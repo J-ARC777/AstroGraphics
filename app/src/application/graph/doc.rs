@@ -18,7 +18,6 @@ pub use crate::nodes::{KINDS, Kind};
 pub type NodeId = u32;
 
 pub const MAX_ROWS: usize = 4;
-pub const DEPTHS: &[&str] = &["As source", "32F", "16", "8", "32"];
 
 /// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
 pub fn plain(name: &str) -> String {
@@ -251,20 +250,12 @@ impl Node {
     pub fn raw_colors(&self) -> bool {
         self.kind == Kind::Read && self.choice(3) == 1
     }
-    /// The kind of file that a Write node makes under this name.
-    pub fn format(&self, name: &Path) -> Format {
-        Format::chosen(self.choice(3)).or(Format::of(name)).unwrap_or(Format::Tiff)
+    /// The kind of file that a Write node makes.
+    pub fn format(&self) -> Format {
+        Format::ALL[self.choice(2)]
     }
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
-    }
-    /// Bit depth of the files that a Write node makes, when its input came from files of this one.
-    pub fn depth(&self, source: Option<&'static str>) -> &'static str {
-        match (self.choice(2), source) {
-            (0, Some(d @ ("8" | "16"))) => d,
-            (0, _) => "32F",
-            (i, _) => DEPTHS[i],
-        }
     }
     pub fn file_name(&self) -> String {
         self.path().file_name().map_or("no file chosen".into(), |n| n.to_string_lossy().into_owned())
@@ -1593,16 +1584,17 @@ pub fn target(doc: &Doc, id: NodeId) -> Option<PathBuf> {
     let n = doc.nodes.get(&id)?;
     let folder = n.path();
     if folder.as_os_str().is_empty() || is_image(folder) {
-        let fits = |f: PathBuf| if is_image(&f) { f.with_extension(n.format(&f).ending()) } else { f };
-        let given = Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
-        let writable = |f: &PathBuf| Format::of(f).is_some();
-        return if n.choice(3) == 0 && given.as_ref().is_none_or(writable) { given } else { given.map(fits) };
+        let fits = |f: PathBuf| match Format::of(&f) {
+            Some(now) if now == n.format() => f,
+            _ => f.with_extension(n.format().ending()),
+        };
+        return Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty()).map(fits);
     }
     let mut name = match &n.params[1] {
         Value::Expr(s) if !s.trim().is_empty() => s.trim().to_owned(),
         _ => default_name(doc, id),
     };
-    let format = n.format(Path::new(&name));
+    let format = n.format();
     if Format::of(Path::new(&name)) != Some(format) {
         // Another ending of an image gives way, and anything else with a dot is part of the name.
         if is_image(Path::new(&name)) {
@@ -1769,6 +1761,11 @@ pub fn bits(depth: &str) -> u32 {
         "" => u32::MAX,
         _ => 32, // 64-bit files are float32 from the start
     }
+}
+
+/// Bit depth of an exported file, before its format has a say, when the image came from files of this one.
+pub fn written(source: Option<&'static str>) -> &'static str {
+    source.filter(|d| matches!(*d, "8" | "16")).unwrap_or("32F")
 }
 
 /// The bit depth of the files that an image was made from. Nodes compute in 32-bit float whatever this is.
@@ -2543,7 +2540,7 @@ mod tests {
         let file = |p: &Path| Some(if p == Path::new("a") { "16" } else { "32F" });
         let of = |d: &Doc, id| Depths::new(&file).of(d, id);
         assert_eq!(of(&d, 5), Some("16"));
-        assert_eq!(d.nodes[&5].depth(of(&d, 5)), "16", "as the source");
+        assert_eq!(written(of(&d, 5)), "16", "as the source");
         // The highest counts where two meet: the blend's second image comes from the other file.
         d.node_mut(4).unwrap().inputs[1] = Some(other);
         assert_eq!((of(&d, 4), of(&d, 1)), (Some("32F"), Some("16")));
@@ -2551,9 +2548,9 @@ mod tests {
         d.node_mut(round).unwrap().inputs[0] = Some(1);
         for (i, want) in ["8", "16", "32F"].into_iter().enumerate() {
             d.node_mut(round).unwrap().params[0] = Value::Choice(i);
-            assert_eq!(of(&d, round), Some(want));
+            assert_eq!((of(&d, round), written(of(&d, round))), (Some(want), want));
         }
-        assert_eq!(d.nodes[&5].depth(None), "32F");
+        assert_eq!(written(None), "32F");
     }
 
     #[test]
@@ -2564,13 +2561,14 @@ mod tests {
         set(0, 0, Value::Path("in/m42.fits".into()));
         set(5, 0, Value::Path("out".into()));
         let mut name = |s: &str| {
-            d.node_mut(5).unwrap().params[1] = Value::Expr(s.into());
+            History::default().run(&mut d, Edit::Set { id: 5, param: 1, value: Value::Expr(s.into()) }).unwrap();
             target(&d, 5).unwrap()
         };
         assert_eq!(name(""), Path::new("out").join("m42_edit.tif"));
         assert_eq!(name("a v1.2"), Path::new("out").join("a v1.2.tif"));
         assert_eq!(name("a.fits"), Path::new("out").join("a.fits"));
-        d.node_mut(5).unwrap().params[0] = Value::Path("out/whole.tif".into());
+        let whole = Edit::Set { id: 5, param: 0, value: Value::Path("out/whole.tif".into()) };
+        History::default().run(&mut d, whole).unwrap();
         assert_eq!(target(&d, 5), Some("out/whole.tif".into()));
         assert!(d.nodes[&5].param(1).check(&Value::Expr("a/b".into())).is_err());
 
