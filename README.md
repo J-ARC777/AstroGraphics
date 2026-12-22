@@ -27,7 +27,7 @@ cargo build --release
 
 The program is then `app/target/release/astrographics.exe`.
 
-## StarNet++ Integration
+## External Feature Integration
 
 **Supports StarNet++ CLI Integration:** the STARNET node removes stars with StarNet++, run as a separate command-line program. It is not included; install it from its official site, <https://starnetastro.com/>. AstroGraphics finds it in its default folder, or asks for it on the first RUN.
 
