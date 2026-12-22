@@ -1,0 +1,3 @@
+# The Visual C++ runtime becomes part of the program, so that it starts on computers that do not have it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
