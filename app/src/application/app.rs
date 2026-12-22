@@ -2128,6 +2128,7 @@ impl App {
             };
             let window = egui::ViewportBuilder::default()
                 .with_title(format!("{name} - {}", crate::NAME))
+                .with_icon(crate::icon())
                 .with_inner_size(size)
                 .with_min_inner_size([240.0, 200.0])
                 .with_active(self.play.is_none())
