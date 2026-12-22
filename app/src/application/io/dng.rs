@@ -51,15 +51,26 @@ pub fn shape(path: &Path) -> Result<([u32; 2], u32), String> {
 /// The pixels have a color filter each.
 const CFA: u32 = 32803;
 
+/// Cameras that store fewer levels, such as most of Nikon, give what each of them stands for. The decoder does not
+/// apply such a table. What lies above its end counts as its last level.
+fn linearize(raw: &mut [u16], table: &[u16]) {
+    let Some(last) = table.last() else { return };
+    raw.iter_mut().for_each(|v| *v = *table.get(*v as usize).unwrap_or(last));
+}
+
 pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let fail = |e| explain(path, e);
     report(0.1)?;
     let file = Container::parse(&bytes).map_err(fail)?;
-    let sensor = file.sensor().map_err(fail)?;
+    let mut sensor = file.sensor().map_err(fail)?;
+    let table = sensor.linearization_table.take();
     let n = plane::validate(&sensor, file.byte_order(), &bytes, MOST).map_err(fail)?;
     let mut raw = vec![0u16; n];
     plane::unpack_into(&sensor, file.byte_order(), &bytes, &mut raw).map_err(fail)?;
+    if let Some(table) = table {
+        linearize(&mut raw, &table);
+    }
     report(0.4)?;
     let (w, h) = develop::output_dimensions(&sensor).map_err(fail)?;
     let size = w as usize * h as usize;
@@ -84,6 +95,11 @@ pub mod tests {
 
     /// A DNG with one color all over, 16 bits, whose camera sees the colors of sRGB.
     pub fn sample(size: [u32; 2], color: [f32; 3], cfa: bool) -> Vec<u8> {
+        make(size, color, cfa, false)
+    }
+
+    /// Packed: with a sixteenth of the levels, and a table of what they stand for.
+    fn make(size: [u32; 2], color: [f32; 3], cfa: bool, packed: bool) -> Vec<u8> {
         let [w, h] = size;
         let short = |v: &[u16]| (3u16, v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
         let long = |v: &[u32]| (4u16, v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
@@ -123,10 +139,14 @@ pub mod tests {
                 (50778, short(&[21])),
             ]);
         }
+        if packed {
+            tags.push((50712, short(&(0..=61000 / 16).map(|i| i * 16).collect::<Vec<_>>())));
+        }
         tags.sort_by_key(|t| t.0);
         let pixels = (0..w * h).flat_map(|i| {
             let c = if cfa { [0, 1, 1, 2][((i / w % 2) * 2 + i % w % 2) as usize] } else { 0 };
-            ((1000.0 + color[c] * 60000.0).round() as u16).to_le_bytes()
+            let level = (1000.0 + color[c] * 60000.0).round() as u16;
+            (if packed { level / 16 } else { level }).to_le_bytes()
         });
         let mut out = [b"II".to_vec(), 42u16.to_le_bytes().to_vec(), (8 + w * h * 2).to_le_bytes().to_vec()].concat();
         out.extend(pixels);
@@ -156,11 +176,13 @@ pub mod tests {
     fn a_dng_opens_with_the_colors_of_its_camera() {
         use crate::application::io::{image_io, meta};
         let to = std::env::temp_dir().join(format!("astrographics-{}.dng", std::process::id()));
-        for (cfa, want) in [(true, vec![0.5, 0.25, 0.1]), (false, vec![0.5])] {
-            std::fs::write(&to, sample([64, 48], [0.5, 0.25, 0.1], cfa)).unwrap();
+        let color = [0.5, 0.25, 0.1];
+        for (cfa, packed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let want = &color[..if cfa { 3 } else { 1 }];
+            std::fs::write(&to, make([64, 48], color, cfa, packed)).unwrap();
             let img = image_io::read_colors(&to, false, &|_| Ok(())).unwrap();
             assert_eq!((img.size, img.data.len()), ([64, 48], want.len()));
-            for (plane, want) in img.data.iter().zip(&want) {
+            for (plane, want) in img.data.iter().zip(want) {
                 assert!(plane.iter().all(|v| (v - want).abs() < 0.01), "{} for {want}", plane[1000]);
             }
             let info = image_io::info(&to).unwrap();
@@ -175,6 +197,13 @@ pub mod tests {
             assert!(read(&to, &|_| Ok(())).is_err());
         }
         std::fs::remove_file(&to).unwrap();
+    }
+
+    #[test]
+    fn levels_above_the_table_count_as_its_last() {
+        let mut raw = [0, 1, 2, 9];
+        linearize(&mut raw, &[5, 7, 40]);
+        assert_eq!(raw, [5, 7, 40, 40]);
     }
 
     #[test]
