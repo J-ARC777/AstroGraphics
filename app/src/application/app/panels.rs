@@ -45,6 +45,7 @@ impl App {
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
                             Some(Cmd::Scopes) => Some(self.show[3]),
+                            Some(Cmd::Statistics) => Some(self.show[4]),
                             Some(Cmd::Pin) => Some(self.pin.is_some()),
                             Some(Cmd::MaskOverlay) => Some(self.overlay),
                             Some(Cmd::FullGraph) => Some(self.graph_only.is_some()),
@@ -149,6 +150,7 @@ impl App {
             ui.with_layout(rtl(), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let hints = [
+                    (Cmd::Statistics, "STATISTICS"),
                     (Cmd::Console, "CONSOLE"),
                     (Cmd::Properties, "PROPERTIES"),
                     (Cmd::Fit, "FIT"),
@@ -387,7 +389,7 @@ impl App {
             if node.kind == Kind::Sequence {
                 turn = self.about_sequence(ui, id);
             }
-            let key = matches!(node.kind, Kind::Background | Kind::Resample | Kind::Statistics | Kind::NoiseEstimate)
+            let key = matches!(node.kind, Kind::Background | Kind::Resample)
                 .then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
             // A baked node is an image. All it offers is the way back, and an update when it is out of date.

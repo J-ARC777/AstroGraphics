@@ -106,9 +106,7 @@ pub mod mask {
     pub mod star_mask;
 }
 pub mod analysis {
-    pub mod noise_estimate;
     pub mod stars;
-    pub mod statistics;
 }
 pub mod data {
     pub mod bool;
@@ -231,8 +229,6 @@ nodes! {
     RadialGradient = mask::radial_gradient,
     ColorRange = mask::color_range,
     Stars = analysis::stars,
-    Statistics = analysis::statistics,
-    NoiseEstimate = analysis::noise_estimate,
     Float = data::float,
     Int = data::int,
     Bool = data::bool,

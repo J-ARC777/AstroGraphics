@@ -167,6 +167,8 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "node" => {
                     let w: Vec<&str> = rest.splitn(5, ' ').collect();
                     let [n, kind, x, y, name] = w[..] else { return Err("a node line is incomplete".into()) };
+                    // Statistics and Noise Estimate were nodes for a day; the STATISTICS panel does their work now.
+                    let kind = if matches!(kind, "statistics" | "noise_estimate") { "dot" } else { kind };
                     let kind = Kind::from_id(kind).ok_or_else(|| format!("unknown kind of node \"{kind}\""))?;
                     // What Bit Depth did until version 4 is the job of Threshold now.
                     let kind = if version <= 4 && kind == Kind::BitDepth { Kind::Threshold } else { kind };

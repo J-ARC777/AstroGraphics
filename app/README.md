@@ -19,7 +19,7 @@ REFERENCE window at that node (also Help > Node reference, or `node_reference` i
 | STRETCH | MTF, GHS, Asinh, Masked Stretch |
 | CHANNEL | Layer Merge, Channel Extract, Channel Bind, Channel Mixer, Swizzle, RGB to Luminance, Luminance Insert, Constant |
 | MASK | Star Mask, Luminance Mask, Combine Mask, Mask Refine, Linear Gradient, Radial Gradient, Color Range |
-| ANALYSIS | Star Detect, Statistics, Noise Estimate |
+| ANALYSIS | Star Detect |
 | DATA | Float, Int, Bool, Enum, Vector, Color, Curve, Path |
 
 ## Use
@@ -94,6 +94,12 @@ REFERENCE window at that node (also Help > Node reference, or `node_reference` i
 - F6 opens the scopes below the properties: histogram, waveform, RGB parade and vectorscope, one or all. They follow
   a drag, and show the values as seen after the view stretch, or those of the data. Window > Scopes window has room for
   all of them.
+- F7 opens STATISTICS: below the properties and scopes around the image, and between the properties and the image
+  around the graph. For each channel of the viewed image: low, high, mean, median, standard deviation, MAD, the
+  share of clipped pixels at both ends, the noise (the spread of what is left without neighbors) and SNR, with the
+  size and bit depth. It measures the sample the scopes get at the viewer's size, so it costs nothing while you
+  drag; previews smooth the noise a little. COPY puts the numbers on the clipboard, and `print_statistics` writes
+  them in the console. Stars are counted by STAR DETECT, which shows its count and FWHM.
 - Click with Shift, or drag with Shift over empty graph, to add to the selected nodes.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or
   another window of the app. On the clipboard they are text.

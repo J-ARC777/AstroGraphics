@@ -5,11 +5,11 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct Sizes {
     /// Least and most points of each panel, and the most as a share of the window.
-    limits: [([f32; 2], f32); 5],
+    limits: [([f32; 2], f32); 6],
     pub(super) window: egui::Vec2,
-    pub(super) shares: [f32; 5],
+    pub(super) shares: [f32; 6],
     /// Sizes in the last frame.
-    pub(super) seen: [f32; 5],
+    pub(super) seen: [f32; 6],
     /// Frames for which the panels must take their size from here.
     pub(super) set: u8,
     /// Whether the panels at the sides show: FILMSTRIP and the one at the right.
@@ -23,6 +23,7 @@ pub(super) const PROPERTIES: usize = 1;
 pub(super) const CONSOLE: usize = 2;
 pub(super) const GRAPH: usize = 3;
 pub(super) const SCOPES: usize = 4;
+pub(super) const STATISTICS: usize = 5;
 
 impl Default for Sizes {
     fn default() -> Self {
@@ -32,9 +33,10 @@ impl Default for Sizes {
             ([128.0, 500.0], 0.35),
             ([130.0, 1200.0], 0.6),
             ([140.0, 900.0], 0.6),
+            ([120.0, 600.0], 0.45),
         ];
-        let shares = [0.11, 0.17, 0.125, 0.28, 0.32];
-        Self { limits, window: egui::Vec2::ZERO, shares, seen: [0.0; 5], set: 2, sides: [true; 2] }
+        let shares = [0.11, 0.17, 0.125, 0.28, 0.32, 0.27];
+        Self { limits, window: egui::Vec2::ZERO, shares, seen: [0.0; 6], set: 2, sides: [true; 2] }
     }
 }
 
@@ -47,8 +49,9 @@ impl Sizes {
             ([128.0, 500.0], 0.35),
             ([180.0, 1200.0], 0.7),
             ([140.0, 600.0], 0.3),
+            ([120.0, 500.0], 0.3),
         ];
-        Self { limits, shares: [0.17, 0.3, 0.16, 0.5, 0.18], ..Self::default() }
+        Self { limits, shares: [0.17, 0.3, 0.16, 0.5, 0.18, 0.22], ..Self::default() }
     }
 }
 

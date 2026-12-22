@@ -6,7 +6,7 @@ pub const NODE: Spec = Spec {
     group: "ADJUST",
     about: "Takes a master dark off a light frame and divides it by a master flat, for one image; stacking is not \
             part of it. The dark should hold the bias, or use a master bias in its place. Flat level is the mean \
-            of the flat, so that the light keeps its brightness: STATISTICS shows it. Either input may be left \
+            of the flat, so that the light keeps its brightness: view the flat and the STATISTICS panel (F7) shows it. Either input may be left \
             open. Use it on linear data, before Debayer's colors are judged.",
     words: "dark flat bias master preprocess light frame",
     inputs: &[Ty::Image, Ty::Mask, Ty::Image, Ty::Image],

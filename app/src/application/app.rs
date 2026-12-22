@@ -47,6 +47,7 @@ mod reference;
 mod script;
 mod sequences;
 mod sizes;
+mod statistics;
 mod strip;
 
 use sequences::Sweep;
@@ -192,13 +193,15 @@ pub struct App {
     memory: Option<(f32, f32)>,
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
-    show: [bool; 4], // filmstrip, properties, console, scopes
+    show: [bool; 5], // filmstrip, properties, console, scopes, statistics
     /// What each layout showed when the other one was chosen: around the image, then around the graph.
-    layouts: [Option<[bool; 4]>; 2],
+    layouts: [Option<[bool; 5]>; 2],
     /// Log lines up to here were there while the console showed.
     log_seen: usize,
     /// Only the graph shows. These panels come back after that.
-    graph_only: Option<[bool; 4]>,
+    graph_only: Option<[bool; 5]>,
+    /// The numbers of the STATISTICS panel, with the sample they come from.
+    stats_of: Option<(usize, Arc<Vec<statistics::Channel>>)>,
     /// The edits that run now come from the mouse on the graph.
     by_mouse: bool,
     /// The image fills the window. The view that comes back after that.
@@ -308,8 +311,8 @@ type Want = (NodeId, u64, [Option<(NodeId, u64)>; 2]);
 
 /// The panels that are open at first: filmstrip and properties, not the scopes, and the console only around the
 /// graph. Around the image ` opens it.
-const fn usual(graph_first: bool) -> [bool; 4] {
-    [true, true, graph_first, false]
+const fn usual(graph_first: bool) -> [bool; 5] {
+    [true, true, graph_first, false, false]
 }
 
 /// The command prompt.
@@ -459,6 +462,7 @@ impl App {
             layouts: [None; 2],
             log_seen: 0,
             graph_only: None,
+            stats_of: None,
             by_mouse: false,
             full: None,
             space_down: None,
@@ -991,6 +995,16 @@ impl App {
                 self.show[3] ^= true;
                 self.sizes.set = 2; // it opens in its usual size
             }
+            Cmd::Statistics => {
+                self.show[4] ^= true;
+                self.sizes.set = 2;
+            }
+            Cmd::PrintStatistics => match self.statistics() {
+                Some((numbers, about)) => {
+                    statistics::text(&numbers, &about).lines().for_each(|l| self.log(l.into(), TEXT))
+                }
+                None => self.log("warning nothing is viewed".into(), WARN),
+            },
             Cmd::Pin => {
                 self.pin = if self.pin.is_some() { None } else { self.subject_path() };
             }
@@ -1959,7 +1973,8 @@ impl eframe::App for App {
             return self.ask_about_changes(&ctx);
         }
         let window = ui.available_size();
-        let right = self.show[1] || self.show[3] || self.settings.graph_first && self.graph_only.is_none();
+        let right =
+            self.show[1] || self.show[3] || self.show[4] || self.settings.graph_first && self.graph_only.is_none();
         let sides = [self.show[0], right];
         self.sizes.follow(window);
         if sides != std::mem::replace(&mut self.sizes.sides, sides) {
@@ -2006,7 +2021,7 @@ impl App {
                 self.filmstrip(ui);
             });
         }
-        if self.show[1] || self.show[3] {
+        if self.show[1] || self.show[3] || self.show[4] {
             let range = self.sizes.range(PROPERTIES);
             Panel::right("properties").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
@@ -2048,7 +2063,7 @@ impl App {
             let range = self.sizes.range(PROPERTIES);
             Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, PROPERTIES, ui.max_rect().width());
-                if !self.show[1] && !self.show[3] {
+                if !self.show[1] && !self.show[3] && !self.show[4] {
                     return self.viewer_area(ui);
                 }
                 let range = self.sizes.range(GRAPH);
@@ -2058,7 +2073,7 @@ impl App {
                 });
                 self.beside(ui);
             });
-        } else if self.show[1] || self.show[3] {
+        } else if self.show[1] || self.show[3] || self.show[4] {
             let range = self.sizes.range(PROPERTIES);
             Panel::right("right").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.beside(ui);
@@ -2067,8 +2082,22 @@ impl App {
         egui::CentralPanel::default().frame(plain(BG)).show(ui, |ui| self.graph_area(ui));
     }
 
-    /// The properties with the scopes below them, or the one that is open.
+    /// The properties with the scopes and the statistics below them, or those that are open.
     fn beside(&mut self, ui: &mut Ui) {
+        if self.show[4] {
+            if !self.show[1] && !self.show[3] {
+                return self.statistics_area(ui);
+            }
+            let range = self.sizes.range(STATISTICS);
+            let frame = Frame::NONE.fill(PANEL);
+            Panel::bottom("statistics").resizable(true).size_range(range).frame(frame).show(ui, |ui| {
+                self.sizes.keep(ui, STATISTICS, ui.max_rect().height());
+                self.statistics_area(ui);
+            });
+        }
+        if !self.show[1] && !self.show[3] {
+            return;
+        }
         if !self.show[1] {
             return self.scopes_area(ui);
         }
@@ -2179,6 +2208,7 @@ impl App {
                         2 => self.properties(ui),
                         3 => self.filmstrip(ui),
                         5 => self.scopes_area(ui),
+                        6 => self.statistics_area(ui),
                         _ => self.console(ui),
                     });
                 });
