@@ -59,6 +59,7 @@ pub mod filter {
     pub mod minimum;
     pub mod motion_blur;
     pub mod normal_map;
+    pub mod pixelate;
     pub mod radial_blur;
     pub mod spikes;
     pub mod starnet;
@@ -186,6 +187,7 @@ nodes! {
     Glow = filter::glow,
     Convolve = filter::convolve,
     NormalMap = filter::normal_map,
+    Pixelate = filter::pixelate,
     SyntheticStars = filter::synthetic_stars,
     Spikes = filter::spikes,
     Denoise = noise::denoise,

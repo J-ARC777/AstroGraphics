@@ -285,7 +285,9 @@ impl Chain {
     }
 }
 
-pub const SAMPLING: &[&str] = &["Lanczos", "Bicubic", "Bilinear", "Nearest"];
+pub const SAMPLING: &[&str] = &["Lanczos", "Bicubic", "Bilinear", "Nearest", "Area"];
+/// The place of Nearest in [`SAMPLING`].
+pub const NEAREST: usize = 3;
 
 /// Where the pixels of an image come from: `at = m * p + t`, in pixels of the full images.
 /// The longest side of an image that the GPU can hold, from the device once it is there.
@@ -312,6 +314,7 @@ impl Warp {
             0 => 3.0 * widen,
             1 => 2.0 * widen,
             2 => widen,
+            4 => 0.5 * widen,
             _ => 0.0,
         }
     }

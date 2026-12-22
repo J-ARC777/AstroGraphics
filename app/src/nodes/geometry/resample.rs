@@ -4,10 +4,11 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "RESAMPLE",
     group: "GEOMETRY",
-    about: "Makes the image larger or smaller.",
+    about: "Makes the image larger or smaller, down to a few pixels. Area averages what each new pixel covers, \
+            for clean blocks; Nearest keeps them sharp on the way up again.",
     words: "geometry resize scale bin",
     inputs: &[Ty::Image],
-    params: &[float("scale", 0.05, 4.0, 0.5, 3), choice("sampling", SAMPLING)],
+    params: &[dark("scale", 0.001, 4.0, 0.5, 3), choice("sampling", SAMPLING)],
     work: Work::Geometry(warp),
     ..OP
 };

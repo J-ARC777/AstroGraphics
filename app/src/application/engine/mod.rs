@@ -39,7 +39,7 @@ use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Planes, Stats};
 use crate::application::math::{Mtf, median};
 use crate::application::sequence::numbered;
-use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, SAMPLING, Ty, Warp, Work};
+use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, Ty, Warp, Work};
 
 use cache::*;
 pub use cache::{Area, Img};

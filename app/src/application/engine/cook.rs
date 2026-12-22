@@ -384,7 +384,7 @@ impl<'a> Cooker<'a> {
         let m = [0, 1].map(|r| [0, 1].map(|c| w.m[r][c] * k[r] * l[c]));
         let t = [0, 1].map(|r| w.t[r] * k[r]);
         // A halved image does not line up with whole pixels any more.
-        let sampling = if self.level > 0 && w.sampling == SAMPLING.len() - 1 { 2 } else { w.sampling };
+        let sampling = if self.level > 0 && w.sampling == crate::application::spec::NEAREST { 2 } else { w.sampling };
         let shrink = (m[0][0].hypot(m[1][0])).max(m[0][1].hypot(m[1][1])).max(1.0);
         let shrink = if shrink < 1.001 { 1.0 } else { shrink };
         let support = Warp { sampling, ..w }.support(shrink);

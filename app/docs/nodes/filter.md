@@ -236,6 +236,20 @@ Takes brightness as height and makes the normals of that surface, x y z as red g
 | scale | 0.0 to 50.0, default 2.0 |
 | invert | Off / On; default off |
 
+## PIXELATE
+
+Makes the image out of square blocks of a size, each the mean of its pixels, and keeps its size. Levels above 1 also cut each channel to that many steps, for a small palette.
+
+- Console name: `pixelate`
+- In: image, mask (optional, where the node works)
+- Out: image, with the channels of its input
+- Search words: mosaic blocks minecraft pixel art retro posterize
+
+| Parameter | Values |
+| --- | --- |
+| size | 2 to 512, default 16 |
+| levels | 0 to 32, default 0 |
+
 ## SYNTHETIC STARS
 
 Draws a round star (Moffat profile) with the light of each star that Star Detect found, as a mono layer. Put it over a starless image with Layer Merge, mode Screen or Add.

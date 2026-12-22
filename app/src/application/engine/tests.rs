@@ -2184,3 +2184,33 @@ fn the_gradient_map_never_jumps() {
         last = now;
     }
 }
+
+/// Resample comes down to one pixel, Area makes means, and Pixelate makes flat blocks.
+#[test]
+fn blocks_are_means_and_flat() {
+    let e = engine(1 << 30);
+    let (f, img) = painted("blocks", [32, 24], 3, |c, x, y| ((x * 7 + y * 13 + c as u32 * 5) % 17) as f32 / 17.0);
+    let (d, id) = only(&f, Kind::Resample, &[("scale", F(0.001))]);
+    assert_eq!(render(&e, &d, id).unwrap().size, [1, 1]);
+    let (d, id) = only(&f, Kind::Resample, &[("scale", F(0.25)), ("sampling", C(4))]);
+    let small = render(&e, &d, id).unwrap();
+    assert_eq!(small.size, [8, 6]);
+    let mean = |c: usize, x0: u32, y0: u32| {
+        let all: f32 = (0..4)
+            .flat_map(|y| (0..4).map(move |x| (x0 + x, y0 + y)))
+            .map(|(x, y)| img.data[c][(y * 32 + x) as usize])
+            .sum();
+        all / 16.0
+    };
+    assert!((small.data[1][8 + 3] - mean(1, 12, 4)).abs() < 1e-5, "{} {}", small.data[1][11], mean(1, 12, 4));
+    let (d, id) = only(&f, Kind::Pixelate, &[("size", F(8.0))]);
+    let out = render(&e, &d, id).unwrap();
+    for plane in &out.data {
+        for y in 0..24u32 {
+            for x in 0..32u32 {
+                let corner = plane[((y / 8 * 8) * 32 + x / 8 * 8) as usize];
+                assert!((plane[(y * 32 + x) as usize] - corner).abs() < 1e-6, "flat at {x} {y}");
+            }
+        }
+    }
+}

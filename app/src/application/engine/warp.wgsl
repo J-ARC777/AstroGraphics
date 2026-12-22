@@ -12,6 +12,10 @@ fn kernel_at(x: f32, sampling: f32) -> f32 {
         if (a < 2.0) { return ((-0.5 * a + 2.5) * a - 4.0) * a + 2.0; }
         return 0.0;
     }
+    if (sampling == 4.0) { // Area: each pixel of the result is the mean of what it covers
+        if (a < 0.5) { return 1.0; }
+        return 0.0;
+    }
     return max(1.0 - a, 0.0);
 }
 fn kernel(p: vec2u) -> vec3f {

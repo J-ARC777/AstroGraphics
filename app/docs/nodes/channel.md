@@ -74,7 +74,7 @@ Chooses for red, green and blue which channel each one takes.
 
 ## CHANNEL MIXER
 
-Makes each channel from a mix of all three. Weights go from 0 to 2, so that no channel turns negative.
+Makes each channel from a mix of all three. Weights go from 0 to 1, so that no channel turns negative.
 
 - Console name: `channel_mixer`
 - In: image, mask (optional, where the node works)
@@ -84,15 +84,15 @@ Makes each channel from a mix of all three. Weights go from 0 to 2, so that no c
 
 | Parameter | Values |
 | --- | --- |
-| red_r | 0.000 to 2.000, default 1.000 |
-| red_g | 0.000 to 2.000, default 0.000 |
-| red_b | 0.000 to 2.000, default 0.000 |
-| green_r | 0.000 to 2.000, default 0.000 |
-| green_g | 0.000 to 2.000, default 1.000 |
-| green_b | 0.000 to 2.000, default 0.000 |
-| blue_r | 0.000 to 2.000, default 0.000 |
-| blue_g | 0.000 to 2.000, default 0.000 |
-| blue_b | 0.000 to 2.000, default 1.000 |
+| red_r | 0.000 to 1.000, default 1.000 |
+| red_g | 0.000 to 1.000, default 0.000 |
+| red_b | 0.000 to 1.000, default 0.000 |
+| green_r | 0.000 to 1.000, default 0.000 |
+| green_g | 0.000 to 1.000, default 1.000 |
+| green_b | 0.000 to 1.000, default 0.000 |
+| blue_r | 0.000 to 1.000, default 0.000 |
+| blue_g | 0.000 to 1.000, default 0.000 |
+| blue_b | 0.000 to 1.000, default 1.000 |
 
 ## LUMINANCE INSERT
 

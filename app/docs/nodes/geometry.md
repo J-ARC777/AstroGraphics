@@ -33,11 +33,11 @@ Turns and flips the image. The canvas grows so that nothing is lost.
 | turn | 0 / 90 / 180 / 270; default 0 |
 | angle | -45.00 to 45.00, default 0.00 |
 | flip | None / Horizontal / Vertical; default none |
-| sampling | Lanczos / Bicubic / Bilinear / Nearest; default lanczos |
+| sampling | Lanczos / Bicubic / Bilinear / Nearest / Area; default lanczos |
 
 ## RESAMPLE
 
-Makes the image larger or smaller.
+Makes the image larger or smaller, down to a few pixels. Area averages what each new pixel covers, for clean blocks; Nearest keeps them sharp on the way up again.
 
 - Console name: `resample`
 - In: image
@@ -46,5 +46,5 @@ Makes the image larger or smaller.
 
 | Parameter | Values |
 | --- | --- |
-| scale | 0.050 to 4.000, default 0.500 |
-| sampling | Lanczos / Bicubic / Bilinear / Nearest; default lanczos |
+| scale | 0.001 to 4.000, default 0.500 |
+| sampling | Lanczos / Bicubic / Bilinear / Nearest / Area; default lanczos |

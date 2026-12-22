@@ -403,7 +403,7 @@ Makes the sky grey by shifting the channels to one level.
 
 ## VIGNETTE
 
-Darkens or brightens the edges, also to correct a lens.
+Darkens or brightens the edges, also to correct a lens. The center may lie outside the image, and size and softness reach past the corners, for a slight or lopsided falloff. Roundness 1 is a circle, 0 the shape of the image; angle turns the oval.
 
 - Console name: `vignette`
 - In: image, mask (optional, where the node works)
@@ -413,10 +413,12 @@ Darkens or brightens the edges, also to correct a lens.
 | Parameter | Values |
 | --- | --- |
 | amount | -1.50 to 1.50, default -0.50 |
-| size | 0.00 to 1.50, default 0.50 |
-| softness | 0.01 to 1.50, default 0.60 |
-| x | 0.000 to 1.000, default 0.500 |
-| y | 0.000 to 1.000, default 0.500 |
+| size | 0.00 to 3.00, default 0.50 |
+| softness | 0.01 to 3.00, default 0.60 |
+| x | -0.500 to 1.500, default 0.500 |
+| y | -0.500 to 1.500, default 0.500 |
+| roundness | 0.00 to 1.00, default 1.00 |
+| angle | -90 to 90, default 0 |
 
 ## LENS PROFILE
 
