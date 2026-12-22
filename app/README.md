@@ -226,15 +226,24 @@ There is no stacking: every image stays an image of its own.
 
 ## StarNet
 
-Supports StarNet++ CLI integration. StarNet++ is made by Nikita Misiura and is not included: install its command-line
-tool from <https://starnetastro.com/> and point the STARNET node at it. AstroGraphics is not affiliated with or
-endorsed by StarNet++. The app
-finds it in the PATH or in its usual folder, and a STARNET node says NO STARNET if there is none. CHOOSE PROGRAM takes
-another copy or an older version. Then press RUN. The image goes out and comes back as 16-bit TIFF, so it
-loses depth, and the node says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.
+**Supports StarNet++ CLI Integration:** the STARNET node removes stars with StarNet++ (StarNet2), run as a separate
+command-line program. StarNet++ is not included: download and install it from its official site,
+<https://starnetastro.com/>.
 
-StarNet has its own license: not open source, and for astrophotography only. STARNET2 LICENSE in the properties
-opens it. Read it before use.
+Setup:
+
+1. Install StarNet2 with its installer, in the folder it suggests (`C:\Program Files\StarNet2`). AstroGraphics finds
+   `StarNet2\bin\starnet2.exe` there by itself, or on the PATH, and checks it. Edit > Preferences > STARNET shows which
+   program it found.
+2. If StarNet2 is somewhere else, the first RUN of a STARNET node asks for its `starnet2.exe`. CHOOSE… under Edit >
+   Preferences > STARNET, or CHOOSE PROGRAM… in the node's properties, changes it later; that also takes an older
+   StarNet. The app keeps the choice. A STARNET node says NO STARNET while there is none.
+3. Add a STARNET node and press RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node
+   says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.
+
+StarNet++ is made by Nikita Misiura. AstroGraphics is not affiliated with or endorsed by StarNet++ or its author.
+StarNet++ is used under its own license, which comes with it: not open source, and for astrophotography only. STARNET2
+LICENSE in the node's properties opens it. Read it before use.
 
 Results of StarNet and of baking are kept in `%LOCALAPPDATA%\astrographics\results`. Nothing deletes them, and a project only links to them.
 The program's path is in `%APPDATA%\astrographics\settings.txt`. Set `ASTROGRAPHICS_DATA` to use another folder for both.

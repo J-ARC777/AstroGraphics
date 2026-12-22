@@ -4,9 +4,12 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "STARNET",
     group: "FILTER",
-    about: "Removes stars with StarNet++ (StarNet++ CLI integration). StarNet++ is made by Nikita Misiura and is not \
-            included: install its command-line tool and choose it here. AstroGraphics is not affiliated with or \
-            endorsed by StarNet++. Runs only when you press RUN.",
+    about: "Supports StarNet++ CLI Integration: removes stars with StarNet++ (StarNet2), run as a separate \
+            command-line program when you press RUN. StarNet++ is not included: install it from its official site. \
+            Installed in its default folder, it is found by itself; otherwise the first RUN asks for starnet2.exe, \
+            and Edit > Preferences > STARNET changes it later. The image goes to StarNet as 16-bit TIFF. StarNet++ \
+            is made by Nikita Misiura; AstroGraphics is not affiliated with or endorsed by StarNet++ or its author, \
+            and StarNet++ is used under its own license, which comes with it.",
     words: "starless stars remove ai",
     params: &[
         choice("input", &["Stretched", "Linear"]),
