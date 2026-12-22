@@ -2277,6 +2277,7 @@ impl App {
             let [r, g, b] = TINTS[self.settings.tint].1.map(|v| v as f32 / 255.0);
             viewer::Cover { mask, tint: [r, g, b, 0.55], label }
         });
+        let spots = self.spots();
         let (view, layout) = (&mut self.view, &mut self.layout);
         let stars = self.stars.as_deref();
         let part = self.part.as_ref();
@@ -2284,7 +2285,7 @@ impl App {
         if !view.copy {
             self.image_rect = room;
         }
-        viewer::ui(
+        let changes = viewer::ui(
             ui,
             view,
             layout,
@@ -2296,7 +2297,11 @@ impl App {
             &self.stretch,
             self.changed_at,
             &self.latency,
+            spots.as_ref().map(|s| &s.1),
         );
+        if let Some((id, _)) = spots {
+            self.spot_edits(ui.ctx(), id, changes);
+        }
         self.pager_in_viewer(ui, room);
         self.small_note(ui, room);
         self.viewer_help(ui, room);
@@ -2304,6 +2309,47 @@ impl App {
 }
 
 impl App {
+    /// The spots of the selected Retouch node, when the image shows that node or its input.
+    fn spots(&self) -> Option<(NodeId, viewer::Spots)> {
+        use crate::nodes::adjust::retouch;
+        let id = self.graph.selected?;
+        let n = self.level.nodes.get(&id).filter(|n| n.kind == Kind::Retouch && !n.bypass)?;
+        let shown = self.subject_id()?;
+        let input = n.inputs.first().copied().flatten().map(|i| self.flat_id(i));
+        if shown != self.flat_id(id) && Some(shown) != input || self.layout.compare != Compare::Off {
+            return None;
+        }
+        let list = (0..retouch::count(n)).map(|k| {
+            let [at, from] = retouch::spot(n, k);
+            (at, from, retouch::radius(n, k))
+        });
+        Some((id, viewer::Spots { list: list.collect(), brush: retouch::brush(n) }))
+    }
+
+    /// Turns what the tool did on the image into edits of the Retouch node.
+    fn spot_edits(&mut self, ctx: &egui::Context, id: NodeId, changes: Vec<crate::nodes::adjust::retouch::Change>) {
+        let mut edits = vec![];
+        for c in changes {
+            // Each change sees the ones before it.
+            let Some(n) = self.level.nodes.get(&id) else { return };
+            let mut n = (**n).clone();
+            for e in &edits {
+                if let Edit::SetAll { values, .. } = e {
+                    for (i, v) in values {
+                        n.params[*i] = Value::Float(*v);
+                    }
+                }
+            }
+            let values = crate::nodes::adjust::retouch::change(&n, c);
+            if !values.is_empty() {
+                edits.push(Edit::SetAll { id, values });
+            }
+        }
+        if !edits.is_empty() {
+            self.run_edits(ctx, edits);
+        }
+    }
+
     /// Labels for the image and its reference, and whether there should be no reference.
     fn names(&self) -> ([String; 2], bool) {
         let name = |path: &[NodeId]| self.name_of(path).unwrap_or("?").to_owned();

@@ -449,7 +449,7 @@ Moves red and blue towards or away from the middle, so that colored fringes at t
 
 ## RETOUCH
 
-Covers up to six spots, such as dust, a satellite or a hot pixel, with pixels from another place. Heal takes only their detail and keeps the brightness around the spot.
+Covers spots, such as dust, a satellite trail or a hot pixel, with pixels from another place. While it is selected, click the image to place a spot, drag to paint a row of them, drag a ring to move it, right-click a ring to remove it and Shift+wheel to size it. Heal takes only the detail from there.
 
 - Console name: `retouch`
 - In: image, mask (optional, where the node works)
@@ -461,11 +461,12 @@ Covers up to six spots, such as dust, a satellite or a hot pixel, with pixels fr
 | mode | Heal / Clone; default heal |
 | radius | 2 to 200, default 20 |
 | feather | 0.00 to 1.00, default 0.50 |
-| spots | 0 to 6, default 0 |
-| x1 … x6 | 0.0000 to 1.0000, default 0.5000 |
-| y1 … y6 | 0.0000 to 1.0000, default 0.5000 |
-| from_x1 … from_x6 | 0.0000 to 1.0000, default 0.6000 |
-| from_y1 … from_y6 | 0.0000 to 1.0000, default 0.5000 |
+| spots | 0 to 40, default 0 |
+| x1 … x40 | 0.0000 to 1.0000, default 0.5000 |
+| y1 … y40 | 0.0000 to 1.0000, default 0.5000 |
+| from_x1 … from_x40 | 0.0000 to 1.0000, default 0.6000 |
+| from_y1 … from_y40 | 0.0000 to 1.0000, default 0.5000 |
+| size1 … size40 | 0 to 200, default 0 |
 
 ## BIT DEPTH
 

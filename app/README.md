@@ -130,13 +130,11 @@ REFERENCE window at that node (also Help > Node reference, or `node_reference` i
 - Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest
   size is mostly noise, so detail weaker than `noise` times the measured noise is not strengthened. At 0 everything is.
 - Crop, the gradients and Vignette: drag the frame on the small picture of the input. So for the center of Radial Blur.
-- Retouch: ADD SPOT, then drag its big ring onto the spot to cover and its small ring to where the pixels come from.
-  Heal takes only the detail from there, Clone the pixels themselves.
-
-The sliders below do the same, and a drag is one undo step.
-
-## Good to know about the nodes
-
+- Retouch works on the image while it is selected and the viewer shows it or its input: a click places a spot,
+  a drag paints a row of spots (for a satellite trail; their pixels come from beside the row), a ring drags,
+  right-click on a ring removes it, Shift+wheel sizes the next spots and the one under the mouse, and Alt+click
+  sets where the last spot takes its pixels. Up to 40 spots, each with its own size. The small picture in its
+  properties still works too. Heal takes only the detail from there, Clone the pixels themselves.
 - Background Extract fits a smooth sky to a grid of samples, leaves out those on bright objects, and subtracts or
   divides by it. Use it on linear data, and set "show" to Background to see what it takes off. A nebula that fills the
   image looks like sky to it, so keep the degree low then.
