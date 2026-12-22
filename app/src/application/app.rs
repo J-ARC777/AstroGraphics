@@ -817,6 +817,7 @@ impl App {
                 Some(n) if !self.node_help.open && n.kind != Kind::Group => self.node_help.show(n.kind),
                 _ => self.node_help.open ^= true,
             },
+            Cmd::Docs(page) => self.open_docs(&crate::application::docs::folder().join(page)),
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::ImportSequence => self.pick_file(ctx, Pick::Sequence),
             Cmd::Image(by) => self.step_image(ctx, by as i64),

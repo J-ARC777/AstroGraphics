@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCNR · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>SCNR</h1>
+<p>Subtractive Chromatic Noise Reduction: removes a green or magenta cast.</p>
+<dl>
+<dt>Console name</dt><dd><code>scnr</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Colors</dt><dd>Works on colors: a mono image goes through unchanged.</dd>
+<dt>Search words</dt><dd>remove green cast unpurple magenta noise</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>amount</code></td><td>0.00 to 1.00, default 1.00</td></tr>
+<tr><td><code>color</code></td><td>Green / Magenta; default green</td></tr>
+<tr><td><code>limit</code></td><td>Average / Maximum; default average</td></tr>
+<tr><td><code>brightness</code></td><td>Keep / Change; default keep</td></tr>
+</table>
+<nav class="steps"><a href="color_balance.html">← COLOR BALANCE</a><a class="next" href="selective_color.html">SELECTIVE COLOR →</a></nav>
+</body>
+</html>

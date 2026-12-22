@@ -2,6 +2,7 @@
 pub mod app;
 pub mod bench;
 pub mod cli;
+pub mod docs;
 pub mod engine;
 pub mod graph;
 pub mod help;

@@ -5,7 +5,7 @@ use egui::{RichText, Ui, vec2};
 use super::App;
 use crate::application::graph::doc::{GROUPS, KINDS, Kind};
 use crate::application::help;
-use crate::application::ui::theme::{FOCUS, TEXT, quiet, semibold, small};
+use crate::application::ui::theme::{ERROR, FOCUS, QUIET, TEXT, quiet, semibold, small};
 
 #[derive(Default)]
 pub struct Reference {
@@ -31,9 +31,22 @@ fn listed() -> impl Iterator<Item = Kind> {
 }
 
 impl App {
+    /// Opens a page of the HTML docs in the browser, or says why not.
+    pub(super) fn open_docs(&mut self, page: &std::path::Path) {
+        match crate::application::docs::open(page) {
+            Ok(()) => self.log(format!("opened {}", page.display()), QUIET),
+            Err(e) => self.log(format!("error {e}"), ERROR),
+        }
+    }
+
     pub(super) fn reference_window(&mut self, ctx: &egui::Context) {
         if let Some(kind) = help::asked(ctx) {
             self.node_help.show(kind);
+        }
+        if let Some(kind) =
+            ctx.data_mut(|d| d.remove_temp::<Option<Kind>>(egui::Id::unique("open docs page"))).flatten()
+        {
+            self.open_docs(&crate::application::docs::node_page(kind));
         }
         if !self.node_help.open {
             return;
@@ -97,7 +110,12 @@ fn text(ui: &mut Ui, kind: Kind, go: &mut Option<Kind>) {
     let s = kind.spec();
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.label(RichText::new(s.name).font(semibold(16.0)));
-    ui.label(quiet(format!("{} · console name {}", s.group, kind.id())));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(quiet(format!("{} · console name {}", s.group, kind.id())));
+        if ui.small_button("OPEN IN BROWSER").on_hover_text("Opens this node's page of the HTML docs.").clicked() {
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("open docs page"), Some(kind)));
+        }
+    });
     ui.add(egui::Label::new(s.about).wrap());
     // Other nodes it names, to go to.
     let named: Vec<Kind> = listed().filter(|k| *k != kind && s.about.contains(k.name())).collect();

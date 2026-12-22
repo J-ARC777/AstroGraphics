@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STARNET · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>STARNET</h1>
+<p>Removes stars with your own StarNet program. Runs only when you press RUN.</p>
+<dl>
+<dt>Console name</dt><dd><code>starnet</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>starless stars remove ai</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>input</code></td><td>Stretched / Linear; default stretched</td></tr>
+<tr><td><code>output</code></td><td>Starless / Stars; default starless</td></tr>
+<tr><td><code>stride</code></td><td>256 / 128 / 64; default 256</td></tr>
+</table>
+<nav class="steps"><a href="gauss_blur.html">← GAUSS BLUR</a><a class="next" href="box_blur.html">BOX BLUR →</a></nav>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GRADIENT MAP · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>GRADIENT MAP</h1>
+<p>Colors the image by its brightness, from the shadow color to the highlight color. Brightness stays. The colors mix straight, so opposite hues meet in grey.</p>
+<dl>
+<dt>Console name</dt><dd><code>gradient_map</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, RGB</dd>
+<dt>Search words</dt><dd>tone split toning colorize duotone false color</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>shadow_hue</code></td><td>0 to 360, default 220</td></tr>
+<tr><td><code>shadow_sat</code></td><td>0.00 to 1.00, default 0.60</td></tr>
+<tr><td><code>light_hue</code></td><td>0 to 360, default 35</td></tr>
+<tr><td><code>light_sat</code></td><td>0.00 to 1.00, default 0.60</td></tr>
+<tr><td><code>balance</code></td><td>0.05 to 0.95, default 0.50</td></tr>
+<tr><td><code>amount</code></td><td>0.00 to 1.00, default 1.00</td></tr>
+</table>
+<nav class="steps"><a href="invert.html">← INVERT</a><a class="next" href="lut.html">LUT →</a></nav>
+</body>
+</html>

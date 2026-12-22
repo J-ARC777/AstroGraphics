@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MASKED STRETCH · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-stretch.html">STRETCH</a></nav>
+<h1>MASKED STRETCH</h1>
+<p>Stretches linear data in many small steps. Each step is held back where the image is already bright, so star cores and bright nebulae keep their color and shape while the sky comes up to the target. Clip takes that much off the sky first. It measures the image by itself.</p>
+<dl>
+<dt>Console name</dt><dd><code>masked_stretch</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>linear stretch nonlinear stars protect auto</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>target</code></td><td>0.050 to 0.500, default 0.200</td></tr>
+<tr><td><code>steps</code></td><td>2 to 100, default 30</td></tr>
+<tr><td><code>clip</code></td><td>0.000 to 0.500, default 0.000</td></tr>
+</table>
+<nav class="steps"><a class="next" href="mtf_stretch.html">MTF STRETCH →</a></nav>
+</body>
+</html>

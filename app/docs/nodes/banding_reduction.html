@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BANDING REDUCTION · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-noise.html">NOISE</a></nav>
+<h1>BANDING REDUCTION</h1>
+<p>Smooths the steps of a gradient, such as a sky after a strong stretch of 8 or 16 bit data, and adds a little dither so that they do not come back. Only areas that differ from their surroundings by less than the threshold change; edges and stars stay.</p>
+<dl>
+<dt>Console name</dt><dd><code>banding_reduction</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>posterize steps gradient dither smooth deband</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>threshold</code></td><td>0.0000 to 0.0500, default 0.0100</td></tr>
+<tr><td><code>radius</code></td><td>1 to 32, default 8</td></tr>
+<tr><td><code>dither</code></td><td>0.00 to 1.00, default 0.50</td></tr>
+</table>
+<nav class="steps"><a class="next" href="cosmetic_correction.html">COSMETIC CORRECTION →</a></nav>
+</body>
+</html>

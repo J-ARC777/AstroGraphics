@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SYNTHETIC STARS · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>SYNTHETIC STARS</h1>
+<p>Draws a round star (Moffat profile) with the light of each star that Star Detect found, as a mono layer. Put it over a starless image with Layer Merge, mode Screen or Add.</p>
+<dl>
+<dt>Console name</dt><dd><code>synthetic_stars</code></dd>
+<dt>In</dt><dd>stars (from Star Detect)</dd>
+<dt>Out</dt><dd>image, mono</dd>
+<dt>Search words</dt><dd>stars replace round reduce moffat recompose star layer</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>fwhm</code></td><td>1.00 to 10.00, default 2.50</td></tr>
+<tr><td><code>beta</code></td><td>1.5 to 6.0, default 3.0</td></tr>
+<tr><td><code>brightness</code></td><td>0.00 to 4.00, default 1.00</td></tr>
+<tr><td><code>count</code></td><td>1 to 5000, default 2000</td></tr>
+</table>
+<nav class="steps"><a href="pixelate.html">← PIXELATE</a><a class="next" href="diffraction_spikes.html">DIFFRACTION SPIKES →</a></nav>
+</body>
+</html>

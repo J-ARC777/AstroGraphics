@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>READ SEQUENCE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-buffer-io.html">BUFFER / IO</a></nav>
+<h1>READ SEQUENCE</h1>
+<p>Loads the images of a folder one at a time. The graph after it works on each: step through them, and EXPORT ALL on a Write node writes one file for every image. Opening one image picks its whole folder.</p>
+<dl>
+<dt>Console name</dt><dd><code>read_sequence</code></dd>
+<dt>In</dt><dd>none</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>open load import files folder frames batch series lights subs</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>file</code></td><td>a file to read</td></tr>
+<tr><td><code>data</code></td><td>Auto / Linear / Normalized; default auto</td></tr>
+<tr><td><code>only</code></td><td>a part of the file names; empty for all images</td></tr>
+</table>
+<nav class="steps"><a href="read_file.html">← READ FILE</a><a class="next" href="input.html">INPUT →</a></nav>
+</body>
+</html>

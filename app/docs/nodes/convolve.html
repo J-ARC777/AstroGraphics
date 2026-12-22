@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CONVOLVE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>CONVOLVE</h1>
+<p>Adds up the pixels around each one with weights that you type: rows apart by ; (up to 15 × 15).</p>
+<dl>
+<dt>Console name</dt><dd><code>convolve</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>kernel custom matrix filter emboss edge</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>kernel</code></td><td>a square of numbers, rows apart by `;`; default `0 -1 0; -1 5 -1; 0 -1 0`</td></tr>
+<tr><td><code>divide</code></td><td>By sum / No; default by sum</td></tr>
+</table>
+<nav class="steps"><a href="glow.html">← GLOW</a><a class="next" href="normal_map.html">NORMAL MAP →</a></nav>
+</body>
+</html>

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UNPURPLE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>UNPURPLE</h1>
+<p>Takes the purple or blue halos off bright stars, which lenses make. It works only around small bright spots no wider than star size, out to the radius, and leaves the rest of the image alone, unlike <a href="scnr.html">SCNR</a>.</p>
+<dl>
+<dt>Console name</dt><dd><code>unpurple</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Colors</dt><dd>Works on colors: a mono image goes through unchanged.</dd>
+<dt>Search words</dt><dd>fringe halo chromatic aberration purple blue stars lens</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>amount</code></td><td>0.00 to 1.00, default 1.00</td></tr>
+<tr><td><code>radius</code></td><td>1 to 50, default 8</td></tr>
+<tr><td><code>threshold</code></td><td>0.000 to 0.500, default 0.050</td></tr>
+<tr><td><code>star_size</code></td><td>1 to 20, default 4</td></tr>
+</table>
+<nav class="steps"><a href="selective_color.html">← SELECTIVE COLOR</a><a class="next" href="calibrate.html">CALIBRATE →</a></nav>
+</body>
+</html>

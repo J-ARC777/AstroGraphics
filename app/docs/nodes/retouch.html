@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RETOUCH · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>RETOUCH</h1>
+<p>Covers spots, such as dust, a satellite trail or a hot pixel, with pixels from another place. While it is selected, click the image to place a spot, drag to paint a row of them, drag a ring to move it, right-click a ring to remove it and Shift+wheel to size it. Heal takes only the detail from there.</p>
+<dl>
+<dt>Console name</dt><dd><code>retouch</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>clone heal stamp spot dust satellite trail remove repair</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>mode</code></td><td>Heal / Clone; default heal</td></tr>
+<tr><td><code>radius</code></td><td>2 to 200, default 20</td></tr>
+<tr><td><code>feather</code></td><td>0.00 to 1.00, default 0.50</td></tr>
+<tr><td><code>spots</code></td><td>0 to 40, default 0</td></tr>
+<tr><td><code>x1 … x40</code></td><td>0.0000 to 1.0000, default 0.5000</td></tr>
+<tr><td><code>y1 … y40</code></td><td>0.0000 to 1.0000, default 0.5000</td></tr>
+<tr><td><code>from_x1 … from_x40</code></td><td>0.0000 to 1.0000, default 0.6000</td></tr>
+<tr><td><code>from_y1 … from_y40</code></td><td>0.0000 to 1.0000, default 0.5000</td></tr>
+<tr><td><code>size1 … size40</code></td><td>0 to 200, default 0</td></tr>
+</table>
+<nav class="steps"><a href="chromatic_aberration.html">← CHROMATIC ABERRATION</a><a class="next" href="bit_depth.html">BIT DEPTH →</a></nav>
+</body>
+</html>

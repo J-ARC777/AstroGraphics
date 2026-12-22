@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RESAMPLE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-geometry.html">GEOMETRY</a></nav>
+<h1>RESAMPLE</h1>
+<p>Makes the image larger or smaller, down to a few pixels. Area averages what each new pixel covers, for clean blocks; Nearest keeps them sharp on the way up again.</p>
+<dl>
+<dt>Console name</dt><dd><code>resample</code></dd>
+<dt>In</dt><dd>image</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>geometry resize scale bin</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>scale</code></td><td>0.001 to 4.000, default 0.500</td></tr>
+<tr><td><code>sampling</code></td><td>Lanczos / Bicubic / Bilinear / Nearest / Area; default lanczos</td></tr>
+</table>
+<nav class="steps"><a href="rotate.html">← ROTATE</a></nav>
+</body>
+</html>

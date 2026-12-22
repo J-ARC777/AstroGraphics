@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOISE REDUCTION · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-noise.html">NOISE</a></nav>
+<h1>NOISE REDUCTION</h1>
+<p>Takes off noise on each scale. It measures the noise by itself.</p>
+<dl>
+<dt>Console name</dt><dd><code>noise_reduction</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>denoise wavelet smooth luminance chroma</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>luminance</code></td><td>0.0 to 7.0, default 2.0</td></tr>
+<tr><td><code>color</code></td><td>0.0 to 7.0, default 3.0</td></tr>
+<tr><td><code>scales</code></td><td>1 to 6, default 4</td></tr>
+</table>
+<nav class="steps"><a href="cosmetic_correction.html">← COSMETIC CORRECTION</a><a class="next" href="median.html">MEDIAN →</a></nav>
+</body>
+</html>

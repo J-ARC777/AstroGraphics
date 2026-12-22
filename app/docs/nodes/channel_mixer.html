@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHANNEL MIXER · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-channel.html">CHANNEL</a></nav>
+<h1>CHANNEL MIXER</h1>
+<p>Makes each channel from a mix of all three. Weights go from 0 to 1, so that no channel turns negative.</p>
+<dl>
+<dt>Console name</dt><dd><code>channel_mixer</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Colors</dt><dd>Works on colors: a mono image goes through unchanged.</dd>
+<dt>Search words</dt><dd>matrix weights</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>red_r</code></td><td>0.000 to 1.000, default 1.000</td></tr>
+<tr><td><code>red_g</code></td><td>0.000 to 1.000, default 0.000</td></tr>
+<tr><td><code>red_b</code></td><td>0.000 to 1.000, default 0.000</td></tr>
+<tr><td><code>green_r</code></td><td>0.000 to 1.000, default 0.000</td></tr>
+<tr><td><code>green_g</code></td><td>0.000 to 1.000, default 1.000</td></tr>
+<tr><td><code>green_b</code></td><td>0.000 to 1.000, default 0.000</td></tr>
+<tr><td><code>blue_r</code></td><td>0.000 to 1.000, default 0.000</td></tr>
+<tr><td><code>blue_g</code></td><td>0.000 to 1.000, default 0.000</td></tr>
+<tr><td><code>blue_b</code></td><td>0.000 to 1.000, default 1.000</td></tr>
+</table>
+<nav class="steps"><a href="swizzle.html">← SWIZZLE</a><a class="next" href="luminance_insert.html">LUMINANCE INSERT →</a></nav>
+</body>
+</html>
