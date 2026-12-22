@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Using AstroGraphics · AstroGraphics</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">All nodes</a> · <a href="cli.html">Console</a> · <a href="develop.html">Making your own nodes</a></nav>
+<h1>Using AstroGraphics</h1>
+<p>What each node does is in <a href="index.html">its own page</a>. The keys here are the ones the app comes with; F12 changes them.</p>
+<ul>
+<li><a href="#start">Opening and saving</a></li>
+<li><a href="#graph">Adding and wiring nodes</a></li>
+<li><a href="#arrange">Moving, selecting and arranging</a></li>
+<li><a href="#viewing">Viewing the image</a></li>
+<li><a href="#compare">Comparing</a></li>
+<li><a href="#panels">Panels, scopes and shortcuts</a></li>
+<li><a href="#properties">Controls in the properties</a></li>
+<li><a href="#subgraphs">Subgraphs</a></li>
+<li><a href="#baking">Baking</a></li>
+<li><a href="#filmstrip">Filmstrip</a></li>
+<li><a href="#sequences">Image sequences</a></li>
+<li><a href="#pixel-math">Pixel Math</a></li>
+<li><a href="#starnet">StarNet++</a></li>
+<li><a href="#files">Where files are kept</a></li>
+</ul>
+
+<h2 id="start">Opening and saving</h2>
+<ul>
+<li>Drop an image on the window or press Ctrl+O. It gets a subgraph of its own, named after the file, and that opens. The main graph shows one node per image. Dropping an image that is already there opens its subgraph again.</li>
+<li>A new project is empty. Press Tab over the graph to add nodes, or drop an image there.</li>
+<li>To read a file directly where you are, add a Read File node and press OPEN FILE.</li>
+<li>Read File shows what the file holds. Its "data" says whether that is linear, as from a camera, or normalized, so already stretched. Auto guesses: linear if the median brightness is below 0.1 and the file has more than 8 bits. This changes no pixel. On normalized images the viewer stays in LINEAR, and AUTOSTRETCH leaves them as they are.</li>
+<li>Read File's "debayer" turns a raw one-channel color sensor image into colors as the file loads (bilinear), with the camera's pattern (RGGB, BGGR, GRBG or GBRG). That happens before the previews are made, so they show colors too.</li>
+<li>Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else under the image's name with <code>_edit</code>. If there is such a file already, the new one gets a number.</li>
+<li>Ctrl+S saves a project (<code>.nodegraph</code>, a text file). Images are linked, not copied.</li>
+<li>Ctrl+, opens the preferences. File &gt; Open recent has the last ten projects.</li>
+</ul>
+
+<h2 id="graph">Adding and wiring nodes</h2>
+<ul>
+<li>Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group. After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the selected node. The viewer moves to a new node as soon as it has an image.</li>
+<li>Drag from socket to socket to wire nodes. Drag a wire off an input to disconnect it. Right-click to add a node.</li>
+<li>A click on an output, or on an empty input, picks up a wire. The next click puts it down; Esc or a right-click drops it. Dragging works, too.</li>
+<li>Put a new node on a wire, or drag a node without wires onto one, and it goes into that wire. The wire lights up first. Let go of a new wire over empty graph to choose a node for its end.</li>
+<li>Orange nodes are files and baked pixels, white nodes make masks. Blue sockets and wires are RGB, grey ones are mono, white ones are masks and violet ones are data. Point at a socket to read its type. A wire that fades from grey to blue takes a mono image into a node that works on colors, such as Saturation, which then does nothing. The number on a wire is its bit depth.</li>
+<li>Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.</li>
+<li>Alt+click on a wire, or the period key with the mouse over it, puts a dot into it, to lead the wire around other nodes. Its sockets show when the mouse is near. A deleted node takes the dots that only led to it or on from it. Dots are not in the node search; the console's <code>add dot</code> and the node docs still know them.</li>
+<li>Drag any part of a wire sideways to move it, and double-click that wire to let the app choose its way again.</li>
+</ul>
+
+<h2 id="arrange">Moving, selecting and arranging</h2>
+<ul>
+<li>Drag with the left button to move a node, or the graph or image where nothing else is. The middle button moves them wherever you begin. Drag with the right button to select nodes in a box and open a menu for them. A right-click on a node opens the same menu: Combine into Subgraph, Bake to Image and more. Hold a wire, a node or a box at the edge of the graph, and the graph moves that way.</li>
+<li>Click with Shift, or drag with Shift over empty graph, to add to the selected nodes.</li>
+<li>With several nodes selected, the one closest to the mouse leads: it has the thick outline, its properties show, and V and B work on it.</li>
+<li>Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or another window of the app. On the clipboard they are text.</li>
+<li>Ctrl+Z undoes every graph change; a whole drag is one step. F5 bakes the selected nodes. Esc cancels.</li>
+<li>F2, or Rename in a node's menu, gives a node another name. C brings the whole graph into sight.</li>
+<li>Double-click a node to show only its name and sockets, and again to show everything. A subgraph opens instead; its right-click menu makes it small, and does so for all selected nodes too.</li>
+<li>Shift+F puts a frame around the selected nodes and asks for its title. Drag the title to move what is inside, and the corner to change the size. A double-click on the title changes it, and the properties have the color.</li>
+<li>GRID above the graph sets how strong the dots behind the nodes are, from 0 to 100. Nodes snap to the dots when you drag or place them; hold Alt to move them freely.</li>
+<li>Save as recipe, in the Graph menu and the right-click menu, keeps the selected nodes under a name for every project. Recipes are in the node search (Tab), under Nodes &gt; Recipes and in the console. After a node or at the end of a wire they connect themselves. Highlight Mask and Custom SCNR come with the app. Each recipe is a file in the <code>recipes</code> folder beside the settings; Nodes &gt; Recipes &gt; Open recipe folder shows it, to rename, delete or share them.</li>
+</ul>
+
+<h2 id="viewing">Viewing the image</h2>
+<ul>
+<li>V and B view and bypass the selected node, and the V and B flags on a node do the same. A light bar under the flags marks the viewed node, and an orange one a bypassed node. V on the viewed node goes back to the node that was viewed before. A node is never both: a bypass moves the view to what feeds the node, and back when it is turned on again.</li>
+<li>With PREVIEW SELECTED over the image, a node is viewed as soon as you select it. Otherwise only V changes the view.</li>
+<li>P pins the viewed node: the viewer stays on it, whatever you select, add or open. P again, or V on a node, ends that.</li>
+<li>H fits the image. The arrow keys select the next node, except Left and Right during A/B.</li>
+<li>F shows the image on the whole window until you press it again, and Space while you hold it. G does the same as F for the graph.</li>
+<li>The viewer starts in LINEAR and shows the values as they are. Linear data is nearly black then, and a button in the viewer offers AUTOSTRETCH.</li>
+<li>AUTOSTRETCH stretches all channels with one black point and one curve, which keeps the colors.</li>
+<li>APPLY AS NODE turns the view stretch into an MTF node, with one curve for all channels.</li>
+<li>] and [ step through the channels of the viewed image: RGB, red, green, blue. The box at the top left of the viewer says which one you see, or MONO or MASK.</li>
+<li>M lays a mask over the image in a color: that of the selected node, or of the viewed one. A mask that is viewed itself lies over the image it was made from. Edit &gt; Preferences has the color.</li>
+</ul>
+
+<h2 id="compare">Comparing</h2>
+<ul>
+<li><code>\</code> compares the viewed node with the one that has the REF flag: drag the line, which keeps its place on the image. When it is out of sight, a tab at the edge brings it back; a double-click puts it in the middle of the view. REF is on the Read File that the viewed node comes from. T puts it on the selected node, where it stays, and T again sends it back. Left and Right move it along the chain while you compare. <code>compare_halves</code> shows both side by side instead.</li>
+<li>Alt+Shift+A shows the viewed node inside a region, over its input. Drag the tab to move the region, the edges to resize it.</li>
+<li>Graph › Freeze node freezes the selected node, which gets a FREEZE tag, and unfreezes it again.</li>
+<li>A frozen node keeps its result while you change things above it, for example to compare with it or to try something upstream without moving what is below. It does not make cooking faster: unchanged results are kept anyway.</li>
+</ul>
+
+<h2 id="panels">Panels, scopes and shortcuts</h2>
+<ul>
+<li>Panels follow the window's size and keep the share you drag them to. The filmstrip and the properties go as wide as you pull them, until the room between them is too small for the graph. Ctrl++, Ctrl+- and Ctrl+0 change the size of the whole interface (Window menu), and the app remembers it.</li>
+<li>The Window menu has two layouts (Shift+1 and Shift+2), one with the image in the middle and one with the graph. In the second one the image never gets smaller than its frame. The same menu opens a copy of any panel in a window that stays in front.</li>
+<li>F6 opens the scopes below the properties: histogram, waveform, RGB parade and vectorscope, one or all. They follow a drag, and show the values as seen after the view stretch, or those of the data. Window &gt; Scopes window has room for all of them.</li>
+<li>F7 opens STATISTICS: below the properties and scopes around the image, and between the properties and the image around the graph. For each channel of the viewed image: low, high, mean, median, standard deviation, MAD, the share of clipped pixels at both ends, the noise (the spread of what is left without neighbors) and SNR, with the size and bit depth. It measures the sample the scopes get at the viewer's size, so it costs nothing while you drag; previews smooth the noise a little. COPY puts the numbers on the clipboard, and <code>print_statistics</code> writes them in the console. Stars are counted by STAR DETECT, which shows its count and FWHM.</li>
+<li><code>`</code> opens the console and puts the cursor there, so that every key types a command. <code>`</code> again closes it. Around the image the console starts hidden; an error or a warning then shows at the bottom, and a click on it opens the console.</li>
+<li>F12 opens the keyboard shortcuts. The keyboard at the top shows which keys are in use; click Shift, Ctrl or Alt on it, or hold them, to see the others, and click a key to see what it runs. In the list, click a key to change it or + to add one. A key that another command has moves only after you agree.</li>
+</ul>
+
+<h2 id="properties">Controls in the properties</h2>
+<ul>
+<li>Double-click a slider, a name or a handle to get its default back. F (fine) next to a slider, or Shift while you drag, makes it ten times finer.</li>
+<li>Curves has four curves: RGB for all channels, then one each for R, G and B. The buttons only choose which one you edit.</li>
+<li>Levels has the same four sets: black, gamma, white and the range to put out.</li>
+<li>HSL shifts hue, saturation and lightness for all colors, and for eight regions of hue. Drag a region's handles to change where it begins and ends.</li>
+<li>Curves and Hue Curves: click to add a point, drag to move it, right-click to remove it.</li>
+<li>Every histogram is live. The stretches, Levels, Curves and Luminance Mask show that of their result, which follows while you drag a handle; the thin grey line is the input. Where red, green and blue lie on each other, the image has no color cast, and MEDIAN gives the middle value of each channel in numbers. Luminance Mask shows what it selects. DARK END spreads out the dark values, where linear data is.</li>
+<li>Color Balance has a wheel each for shadows, midtones and highlights. Double-click one to take its color off.</li>
+<li>Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest size is mostly noise, so detail weaker than <code>noise</code> times the measured noise is not strengthened. At 0 everything is.</li>
+<li>Crop, the gradients and Vignette: drag the frame on the small picture of the input. So for the center of Radial Blur.</li>
+<li>Retouch works on the image while it is selected and the viewer shows it or its input: a click places a spot, a drag paints a row of spots (for a satellite trail; their pixels come from beside the row), a ring drags, right-click on a ring removes it, Shift+wheel sizes the next spots and the one under the mouse, and Alt+click sets where the last spot takes its pixels. Up to 40 spots, each with its own size. The small picture in its properties still works too. Heal takes only the detail from there, Clone the pixels themselves.</li>
+<li>Background Extract fits a smooth sky to a grid of samples, leaves out those on bright objects, and subtracts or divides by it. Use it on linear data, and set "show" to Background to see what it takes off. A nebula that fills the image looks like sky to it, so keep the degree low then.</li>
+<li>Deconvolution wants linear data too. Set "fwhm" to the width of your stars in pixels. Such fine changes do not show in a small view, and a button there offers 100 %.</li>
+<li>Noise Reduction, Deconvolution and Background Extract look at the whole image first, so the preview of a halved image can differ a little from the full one.</li>
+<li>Crop, Rotate and Resample change the image's size, so A/B cannot lay such a result over its source. Both images of a blend must have one size.</li>
+<li>Bit Depth converts to 8, 16 or 32 bits, and cuts off values below 0 and above 1 for the first two. Threshold has the steps and the hard cut to black and white.</li>
+<li>Channel Extract has a switch for each channel. One gives a mono image, several give a color image without the others.</li>
+<li>RGB to Luminance takes the luminance weights, the average, the maximum, or your own weights, and shows them.</li>
+<li>Synthetic Stars and Diffraction Spikes take the stars of a Star Detect node and draw a mono layer. Lay it over the image, or over a starless one, with Layer Merge in Screen or Add mode.</li>
+<li>Lens Profile takes the numbers k1 and k2 of a lens profile, as other programs and lens databases give them; the app has no database. Chromatic Aberration moves red and blue by pixels at the corners.</li>
+<li>Normal Map takes brightness as height and makes normals, x y z as red green blue. Relight lights the image over them from an azimuth and elevation, with ambient, a light color and a highlight. Level places keep their brightness; Shade also darkens slopes away from the light, Light only brightens.</li>
+<li>LUT reads .cube files, 1D and 3D. Convolve takes a square of numbers, such as <code>1 2 1; 2 4 2; 1 2 1</code>.</li>
+<li>Switch passes on one of four inputs. An Int or Enum node can choose it.</li>
+<li>CLAHE equalizes each tile of the image by itself; "limit" caps the contrast it adds. HDR Multiscale brings down bright areas larger than its radius and keeps their detail. Dehaze takes off what even the darkest places nearby have.</li>
+<li>Float, Int and Vector have a min and a max, which set the range of their sliders.</li>
+<li>Data nodes hold a value that drives parameters of other nodes. Drag their wire onto a node and choose the parameter, or type <code>bind</code>. They work within one graph.</li>
+</ul>
+
+<h2 id="subgraphs">Subgraphs</h2>
+<p>I or a double-click opens the selected subgraph, and U goes back out. The tabs above the graph show the open graphs; + makes a new one, which is a subgraph in MAIN, and × only closes the tab. Every level has its own viewed node. From outside, a subgraph shows only its output: its Output node, or else the last node of the stack, marked OUT. SUBGRAPH OUTPUT on a node inside chooses another one, and the same again returns to that. What comes in from outside arrives at Input nodes. Write nodes exist in the main graph only.</p>
+<p>Ctrl+G makes a subgraph of the selected nodes, in the middle of where they were. If several of them have an output, it shows the one you selected last, and you connect its Output node as you like.</p>
+
+<h2 id="baking">Baking</h2>
+<p>F5 bakes the selected nodes into one that keeps its pixels. With several outputs it bakes what is viewed. A baked node is marked STALE when something above it changes; it never cooks again by itself. RE-RUN (or Shift+F5 for all) does that. It opens like a subgraph and can be unpacked, so nothing is lost.</p>
+<p>The pixels go into a 32-bit TIFF in the <code>results</code> folder (see <a href="#files">here</a>) and come from there from then on, even without the image they were made from. The operations stay in the project only to unpack or run again. If the file is gone when a project opens, it is made again from them. A baked list of stars has no file.</p>
+
+<h2 id="filmstrip">Filmstrip</h2>
+<p>FILES shows the images in the folder of the open one, SUBGRAPHS every subgraph at every level with its current output. The pictures are always stretched, except normalized images and masks, and they change shortly after you stop editing.</p>
+<ul>
+<li>Click a file to open it. Drag it onto the graph to add it there as a subgraph, or onto a Read File node to change its file. Esc, or a drop elsewhere, leaves things as they are.</li>
+<li>Click a subgraph to view it, double-click to open it.</li>
+</ul>
+<p>The pictures are kept in the <code>thumbs</code> folder next to the results. When the app starts it deletes the oldest ones above 200 MB.</p>
+
+<h2 id="sequences">Image sequences</h2>
+<p>File &gt; Import sequence… (Ctrl+Shift+O) takes a folder, and so does dropping one on the window. The folder becomes one node in the main graph, a subgraph with a Read Sequence node in it. Open it like any subgraph: the graph inside, and what follows in the main graph, works on every image of the folder.</p>
+<ul>
+<li>PgDn and PgUp go to the next and the previous image, and so do the buttons in the viewer and a click in the filmstrip. Going through the images is no step to undo.</li>
+<li>Images sort by the numbers in their names. ONLY on the Read Sequence node picks those with something in their name, such as <code>ha</code>.</li>
+<li>EXPORT ALL on the Write node (Ctrl+Shift+E) writes one file for every image, named after it, or with numbers after a name of your own. EXPORT still writes only the image that shows. CANCEL keeps what is written. A file that cannot be read is reported and left out.</li>
+<li>The export has to go to another folder than the images are in.</li>
+<li>Two sequences in one graph go through their images together, so they need the same number of them.</li>
+<li>Baked and frozen nodes and StarNet results hold the pixels of one image. After a sequence they stop EXPORT ALL, which says which node it is.</li>
+</ul>
+<p>There is no stacking: every image stays an image of its own.</p>
+
+<h2 id="pixel-math">Pixel Math</h2>
+<p><code>v * 2</code> works on every channel. <code>R = ...; G = ...; B = ...</code> sets single channels, and the others stay. <code>K = ...</code> makes a mono image, which can be a mask. Names: <code>v</code> or <code>in1</code>, <code>in2</code>, <code>in3</code>, <code>R G B</code>, <code>in2.r</code>, <code>x y w h</code>, <code>pi</code>. Operations without a real result (<code>1 / 0</code>, <code>sqrt(-1)</code>) give 0. <code>syntax</code> in the command line lists every function.</p>
+
+<h2 id="starnet">StarNet++</h2>
+<p><b>Supports StarNet++ CLI Integration:</b> the STARNET node removes stars with StarNet++ (StarNet2), run as a separate command-line program. StarNet++ is not included: download and install it from its official site, <a href="https://starnetastro.com/">https://starnetastro.com/</a>.</p>
+<p>Setup:</p>
+<ol>
+<li>Install StarNet2 with its installer, in the folder it suggests (<code>C:\Program Files\StarNet2</code>). AstroGraphics finds <code>StarNet2\bin\starnet2.exe</code> there by itself, or on the PATH, and checks it. Edit &gt; Preferences &gt; STARNET shows which program it found.</li>
+<li>If StarNet2 is somewhere else, the first RUN of a STARNET node asks for its <code>starnet2.exe</code>. CHOOSE… under Edit &gt; Preferences &gt; STARNET, or CHOOSE PROGRAM… in the node's properties, changes it later; that also takes an older StarNet. The app keeps the choice. A STARNET node says NO STARNET while there is none.</li>
+<li>Add a STARNET node and press RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.</li>
+</ol>
+<p>StarNet++ is made by Nikita Misiura. AstroGraphics is not affiliated with or endorsed by StarNet++ or its author. StarNet++ is used under its own license, which comes with it: not open source, and for astrophotography only. STARNET2 LICENSE in the node's properties opens it. Read it before use.</p>
+
+<h2 id="files">Where files are kept</h2>
+<p>Results of StarNet and of baking are kept in <code>%LOCALAPPDATA%\astrographics\results</code>. Nothing deletes them, and a project only links to them. The program's path is in <code>%APPDATA%\astrographics\settings.txt</code>. Set <code>ASTROGRAPHICS_DATA</code> to use another folder for both. Settings from when the app was called node-editor are copied once. Older results stay in the old folder, because projects link to them there.</p>
+</body>
+</html>
