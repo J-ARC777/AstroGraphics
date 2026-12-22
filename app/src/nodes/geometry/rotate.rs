@@ -3,7 +3,7 @@ use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
     name: "ROTATE",
-    group: "ADJUST",
+    group: "GEOMETRY",
     about: "Turns and flips the image. The canvas grows so that nothing is lost.",
     words: "geometry flip mirror straighten turn",
     inputs: &[Ty::Image],

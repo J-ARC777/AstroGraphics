@@ -11,7 +11,8 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 | Group | Nodes |
 | --- | --- |
 | BUFFER / IO | Read File, Write, Switch, Input and Output (inside subgraphs) |
-| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Crop, Rotate, Resample, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold, Relight |
+| ADJUST | Exposure, Curves, Pixel Math, Levels, Shadows Highlights, Local Contrast, CLAHE, HDR Multiscale, Dehaze, White Balance, Saturation, HSL, Hue Curves, Color Balance, SCNR, Black and White, Invert, Gradient Map, LUT, Background Extract, Background Neutral, Vignette, Lens Profile, Chromatic Aberration, Retouch, Bit Depth, Threshold, Relight |
+| GEOMETRY | Crop, Rotate, Resample |
 | FILTER | Gauss, Box, Motion, Radial, Lens and Surface Blur, StarNet, Minimum, Maximum, Unsharp Mask, High Pass, Wavelet Sharpen, Deconvolution, Glow, Convolve, Normal Map, Synthetic Stars, Diffraction Spikes |
 | NOISE | Noise Reduction, Median, Add Noise |
 | STRETCH | MTF, GHS, Asinh |

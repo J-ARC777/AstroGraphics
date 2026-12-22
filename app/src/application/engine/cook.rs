@@ -496,6 +496,9 @@ impl<'a> Cooker<'a> {
         let mut warp = None;
         if let Work::Geometry(f) = work {
             let full = self.size(doc, input)?;
+            if node.kind == crate::nodes::Kind::Resample {
+                self.keep_fit(Keys::of(doc, first), crate::nodes::geometry::resample::note(node, full));
+            }
             let (part, args, to) = self.warp(f(node, full), full, area);
             need = part;
             warp = Some((args, full, to));

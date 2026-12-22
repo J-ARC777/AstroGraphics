@@ -338,7 +338,7 @@ Turns the image into its negative.
 
 ## GRADIENT MAP
 
-Colors the image by its brightness, from the shadow hue to the highlight hue. Brightness stays.
+Colors the image by its brightness, from the shadow color to the highlight color. Brightness stays. The colors mix straight, so opposite hues meet in grey.
 
 - Console name: `gradient_map`
 - In: image, mask (optional, where the node works)
@@ -417,53 +417,6 @@ Darkens or brightens the edges, also to correct a lens.
 | softness | 0.01 to 1.50, default 0.60 |
 | x | 0.000 to 1.000, default 0.500 |
 | y | 0.000 to 1.000, default 0.500 |
-
-## CROP
-
-Cuts the image to a rectangle, of any shape or with a ratio of width to height.
-
-- Console name: `crop`
-- In: image
-- Out: image, with the channels of its input
-- Search words: geometry frame trim aspect ratio square
-
-| Parameter | Values |
-| --- | --- |
-| left | 0.0000 to 1.0000, default 0.0000 |
-| top | 0.0000 to 1.0000, default 0.0000 |
-| right | 0.0000 to 1.0000, default 1.0000 |
-| bottom | 0.0000 to 1.0000, default 1.0000 |
-| ratio | Free / Original / 1:1 / 5:4 / 4:3 / 3:2 / 16:9 / 21:9 / 4:5 / 3:4 / 2:3 / 9:16; default free |
-
-## ROTATE
-
-Turns and flips the image. The canvas grows so that nothing is lost.
-
-- Console name: `rotate`
-- In: image
-- Out: image, with the channels of its input
-- Search words: geometry flip mirror straighten turn
-
-| Parameter | Values |
-| --- | --- |
-| turn | 0 / 90 / 180 / 270; default 0 |
-| angle | -45.00 to 45.00, default 0.00 |
-| flip | None / Horizontal / Vertical; default none |
-| sampling | Lanczos / Bicubic / Bilinear / Nearest; default lanczos |
-
-## RESAMPLE
-
-Makes the image larger or smaller.
-
-- Console name: `resample`
-- In: image
-- Out: image, with the channels of its input
-- Search words: geometry resize scale bin
-
-| Parameter | Values |
-| --- | --- |
-| scale | 0.050 to 4.000, default 0.500 |
-| sampling | Lanczos / Bicubic / Bilinear / Nearest; default lanczos |
 
 ## LENS PROFILE
 

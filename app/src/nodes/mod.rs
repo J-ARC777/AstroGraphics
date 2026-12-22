@@ -19,7 +19,6 @@ pub mod adjust {
     pub mod chromatic;
     pub mod clahe;
     pub mod color_balance;
-    pub mod crop;
     pub mod curves;
     pub mod dehaze;
     pub mod exposure;
@@ -35,15 +34,18 @@ pub mod adjust {
     pub mod math;
     pub mod neutralize;
     pub mod relight;
-    pub mod resample;
     pub mod retouch;
-    pub mod rotate;
     pub mod saturation;
     pub mod scnr;
     pub mod shadows_highlights;
     pub mod threshold;
     pub mod vignette;
     pub mod white_balance;
+}
+pub mod geometry {
+    pub mod crop;
+    pub mod resample;
+    pub mod rotate;
 }
 pub mod filter {
     pub mod blur;
@@ -159,9 +161,9 @@ nodes! {
     Background = adjust::background,
     Neutralize = adjust::neutralize,
     Vignette = adjust::vignette,
-    Crop = adjust::crop,
-    Rotate = adjust::rotate,
-    Resample = adjust::resample,
+    Crop = geometry::crop,
+    Rotate = geometry::rotate,
+    Resample = geometry::resample,
     LensProfile = adjust::lens,
     Chromatic = adjust::chromatic,
     Retouch = adjust::retouch,

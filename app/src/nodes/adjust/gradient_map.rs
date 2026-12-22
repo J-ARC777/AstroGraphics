@@ -4,7 +4,8 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "GRADIENT MAP",
     group: "ADJUST",
-    about: "Colors the image by its brightness, from the shadow hue to the highlight hue. Brightness stays.",
+    about: "Colors the image by its brightness, from the shadow color to the highlight color. Brightness stays. \
+            The colors mix straight, so opposite hues meet in grey.",
     words: "tone split toning colorize duotone false color",
     channels: Channels::Three,
     params: &[
@@ -28,16 +29,18 @@ pub const NODE: Spec = Spec {
 };
 
 const CODE: &str = r"
-fn gradient_color(h: f32, s: f32, l: f32) -> vec3f {
+fn hue_color(h: f32) -> vec3f {
     let c = clamp(abs(fract(vec3f(h) + vec3f(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, vec3f(0.0), vec3f(1.0));
-    // The color around grey, as much as fits between black and white.
-    return vec3f(l) + (c - luminance(c)) * s * max(2.0 * min(l, 1.0 - l), 0.0);
+    return c - luminance(c); // only the color, around grey
 }
 fn pixel(v: vec3f, p: vec2u) -> vec3f {
     let l = luminance(v);
     let t = pow(clamp(l, 0.0, 1.0), $power);
-    let turn = fract($lh - $sh + 0.5) - 0.5; // the short way around
-    let o = gradient_color($sh + turn * t, mix($ss, $ls, t), l);
+    // The two colors mix straight, not around the hue circle, so no pair of hues makes a jump.
+    // Opposite hues meet in grey.
+    let color = mix(hue_color($sh) * $ss, hue_color($lh) * $ls, t);
+    // As much color as fits between black and white.
+    let o = vec3f(l) + color * max(2.0 * min(l, 1.0 - l), 0.0);
     return mix(v, o, $amount);
 }
 ";

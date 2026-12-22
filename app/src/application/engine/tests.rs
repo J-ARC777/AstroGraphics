@@ -2165,3 +2165,22 @@ fn normals_and_light_go_together() {
     let right = light(&mut d, 90.0, 30.0);
     assert!(render(&e, &d, right).unwrap().data[0][mid] < img.data[0][mid] * 0.95, "and turns from this one");
 }
+
+/// Gradient Map changes smoothly as a hue moves, also where the hues come to face each other.
+#[test]
+fn the_gradient_map_never_jumps() {
+    let e = engine(1 << 30);
+    let (f, _) = painted("duotone", [4, 4], 3, |_, _, _| 0.3);
+    let color = |light: f32| {
+        let (d, id) = only(&f, Kind::GradientMap, &[("shadow_hue", F(235.0)), ("light_hue", F(light))]);
+        let out = render(&e, &d, id).unwrap();
+        [0, 1, 2].map(|c| out.data[c][5])
+    };
+    let mut last = color(30.0);
+    for step in 31..=80 {
+        let now = color(step as f32);
+        let moved = (0..3).map(|c| (now[c] - last[c]).abs()).fold(0.0, f32::max);
+        assert!(moved < 0.01, "{moved} at {step}");
+        last = now;
+    }
+}

@@ -784,6 +784,8 @@ impl Engine {
     /// `budget` is the cache size in bytes.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget: u64, wake: Wake, gate: Arc<Gate>) -> Self {
         let cache = Mutex::new(Cache { budget, ..Default::default() });
+        let limit = device.limits().max_texture_dimension_2d;
+        crate::application::spec::GPU_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
         let gpu = Gpu::new(device, queue, gate);
         let shared = Arc::new(Shared {
             gpu,

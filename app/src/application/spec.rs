@@ -32,8 +32,19 @@ pub enum Ty {
 }
 
 /// Categories in the menus and the search dialog.
-pub const GROUPS: [&str; 10] =
-    ["BUFFER / IO", "ADJUST", "FILTER", "NOISE", "STRETCH", "CHANNEL", "MASK", "ANALYSIS", "DATA", "SUBGRAPHS"];
+pub const GROUPS: [&str; 11] = [
+    "BUFFER / IO",
+    "ADJUST",
+    "GEOMETRY",
+    "FILTER",
+    "NOISE",
+    "STRETCH",
+    "CHANNEL",
+    "MASK",
+    "ANALYSIS",
+    "DATA",
+    "SUBGRAPHS",
+];
 
 pub struct Spec {
     pub name: &'static str,
@@ -277,6 +288,14 @@ impl Chain {
 pub const SAMPLING: &[&str] = &["Lanczos", "Bicubic", "Bilinear", "Nearest"];
 
 /// Where the pixels of an image come from: `at = m * p + t`, in pixels of the full images.
+/// The longest side of an image that the GPU can hold, from the device once it is there.
+pub static GPU_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16384);
+
+/// The same, as a number.
+pub fn gpu_limit() -> u32 {
+    GPU_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Warp {
     pub size: [u32; 2],
     pub m: [[f32; 2]; 2],

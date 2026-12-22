@@ -3,7 +3,7 @@ use crate::nodes::prelude::*;
 
 pub const NODE: Spec = Spec {
     name: "CROP",
-    group: "ADJUST",
+    group: "GEOMETRY",
     about: "Cuts the image to a rectangle, of any shape or with a ratio of width to height.",
     words: "geometry frame trim aspect ratio square",
     inputs: &[Ty::Image],
