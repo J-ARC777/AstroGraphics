@@ -115,6 +115,9 @@ pub struct App {
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
+    /// The view stretch just became a node, and the viewed image has that node in it.
+    applying: bool,
+    applied: bool,
     /// The bypassed nodes at the last cook. When they change, HI may have to come down again.
     skipped: Vec<NodeId>,
     lower: bool,
@@ -414,6 +417,8 @@ impl App {
             looked: None,
             subject: Default::default(),
             restretch: true,
+            applying: false,
+            applied: false,
             skipped: vec![],
             lower: false,
             errors: HashMap::new(),
@@ -923,11 +928,14 @@ impl App {
             Cmd::ApplyView => {
                 if let Some(after) = self.shown_here().filter(|_| self.shown.is_some())
                     && self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() })
-                    // Or the image would be stretched twice. Where it is known to be linear, the view finds out
-                    // by itself that it no longer is.
-                    && self.linear(after) != Some(true)
                 {
-                    self.stretch.mode = Mode::Linear;
+                    // Or the image would be stretched twice. Where it is known to be linear, autostretch finds out
+                    // by itself that it no longer is.
+                    self.applying = true;
+                    if !self.stretch.auto() || self.linear(after) != Some(true) {
+                        self.stretch.mode = Mode::Linear;
+                        self.stretch.plain();
+                    }
                 }
             }
             Cmd::Add(kind) => {
@@ -1414,7 +1422,11 @@ impl App {
             Msg::Summary { summary: s, .. } => {
                 // A mask says nothing about the stretch of the images around it.
                 if std::mem::take(&mut self.restretch) && !self.stretch.masks[0] {
-                    self.stretch.reset(&s.stats);
+                    if self.applied {
+                        self.stretch.plain();
+                    } else {
+                        self.stretch.reset(&s.stats);
+                    }
                 } else if std::mem::take(&mut self.lower) && !self.stretch.masks[0] {
                     self.stretch.lower(&s.stats);
                 }
@@ -1516,7 +1528,9 @@ impl App {
         let Some((id, _)) = self.target().filter(|_| self.shown.is_some() && self.waiting.is_none()) else { return };
         let done = is_linear(&self.live.seen, id, &|n| self.file_linear(n)) == Some(false);
         if std::mem::replace(&mut self.stretch.normalized, done) != done && self.stretch.mode == Mode::Autostretch {
-            if let Some(s) = &self.summary {
+            if self.applied && done {
+                self.stretch.plain();
+            } else if let Some(s) = &self.summary {
                 self.stretch.reset(&s.stats);
             }
             self.changed_at = Some(self.frame_start);
@@ -1577,6 +1591,7 @@ impl App {
         let subject = (Some(id), files);
         let fresh = self.shown.is_none() || self.subject != subject;
         self.restretch |= self.subject != subject;
+        self.applied = std::mem::take(&mut self.applying) || self.applied && self.subject == subject;
         let skipped: Vec<NodeId> = flat.nodes.iter().filter(|n| n.1.bypass).map(|n| *n.0).collect();
         self.lower |= skipped != self.skipped;
         self.skipped = skipped;

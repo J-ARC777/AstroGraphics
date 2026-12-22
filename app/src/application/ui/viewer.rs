@@ -115,10 +115,17 @@ impl Stretch {
         [lo, all.max.max(1.0)]
     }
 
+    /// Shows values from 0 to 1 as they are, which is right for the result of [`Self::as_node`].
+    pub fn plain(&mut self) {
+        (self.lo, self.hi, self.stats) = (0.0, 1.0, vec![]);
+    }
+
     /// Shadows, midtones and highlights of a node that shows what the view shows now.
-    /// A node has one curve for all channels.
+    /// A node has one curve for all channels. Highlights are above 1 only without a curve.
     pub fn as_node(&self) -> [f32; 3] {
-        let one = Self { hi: self.hi.min(1.0), stats: self.stats.clone(), ..*self };
+        // Nobody sees a hundredth, and MTF has the more useful handles.
+        let hi = if self.auto() || self.hi <= 1.01 { self.hi.min(1.0) } else { self.hi };
+        let one = Self { hi, stats: self.stats.clone(), ..*self };
         let [lo, hi, mid] = one.params();
         [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
     }

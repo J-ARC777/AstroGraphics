@@ -762,7 +762,10 @@ impl App {
                 egui::Button::new(if room > 340.0 { "APPLY AS NODE" } else { "APPLY" }),
             );
             if button
-                .on_hover_text(self.with_key("Adds an MTF Stretch node that does what the view does", Cmd::ApplyView))
+                .on_hover_text(self.with_key(
+                    "Adds a node that does what the view does: MTF Stretch, or Levels when HI is above 1",
+                    Cmd::ApplyView,
+                ))
                 .clicked()
             {
                 let ctx = ui.ctx().clone();

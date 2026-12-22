@@ -2311,3 +2311,31 @@ fn calibrate_takes_dark_and_flat() {
     // (0.35 - 0.05) / 0.25 * 0.5
     assert!((out.data[1][5] - 0.6).abs() < 1e-5, "{}", out.data[1][5]);
 }
+
+#[test]
+fn a_view_stretch_applied_as_a_node_looks_the_same() {
+    use crate::application::ui::viewer::{Mode, Stretch};
+    let (f, img) = image("apply-view", [64, 48], 3);
+    let e = engine(1 << 30);
+    for (mode, lo, hi) in [
+        (Mode::Linear, 0.0, 0.2),
+        (Mode::Linear, 0.1, 0.35),
+        (Mode::Linear, 0.0, 3.0),
+        (Mode::Linear, 0.2, 1.5),
+        (Mode::Autostretch, 0.02, 0.95),
+    ] {
+        let stats = img.data.iter().map(|p| image_io::stats(p)).collect();
+        let mut view = Stretch { mode, lo, hi, stats, ..Stretch::start() };
+        let before = view.curve().unwrap();
+        let d = with(&open(&f), &[Edit::Stretch { after: 0, mtf: view.as_node() }]);
+        let kind = d.nodes[&d.last_added().unwrap()].kind;
+        assert_eq!(kind, if hi > 1.0 { Kind::Levels } else { Kind::Mtf });
+        let got = render(&e, &d, d.last_added().unwrap()).unwrap();
+        (view.mode, _) = (Mode::Linear, view.plain());
+        let after = view.curve().unwrap();
+        for (old, new) in img.data.iter().flatten().zip(got.data.iter().flatten()) {
+            let (old, new) = (Stretch::shade(before, *old), Stretch::shade(after, *new));
+            assert!((old - new).abs() < 2e-3, "{lo} to {hi}: {old} became {new}");
+        }
+    }
+}
