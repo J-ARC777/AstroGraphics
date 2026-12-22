@@ -907,25 +907,8 @@ impl Doc {
                     self.apply(&Edit::Set { id, param, value: Value::Float(*v) })?;
                 }
             }
-            Edit::Delete(id) => {
-                let gone = self.nodes.remove(id).ok_or("that node no longer exists")?;
-                // Nodes fed by the deleted one take its first input, so a chain stays connected.
-                let heir = gone.inputs.first().copied().flatten();
-                let fed: Vec<NodeId> =
-                    self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(*id))).map(|(i, _)| *i).collect();
-                let gives = heir.and_then(|h| self.nodes.get(&h)).and_then(|n| n.output());
-                for i in fed {
-                    let n = self.node_mut(i)?;
-                    let sockets = n.sockets();
-                    for (s, ty) in n.inputs.iter_mut().zip(sockets).filter(|(s, _)| **s == Some(*id)) {
-                        *s = heir.filter(|_| gives.is_some_and(|o| accepts(o, ty)));
-                    }
-                }
-                if self.viewed == Some(*id) {
-                    self.viewed = heir;
-                }
-            }
-            Edit::DeleteAll(ids) => ids.iter().try_for_each(|id| self.apply(&Edit::Delete(*id)))?,
+            Edit::Delete(id) => self.delete(&[*id])?,
+            Edit::DeleteAll(ids) => self.delete(ids)?,
             Edit::Shift { ids, by } => self.shift(ids, *by)?,
             Edit::Merge { ids, bake } => {
                 let id = self.group(ids)?;
@@ -1460,6 +1443,51 @@ impl Doc {
                 n.routes = routes;
             }
         }
+    }
+
+    /// Deletes nodes, and the dots that only served them.
+    fn delete(&mut self, ids: &[NodeId]) -> Result<(), String> {
+        let dots = self.their_dots(ids);
+        ids.iter().chain(&dots).try_for_each(|id| self.take_out(*id))
+    }
+
+    /// The dots on the wires of nodes, as they are before these go: a dot that only leads to them, and one that
+    /// only leads on from them to one place, with the dots before and after those. Deleting a dot takes no other.
+    fn their_dots(&self, ids: &[NodeId]) -> Vec<NodeId> {
+        let mut gone: BTreeSet<NodeId> =
+            ids.iter().copied().filter(|i| self.nodes.get(i).is_some_and(|n| n.kind != Kind::Dot)).collect();
+        let mut dots = vec![];
+        loop {
+            let users = |id: NodeId| self.nodes.iter().filter(move |(_, n)| n.inputs.contains(&Some(id)));
+            let serves = |(id, n): (&NodeId, &Arc<Node>)| {
+                let (all, count) = (users(*id).all(|(u, _)| gone.contains(u)), users(*id).count());
+                let after = n.inputs.first().copied().flatten().is_some_and(|i| gone.contains(&i));
+                n.kind == Kind::Dot && !gone.contains(id) && (count > 0 && all || after && count <= 1)
+            };
+            let Some((id, _)) = self.nodes.iter().find(|n| serves(*n)) else { return dots };
+            gone.insert(*id);
+            dots.push(*id);
+        }
+    }
+
+    /// Nodes fed by a deleted one take its first input, so a chain stays connected.
+    fn take_out(&mut self, id: NodeId) -> Result<(), String> {
+        let gone = self.nodes.remove(&id).ok_or("that node no longer exists")?;
+        let heir = gone.inputs.first().copied().flatten();
+        let fed: Vec<NodeId> =
+            self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(id))).map(|(i, _)| *i).collect();
+        let gives = heir.and_then(|h| self.nodes.get(&h)).and_then(|n| n.output());
+        for i in fed {
+            let n = self.node_mut(i)?;
+            let sockets = n.sockets();
+            for (s, ty) in n.inputs.iter_mut().zip(sockets).filter(|(s, _)| **s == Some(id)) {
+                *s = heir.filter(|_| gives.is_some_and(|o| accepts(o, ty)));
+            }
+        }
+        if self.viewed == Some(id) {
+            self.viewed = heir;
+        }
+        Ok(())
     }
 
     /// Dots carry whatever they are wired to.
@@ -2254,6 +2282,60 @@ mod tests {
         // Deleted, it leaves the wire.
         h.run(&mut d, Edit::Delete(dot)).unwrap();
         assert_eq!(d.nodes[&4].inputs[0], Some(2));
+    }
+
+    #[test]
+    fn a_deleted_node_takes_the_dots_on_its_wires() {
+        let dot_on = |d: &mut Doc, h: &mut History, from: NodeId, to: NodeId, input: usize| {
+            run(d, h, Edit::PlaceOn { kind: Kind::Dot, pos: Pos2::ZERO, from, to, input });
+            d.last_added().unwrap()
+        };
+        let dots = |d: &Doc| d.nodes.values().filter(|n| n.kind == Kind::Dot).count();
+        // READ > dot > BLUR > dot > WRITE becomes READ > WRITE, and undo brings all of it back.
+        let (mut d, mut h) = (Doc::blank(), History::default());
+        run(&mut d, &mut h, Edit::Insert { kind: Kind::Blur, after: 0 });
+        let blur = d.last_added().unwrap();
+        let (a, b) = (dot_on(&mut d, &mut h, 0, blur, 0), dot_on(&mut d, &mut h, blur, 1, 0));
+        run(&mut d, &mut h, Edit::Route { to: 1, input: 0, turns: vec![30.0, 40.0, -20.0] });
+        let loose = d.add(Kind::Dot, pos2(0.0, 600.0));
+        let before = d.clone();
+        run(&mut d, &mut h, Edit::Delete(blur));
+        assert_eq!((d.nodes.len(), d.nodes[&1].inputs[0], d.viewed), (3, Some(0), Some(0)));
+        assert!(d.nodes.contains_key(&loose), "a dot of no wire stays");
+        h.undo(&mut d).unwrap();
+        assert!(d.nodes == before.nodes && d.viewed == before.viewed, "one undo step");
+        assert_eq!(d.nodes[&1].routes, before.nodes[&1].routes);
+        // Deleting a dot takes only that one.
+        run(&mut d, &mut h, Edit::Delete(a));
+        assert!(d.nodes.contains_key(&b) && d.nodes[&blur].inputs[0] == Some(0));
+        // The last node of a chain, and two dots in a row before it.
+        let c = dot_on(&mut d, &mut h, b, 1, 0);
+        run(&mut d, &mut h, Edit::Delete(1));
+        assert_eq!((d.nodes.contains_key(&b), d.nodes.contains_key(&c)), (false, false));
+
+        // A dot that also feeds another node stays, and so do the dots before it.
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let first = dot_on(&mut d, &mut h, 1, 2, 0);
+        let shared = dot_on(&mut d, &mut h, first, 2, 0);
+        run(&mut d, &mut h, Edit::Connect { from: shared, to: 3, input: 0 });
+        run(&mut d, &mut h, Edit::Delete(2));
+        assert_eq!(
+            (dots(&d), d.nodes[&3].inputs[0], &d.nodes[&4].inputs[..2]),
+            (2, Some(shared), &[Some(shared), Some(3)][..])
+        );
+        // When all it feeds goes, they go too.
+        run(&mut d, &mut h, Edit::DeleteAll(vec![3, 4]));
+        assert_eq!((dots(&d), d.nodes[&5].inputs[0]), (0, Some(1)));
+
+        // A mask behind a dot, and several nodes at once.
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        run(&mut d, &mut h, Edit::Place { kind: Kind::Luma, pos: pos2(400.0, 500.0), hook: Hook::From(0) });
+        let luma = d.last_added().unwrap();
+        run(&mut d, &mut h, Edit::Connect { from: luma, to: 4, input: 2 });
+        dot_on(&mut d, &mut h, luma, 4, 2);
+        dot_on(&mut d, &mut h, 2, 3, 0);
+        run(&mut d, &mut h, Edit::DeleteAll(vec![3, 4]));
+        assert_eq!((dots(&d), d.nodes.contains_key(&luma), d.nodes[&5].inputs[0]), (0, true, Some(2)));
     }
 
     #[test]

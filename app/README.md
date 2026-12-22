@@ -98,7 +98,7 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
   folder beside the settings; Nodes > Recipes > Open recipe folder shows it, to rename, delete or share them.
 - Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.
 - Alt+click on a wire, or . with the mouse over it, puts a dot into it, to lead the wire around other nodes. Its
-  sockets show when the mouse is near.
+  sockets show when the mouse is near. A deleted node takes the dots that only led to it or on from it.
 - Drag any part of a wire sideways to move it, and double-click that wire to let the app choose its way again.
 - Double-click a node to show only its name and sockets, and again to show everything. A subgraph opens instead;
   its right-click menu makes it small, and does so for all selected nodes too.
