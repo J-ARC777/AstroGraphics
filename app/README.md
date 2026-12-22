@@ -226,7 +226,9 @@ There is no stacking: every image stays an image of its own.
 
 ## StarNet
 
-The app contains no StarNet. Install the command-line version of StarNet2 from <https://starnetastro.com/>. The app
+Supports StarNet++ CLI integration. StarNet++ is made by Nikita Misiura and is not included: install its command-line
+tool from <https://starnetastro.com/> and point the STARNET node at it. AstroGraphics is not affiliated with or
+endorsed by StarNet++. The app
 finds it in the PATH or in its usual folder, and a STARNET node says NO STARNET if there is none. CHOOSE PROGRAM takes
 another copy or an older version. Then press RUN. The image goes out and comes back as 16-bit TIFF, so it
 loses depth, and the node says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.
@@ -238,6 +240,16 @@ Results of StarNet and of baking are kept in `%LOCALAPPDATA%\astrographics\resul
 The program's path is in `%APPDATA%\astrographics\settings.txt`. Set `ASTROGRAPHICS_DATA` to use another folder for both.
 Settings from when the app was called node-editor are copied once. Older results stay in the old folder, because projects
 link to them there.
+
+## Licenses
+
+AstroGraphics is under the MIT license, in [LICENSE](../LICENSE). It builds in the Roboto Mono font (SIL Open Font
+License 1.1) and about 140 Rust libraries, all under permissive licenses (MIT, Apache-2.0, BSD, Zlib, ISC,
+Unicode-3.0); where one offers a choice that includes the GPL, the app takes the permissive side. Their full texts
+and copyright lines are in [docs/licenses.html](docs/licenses.html), also under Help > Licenses.
+`python tools/licenses.py` writes that page again, and a test fails when a library is missing from it or brings a
+license outside the allowed list, so no GPL library can slip in. StarNet++ is not included; it runs under its own
+license, from your own install.
 
 ## Pixel Math
 
@@ -390,6 +402,5 @@ Full 24 MP cooks take 20 to 75 ms for Exposure, Curves and Layer Blend, and abou
 These nodes of the design do not exist yet:
 
 - for a later astro pass: SPCC, plate solving, align to a reference node. Stacking is not planned.
-- more of the design's menus: for example Orton, halation, smart sharpen, selective color, color wheels. Ask for them.
 
 The disabled items arrive with their milestones. Compressed FITS does not load.

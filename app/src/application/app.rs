@@ -817,6 +817,12 @@ impl App {
                 Some(n) if !self.node_help.open && n.kind != Kind::Group => self.node_help.show(n.kind),
                 _ => self.node_help.open ^= true,
             },
+            Cmd::About => {
+                let about = format!("{} {} · MIT license · open source", crate::NAME, env!("CARGO_PKG_VERSION"));
+                self.log(about, TEXT);
+                self.log("The licenses of the font and the libraries it is built from: Help > Licenses.".into(), QUIET);
+                self.show[2] = true;
+            }
             Cmd::Docs(page) => self.open_docs(&crate::application::docs::folder().join(page)),
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::ImportSequence => self.pick_file(ctx, Pick::Sequence),

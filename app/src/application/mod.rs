@@ -8,6 +8,7 @@ pub mod graph;
 pub mod help;
 pub mod io;
 pub mod keys;
+pub mod licenses;
 pub mod math;
 pub mod menus;
 pub mod metrics;
