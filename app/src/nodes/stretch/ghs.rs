@@ -4,13 +4,15 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "GHS STRETCH",
     group: "STRETCH",
-    about: "Adds contrast around one brightness and protects the shadows and highlights.",
+    about: "Adds contrast around one brightness, the symmetry point, and protects the shadows and highlights. Click \
+            the histogram to put the symmetry point there. Below shadows and above highlights the curve is a straight \
+            line. Shadows ends at the symmetry point and highlights begins there; moving that point takes them along.",
     words: "generalized hyperbolic linear contrast",
     params: &[
         float("stretch", 0.0, 10.0, 0.0, 2),
         float("focus", -5.0, 15.0, 0.0, 2),
         dark("symmetry", 0.0, 1.0, 0.0, 4),
-        float("shadows", 0.0, 1.0, 0.0, 4),
+        dark("shadows", 0.0, 1.0, 0.0, 4),
         float("highlights", 0.0, 1.0, 1.0, 4),
         choice("color", &["Per channel", "Keep color"]),
     ],
@@ -20,6 +22,7 @@ pub const NODE: Spec = Spec {
         code: CODE,
     }),
     panel: Some(Panel { shows_input: true, draw: panel, sliders: None }),
+    settle: Some(settle),
     ..OP
 };
 
@@ -86,6 +89,17 @@ impl Ghs {
     }
 }
 
+/// Shadows, symmetry and highlights stay in this order. The symmetry point pushes the others, and they stop at it.
+fn settle(n: &mut Node, changed: usize) {
+    // Numbers from data nodes come later, and only the curve can sort them.
+    if !(2..=4).contains(&changed) || (2..=4).any(|i| n.bound(i).is_some()) {
+        return;
+    }
+    let sp = n.float(2);
+    n.params[3] = Value::Float(n.float(3).min(sp));
+    n.params[4] = Value::Float(n.float(4).max(sp));
+}
+
 fn of(n: &Node) -> Ghs {
     let [d, b, sp, lp, hp] = [0, 1, 2, 3, 4].map(|i| n.float(i) as f64);
     Ghs::new(d, b, sp, lp, hp)
@@ -146,7 +160,11 @@ fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
     let [sp, lp, hp] = [2, 3, 4].map(|i| n.float(i));
     a.line(lp);
     a.line(hp);
-    match a.handles(ui, &[([sp, f(sp)], "symmetry"), ([lp, 1.0], "shadows"), ([hp, 0.0], "highlights")]) {
+    let spots = [([sp, f(sp)], "symmetry"), ([lp, 1.0], "shadows"), ([hp, 0.0], "highlights")];
+    if let Some(x) = a.clicked(&spots) {
+        return vec![(2, x)];
+    }
+    match a.handles(ui, &spots) {
         Some((0, [x, _])) => vec![(2, x)],
         Some((1, [x, _])) => vec![(3, x.min(sp))],
         Some((_, [x, _])) => vec![(4, x.max(sp))],
@@ -157,6 +175,25 @@ fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_symmetry_point_pushes_and_the_others_stop_at_it() {
+        use crate::application::graph::doc::{Doc, Edit, History};
+        let (mut d, mut h) = (Doc::default(), History::default());
+        d.nodes.insert(1, std::sync::Arc::new(Node::new(Kind::Ghs, "G".into(), Default::default())));
+        let mut set = |edit: Edit| {
+            h.run(&mut d, edit).unwrap();
+            [2, 3, 4].map(|i| d.nodes[&1].float(i))
+        };
+        let one = |param, v| Edit::Set { id: 1, param, value: Value::Float(v) };
+        assert_eq!(set(one(2, 0.3)), [0.3, 0.0, 1.0]);
+        assert_eq!(set(one(3, 0.8)), [0.3, 0.3, 1.0]);
+        assert_eq!(set(one(4, 0.1)), [0.3, 0.3, 0.3]);
+        assert_eq!(set(one(2, 0.2)), [0.2, 0.2, 0.3]);
+        assert_eq!(set(one(2, 0.5)), [0.5, 0.2, 0.5]);
+        assert_eq!(set(Edit::Reset { id: 1, params: vec![2] }), [0.0, 0.0, 0.5]);
+        assert_eq!(set(Edit::SetAll { id: 1, values: vec![(3, 0.6), (4, 0.9), (2, 0.7)] }), [0.7, 0.6, 0.9]);
+    }
 
     #[test]
     fn ghs_is_smooth_rising_and_keeps_both_ends() {

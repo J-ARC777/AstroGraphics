@@ -75,6 +75,8 @@ pub struct Spec {
     /// Which parameters show, and which options of a choice, when that depends on the others: asked with the
     /// parameter's place, and then with that of each option too.
     pub offers: Option<Offers>,
+    /// Called after a parameter got a new value, with its place, to bring others in line with it.
+    pub settle: Option<fn(&mut Node, usize)>,
     /// Turns the parameters of an older project into those of today, as text. With the last version of
     /// project files that needs it.
     pub old: Option<(u32, Older)>,
@@ -97,6 +99,7 @@ pub const OP: Spec = Spec {
     panel: None,
     detail: None,
     offers: None,
+    settle: None,
     old: None,
 };
 /// Makes a mask from an image.

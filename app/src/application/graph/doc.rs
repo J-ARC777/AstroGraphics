@@ -159,7 +159,15 @@ impl Node {
         match self.kind {
             Kind::Dot => vec2(54.0, 34.0),
             Kind::Frame => vec2(self.float(0), self.float(1)),
-            _ if self.small => vec2(300.0, 34.0 + 16.0 * self.inputs.len().saturating_sub(1) as f32),
+            _ if self.small => {
+                // The name, which has 9 units per character, and the switches unless it is a data node.
+                let rest = if self.is_data() { 48.0 } else { 102.0 };
+                let wide = rest + 9.0 * self.name.chars().count() as f32;
+                vec2(
+                    (wide / 10.0).ceil().clamp(13.0, 27.0) * 10.0,
+                    34.0 + 16.0 * self.inputs.len().saturating_sub(1) as f32,
+                )
+            }
             // Taller only when the sockets need it.
             _ => vec2(300.0, 108.0f32.max(52.0 + 28.0 * self.inputs.len() as f32)),
         }
@@ -216,6 +224,12 @@ impl Node {
 
     pub fn float(&self, i: usize) -> f32 {
         if let Value::Float(v) = self.params[i] { v } else { 0.0 }
+    }
+    /// Brings other parameters in line with those that got new values.
+    fn settle(&mut self, changed: &[usize]) {
+        if let Some(f) = self.kind.spec().settle {
+            changed.iter().for_each(|i| f(self, *i));
+        }
     }
     pub fn choice(&self, i: usize) -> usize {
         if let Some(Value::Choice(v)) = self.params.get(i) { *v } else { 0 }
@@ -976,6 +990,7 @@ impl Doc {
                 }
                 n.params[*param] = value.clone();
                 n.keep_limits();
+                n.settle(&[*param]);
                 if n.kind == Kind::Input {
                     self.drop_misfits();
                 }
@@ -1032,6 +1047,13 @@ impl Doc {
                 for (param, v) in values {
                     self.apply(&Edit::Set { id: *id, param: *param, value: Value::Float(*v) })?;
                 }
+                // Together they must not depend on the order in which they are named.
+                let n = self.node_mut(*id)?;
+                values.iter().for_each(|(i, v)| n.params[*i] = Value::Float(*v));
+                n.keep_limits();
+                let mut changed: Vec<usize> = values.iter().map(|v| v.0).collect();
+                changed.sort();
+                n.settle(&changed);
             }
             Edit::Reset { id, params } => {
                 let n = self.node_mut(*id)?;
@@ -1046,6 +1068,7 @@ impl Doc {
                     n.params[*i] = n.param(*i).default();
                 }
                 n.keep_limits();
+                n.settle(if params.is_empty() { &all } else { params });
                 if n.kind == Kind::Input {
                     self.drop_misfits();
                 }
