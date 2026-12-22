@@ -82,7 +82,8 @@ fn find(text: &str, offer: &[Item]) -> Vec<Item> {
 
 impl Search {
     pub fn new(at: Pos2, away: bool, fits: impl Fn(Kind) -> bool) -> Self {
-        let offer = KINDS.into_iter().filter(|k| fits(*k)).map(Item::Node).collect();
+        // A dot is placed with Alt+click on a wire, not picked from a list.
+        let offer = KINDS.into_iter().filter(|k| *k != Kind::Dot && fits(*k)).map(Item::Node).collect();
         Self { text: String::new(), pick: 0, group: None, in_groups: false, offer, at, away, opened: false, swap: None }
     }
 
@@ -453,6 +454,13 @@ mod tests {
         assert_eq!(find("mask merge")[..1], [Kind::MaskMerge]);
         assert!(find("teapot").is_empty());
         assert!(KINDS.iter().all(|k| GROUPS.contains(&k.group())));
+        // Dots come from Alt+click on a wire.
+        let s = Search::new(Pos2::ZERO, false, |_| true);
+        assert!(
+            ["", "dot", "DOT"]
+                .iter()
+                .all(|t| super::find(t, &s.offer).iter().all(|i| !matches!(i, Item::Node(Kind::Dot))))
+        );
     }
 
     /// Presses keys in the menu, one per frame, and returns what it answers to the last one.
