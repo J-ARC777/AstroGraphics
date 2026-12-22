@@ -50,6 +50,20 @@ pub enum Scale {
     Dark,
     /// Much room at the low end, and a far high end.
     Wide,
+    /// Around a circle, with the first value in the middle: a hue from 0 to 360 has red there and cyan at the ends.
+    Hue,
+}
+
+/// The colors a slider shows along its length.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Colors {
+    None,
+    /// The value is a hue.
+    Hue,
+    /// The value turns a hue. That is red, or halfway between the parameters this many and one more after it.
+    Shift(Option<usize>),
+    /// From one color through grey to the other.
+    Ends(u32, u32),
 }
 
 /// How much more room the dark end gets than the bright one.
@@ -63,6 +77,8 @@ impl Scale {
             Scale::Even => t,
             Scale::Dark => (t * DARK).ln_1p() / DARK.ln_1p(),
             Scale::Wide => t.sqrt().sqrt(),
+            Scale::Hue if max > min => ((v - min) / (max - min) + 0.5).rem_euclid(1.0),
+            Scale::Hue => 0.5,
         }
     }
     pub fn value(self, t: f32, min: f32, max: f32) -> f32 {
@@ -70,6 +86,7 @@ impl Scale {
             Scale::Even => t,
             Scale::Dark => (t * DARK.ln_1p()).exp_m1() / DARK,
             Scale::Wide => t * t * t * t,
+            Scale::Hue => (t + 0.5).rem_euclid(1.0),
         };
         min + (max - min) * t
     }
@@ -80,6 +97,7 @@ pub struct Param {
     pub kind: ParamKind,
     /// The option that a new node has.
     first: usize,
+    pub colors: Colors,
 }
 
 impl Param {
@@ -98,6 +116,25 @@ impl Param {
 
     pub const fn first(mut self, option: usize) -> Self {
         self.first = option;
+        self
+    }
+
+    /// A hue: the slider shows the colors, and red is in its middle.
+    pub const fn hue(mut self) -> Self {
+        if let ParamKind::Float { scale, .. } = &mut self.kind {
+            *scale = Scale::Hue;
+        }
+        self.colors = Colors::Hue;
+        self
+    }
+    /// A turn of hues, around red or around the middle of the parameters `start` and one more after this one.
+    pub const fn shift(mut self, start: Option<usize>) -> Self {
+        self.colors = Colors::Shift(start);
+        self
+    }
+    /// From one color at the low end to another at the high end.
+    pub const fn ends(mut self, low: u32, high: u32) -> Self {
+        self.colors = Colors::Ends(low, high);
         self
     }
 
@@ -233,7 +270,7 @@ pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Par
     param(name, ParamKind::Choice(options))
 }
 pub const fn param(name: &'static str, kind: ParamKind) -> Param {
-    Param { name, kind, first: 0 }
+    Param { name, kind, first: 0, colors: Colors::None }
 }
 /// The farthest that a number of a data node goes. The user sets its real range.
 pub const FAR: f32 = 1e6;

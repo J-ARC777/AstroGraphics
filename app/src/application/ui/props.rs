@@ -5,10 +5,10 @@ use crate::application::engine::Histogram;
 use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
-use crate::application::params::{OFF_ON, Scale, in_name};
+use crate::application::params::{Colors, OFF_ON, Scale, in_name};
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
-use crate::application::ui::slider::{Change, Slide, slider};
+use crate::application::ui::slider::{Bar, Change, Slide, slider};
 use crate::application::ui::theme::{self, *};
 
 /// Things a control asks for that are not graph commands.
@@ -32,7 +32,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     if n.kind.has_strip() {
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even };
+            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
             let free = n.bound(MIX).is_none();
             let mix = |ui: &mut Ui| slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range);
             match ui.add_enabled_ui(free, mix).inner {
@@ -92,7 +92,17 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
         let mut set = |value| edits.push(Edit::Set { id, param: i, value });
         match (&p.kind, value) {
             (&ParamKind::Float { min, max, default, decimals, scale, .. }, Value::Float(v)) => {
-                let mut range = Slide { min, max, default, decimals, scale };
+                let bar = match p.colors {
+                    Colors::None => Bar::None,
+                    Colors::Hue | Colors::Shift(None) => Bar::Hue(0.0),
+                    // Halfway from start to end, around the circle.
+                    Colors::Shift(Some(k)) => {
+                        let (a, b) = (n.float(i + k), n.float(i + k + 1));
+                        Bar::Hue(a + (b - a).rem_euclid(360.0) / 2.0)
+                    }
+                    Colors::Ends(a, b) => Bar::Ends(hex(a), hex(b)),
+                };
+                let mut range = Slide { min, max, default, decimals, scale, bar };
                 if let Some([min, max]) = n.limits() {
                     range = Slide { min, max, ..range };
                 }

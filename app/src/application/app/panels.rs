@@ -2,7 +2,7 @@
 use super::*;
 use crate::application::engine::starnet;
 use crate::application::params::Scale;
-use crate::application::ui::slider::{Change, Slide, slider};
+use crate::application::ui::slider::{Bar, Change, Slide, slider};
 
 pub(super) fn rtl() -> egui::Layout {
     egui::Layout::right_to_left(egui::Align::Center)
@@ -749,7 +749,7 @@ impl App {
                 ui.spacing_mut().button_padding = vec2(4.0, 1.0);
                 for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
                     let default = defaults[(name == "HI") as usize];
-                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
+                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even, bar: Bar::None };
                     let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
                         Some(Change::To(v)) => v,
                         Some(Change::Reset) => default,

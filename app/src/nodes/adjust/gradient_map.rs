@@ -8,9 +8,9 @@ pub const NODE: Spec = Spec {
     words: "tone split toning colorize duotone false color",
     channels: Channels::Three,
     params: &[
-        float("shadow_hue", 0.0, 360.0, 220.0, 0),
+        float("shadow_hue", 0.0, 360.0, 220.0, 0).hue(),
         float("shadow_sat", 0.0, 1.0, 0.6, 2),
-        float("light_hue", 0.0, 360.0, 35.0, 0),
+        float("light_hue", 0.0, 360.0, 35.0, 0).hue(),
         float("light_sat", 0.0, 1.0, 0.6, 2),
         float("balance", 0.05, 0.95, 0.5, 2),
         float("amount", 0.0, 1.0, 1.0, 2),

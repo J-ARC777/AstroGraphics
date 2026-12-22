@@ -3,7 +3,7 @@ use super::*;
 use crate::application::graph::doc::{Kind, Node as DocNode, sequences};
 use crate::application::params::Scale;
 use crate::application::sequence::{self, Roll, fits, roll};
-use crate::application::ui::slider::{Change, Slide, slider};
+use crate::application::ui::slider::{Bar, Change, Slide, slider};
 
 /// An export of a sequence that waits for the lists of files.
 pub(super) struct Sweep {
@@ -203,7 +203,8 @@ impl App {
         }
         let mut to = None;
         if count > 1 {
-            let range = Slide { min: 1.0, max: count as f32, default: 1.0, decimals: 0, scale: Scale::Even };
+            let range =
+                Slide { min: 1.0, max: count as f32, default: 1.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
             let now = at.map_or(1.0, |a| (a + 1) as f32);
             to = match slider(ui, egui::Id::unique(("image", id)), &format!("{:<10}", "image"), now, range) {
                 Some(Change::To(v)) => Some(v.round().clamp(1.0, count as f32) as usize - 1),

@@ -17,11 +17,11 @@ pub const NODE: Spec = Spec {
 macro_rules! params {
     ($($name:literal $from:literal $start:literal $end:literal $to:literal)*) => {
         const PARAMS: &[Param] = &[
-            float("hue", -180.0, 180.0, 0.0, 1),
+            float("hue", -180.0, 180.0, 0.0, 1).shift(None),
             float("saturation", -1.0, 1.0, 0.0, 2),
             float("lightness", -1.5, 1.5, 0.0, 2).was(-2.0, 2.0),
             $(
-                float(concat!($name, "_hue"), -45.0, 45.0, 0.0, 1),
+                float(concat!($name, "_hue"), -45.0, 45.0, 0.0, 1).shift(Some(4)), // start and end of the region
                 float(concat!($name, "_saturation"), -1.0, 1.0, 0.0, 2),
                 float(concat!($name, "_lightness"), -1.5, 1.5, 0.0, 2),
                 float(concat!($name, "_fade_in"), 0.0, 360.0, $from, 1),
