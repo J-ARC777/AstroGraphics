@@ -100,7 +100,7 @@ fn main() -> eframe::Result {
         viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
-    // Vsync makes a fast slider drag wait about 20 ms longer (see README). Frames are drawn on demand only.
+    // Vsync makes a fast slider drag wait about 20 ms longer. Frames are drawn on demand only.
     if !args.vsync {
         options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }

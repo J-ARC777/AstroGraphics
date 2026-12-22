@@ -205,6 +205,7 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("node_reference", Cmd::NodeReference),
     ("docs", Cmd::Docs("index.html")),
     ("licenses", Cmd::Docs("licenses.html")),
+    ("guide", Cmd::Docs("guide.html")),
     ("develop", Cmd::Docs("develop.html")),
     ("about", Cmd::About),
     ("keyboard_shortcuts", Cmd::Keys),
@@ -279,7 +280,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
         c("Scopes", "F6", Cmd::Scopes), c("Statistics", "F7", Cmd::Statistics), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP, h("POP-OUT WINDOWS"),
         c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), c("Scopes window", "", Cmd::Pop(5)), c("Statistics window", "", Cmd::Pop(6)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
         c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "Shift+1", Cmd::Layout(false)), c("Graph layout", "Shift+2", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
-    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), c("Node reference", "", Cmd::NodeReference), c("Expression syntax", "", Cmd::Syntax), SEP, c("Docs in browser", "", Cmd::Docs("index.html")), c("Console commands in browser", "", Cmd::Docs("cli.html")), c("Making your own nodes in browser", "", Cmd::Docs("develop.html")), c("Licenses", "", Cmd::Docs("licenses.html")), SEP, c("About", "", Cmd::About)]),
+    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), c("Node reference", "", Cmd::NodeReference), c("Expression syntax", "", Cmd::Syntax), SEP, c("Using AstroGraphics in browser", "", Cmd::Docs("guide.html")), c("Docs in browser", "", Cmd::Docs("index.html")), c("Console commands in browser", "", Cmd::Docs("cli.html")), c("Making your own nodes in browser", "", Cmd::Docs("develop.html")), c("Licenses", "", Cmd::Docs("licenses.html")), SEP, c("About", "", Cmd::About)]),
 ];
 
 const fn k(m: Modifiers, key: Key, cmd: Cmd) -> (Modifiers, Key, Cmd) {
