@@ -12,8 +12,16 @@ As an amateur astrophotographer with a general interest in understanding image p
 
 ## Features
 
+**Compositing and multi-file workflow**
+- Work with many images in one project: each file opens as its own graph, and all of them come together in the main graph
+- Combine stacks from different filters, telescopes or nights, for example LRGB, narrowband, or stars and nebulosity edited apart
+- Layer merging with blend modes, opacity and a mask for each layer, and Transform to place images of different sizes on one canvas
+- Synthetic luminance, channel combination and star recomposition
+- A filmstrip with the files of the folder and every graph in the project; drag a file in to add it
+- Image sequences: one graph for a whole folder, exported in one go
+
 **Node graph**
-- Non-destructive: every step stays editable, and results in between are kept in memory instead of files
+- Non-destructive node graph with a large image processing library: every step stays editable, without files in between
 - Subgraphs, recipes (saved groups of nodes), frames, and full undo
 - Bake a branch to pixels and unpack it again later
 - Data nodes that drive the parameters of several other nodes at once
@@ -22,12 +30,11 @@ As an amateur astrophotographer with a general interest in understanding image p
 - Stretches: MTF, GHS, asinh and masked stretch
 - Background extraction and neutralization, green noise removal (SCNR), noise reduction, deconvolution and cosmetic correction
 - Star detection, star masks, star reduction, synthetic stars and diffraction spikes
-- Synthetic luminance and channel combination, for example for narrowband data
 - Star removal through a separate StarNet++ installation
 
 **General editing**
 - Levels, curves, HSL, hue curves, color balance, selective color, white balance and LUTs
-- Layer merging with blend modes, and masks by brightness, color, gradient or stars
+- Masks by brightness, color, gradient or stars
 - Sharpening, blurs, local contrast, HDR, dehaze, retouching, lens corrections, crop and transform
 - Pixel Math for formulas of your own
 
@@ -39,7 +46,6 @@ As an amateur astrophotographer with a general interest in understanding image p
 **Files**
 - Opens TIFF, FITS, PNG, JPG and DNG; writes TIFF, FITS, PNG and JPG
 - Reads and embeds color profiles (sRGB, Display P3, Adobe RGB), and carries EXIF and FITS metadata over, with or without the location
-- Image sequences: one graph for a whole folder
 
 **Customizing**
 - Editable keyboard shortcuts, two layouts, pop-out panels and a command console
