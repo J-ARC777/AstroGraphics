@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Making your own nodes · AstroGraphics</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">All nodes</a> · <a href="cli.html">Console</a></nav>
+<h1>Making your own nodes</h1>
+<p>There are two ways to add something of your own:</p>
+<ul>
+<li><a href="#modules">Modules without code</a>: a group of existing nodes that you keep as a subgraph or a recipe. This needs only the app.</li>
+<li><a href="#nodes">A new node type</a>: a Rust file in the source, with its pixel code in WGSL (the GPU's shading language). This needs the source and a Rust compiler, and the node becomes part of the program you build.</li>
+</ul>
+<p>There is no plug-in folder: a new node type is compiled into the app.</p>
+
+<h2 id="modules">Modules without code</h2>
+<h3>Subgraphs</h3>
+<p>Select some nodes and press Ctrl+G. They become one SUBGRAPH node, placed where they were. Press I or double-click to open it, and U to go back out.</p>
+<ul>
+<li>What comes in from outside arrives at INPUT nodes inside. What goes out is the OUTPUT node, or else the last node of the stack (marked OUT). SUBGRAPH OUTPUT on a node inside picks another one.</li>
+<li>To give the subgraph its own controls, add data nodes inside it, such as <a href="nodes/float.html">FLOAT</a>, and drag a data node's wire onto a parameter to drive it. Float, Int and Vector have a min and a max that set their sliders' range.</li>
+<li>Subgraphs can hold subgraphs.</li>
+</ul>
+<h3>Recipes</h3>
+<p>To use a set of nodes in every project, select them and choose <b>Save as recipe</b> (Graph menu or right-click). A recipe then appears in the Tab search, under Nodes &gt; Recipes, and in the console. Added after a node or at the end of a wire, it connects itself.</p>
+<ul>
+<li>Each recipe is a file in the <code>recipes</code> folder beside the settings. Nodes &gt; Recipes &gt; Open recipe folder shows it, to rename, delete or share recipes.</li>
+<li>Highlight Mask and Custom SCNR come with the app and show how one looks.</li>
+</ul>
+<h3>Pixel Math and Convolve</h3>
+<p>For a one-off formula, <a href="nodes/pixel_math.html">PIXEL MATH</a> takes an expression per pixel (type <code>syntax</code> in the console for its syntax), and <a href="nodes/convolve.html">CONVOLVE</a> takes a square of numbers such as <code>1 2 1; 2 4 2; 1 2 1</code>. Both can go into a subgraph or recipe.</p>
+
+<h2 id="nodes">A new node type</h2>
+<h3>What you need</h3>
+<ul>
+<li>The source folder (<code>app</code>) and Rust from <a href="https://rustup.rs/">rustup.rs</a>.</li>
+<li>Build and run: <code>cargo run --release -- image.tif</code>. Test: <code>cargo test --release</code>.</li>
+</ul>
+<h3>Where things are</h3>
+<table>
+<tr><th>Path</th><th>What it holds</th></tr>
+<tr><td><code>src/nodes/&lt;group&gt;/&lt;name&gt;.rs</code></td><td>One file per node, in a folder named after its group.</td></tr>
+<tr><td><code>src/nodes/mod.rs</code></td><td>The list of nodes. The order there is the order in the menus.</td></tr>
+<tr><td><code>src/nodes/prelude.rs</code></td><td>Everything a node file may use. Start each file with <code>use crate::nodes::prelude::*;</code></td></tr>
+<tr><td><code>src/application/spec.rs</code></td><td>What a node declares: <code>Spec</code>, <code>Work</code>, <code>Pixel</code>, <code>Kernel</code>, <code>Chain</code>, <code>Panel</code>.</td></tr>
+<tr><td><code>src/application/params.rs</code></td><td>The parameter library: <code>float</code>, <code>dark</code>, <code>scaled</code>, <code>choice</code> and their options.</td></tr>
+<tr><td><code>src/application/engine/nodes.wgsl</code></td><td>The WGSL functions every node can call.</td></tr>
+</table>
+<p>A node file uses only the prelude. The app knows a node only by what it declares, and gives it sliders, mix, mask, undo, saving, the menus, the search, the console and its docs page.</p>
+
+<h3>The smallest node</h3>
+<p>Make <code>src/nodes/adjust/gain.rs</code>:</p>
+<pre><code>//! Gain: every pixel times a number.
+use crate::nodes::prelude::*;
+
+pub const NODE: Spec = Spec {
+    name: "GAIN",
+    group: "ADJUST",
+    about: "Multiplies every pixel.",
+    words: "brightness multiply",
+    params: &amp;[float("gain", 0.0, 4.0, 1.0, 2)],
+    work: Work::Pixel(Pixel::of("fn pixel(v: vec3f, p: vec2u) -&gt; vec3f { return v * $gain; }")),
+    ..OP
+};
+</code></pre>
+<p>Then add it in two places in <code>src/nodes/mod.rs</code>:</p>
+<pre><code>pub mod adjust {
+    ...
+    pub mod gain;
+}
+
+nodes! {
+    ...
+    Gain = adjust::gain,
+    ...
+}
+</code></pre>
+<p>Build, press Tab and type "gain". That is all. <a href="nodes/invert.html">INVERT</a> (<code>src/nodes/adjust/invert.rs</code>) is a whole node in ten lines.</p>
+
+<h3>The Spec</h3>
+<p>Start from <code>..OP</code> (a pixel op: image and mask in, image out, with mix and mask), <code>..MASK</code> (image in, mono mask out) or <code>..DATA</code> (a value for other nodes), and set what differs.</p>
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>name</code></td><td>In capitals. Its console name is the same in lowercase with <code>_</code> for spaces (GAIN → <code>gain</code>). It must be unique. Do not rename it later: projects save it.</td></tr>
+<tr><td><code>group</code></td><td>One of the groups in <code>GROUPS</code>: ADJUST, GEOMETRY, FILTER, NOISE, STRETCH, CHANNEL, MASK, ANALYSIS, DATA …</td></tr>
+<tr><td><code>about</code></td><td>One or two sentences. It is the first line of the docs page and the tooltip. Required.</td></tr>
+<tr><td><code>words</code></td><td>Other words people may search for. Required.</td></tr>
+<tr><td><code>params</code></td><td>The parameters, in order. See below.</td></tr>
+<tr><td><code>inputs</code>, <code>output</code></td><td>Socket types: <code>Ty::Image</code>, <code>Ty::Mask</code>, <code>Ty::Data</code>, <code>Ty::Points</code> (stars).</td></tr>
+<tr><td><code>channels</code></td><td><code>Same</code> as the input (default), <code>One</code>, <code>Three</code>, <code>Most</code>, or <code>Count(f)</code>.</td></tr>
+<tr><td><code>only_color</code></td><td>The node leaves mono images alone, and says so.</td></tr>
+<tr><td><code>rows</code></td><td>The parameters repeat per row, with ADD ROW.</td></tr>
+<tr><td><code>panel</code></td><td>A control of its own above the sliders, such as handles on the image. See <a href="#panels">Panels</a>.</td></tr>
+<tr><td><code>detail</code></td><td>For nodes that change only small things: how large, in pixels. When that is smaller than a screen pixel, the app says the effect can't show at this zoom.</td></tr>
+<tr><td><code>old</code></td><td>Turns the parameters of older project files into today's, when you change them.</td></tr>
+</table>
+
+<h3>Parameters</h3>
+<table>
+<tr><th>Call</th><th>Gives</th></tr>
+<tr><td><code>float("radius", min, max, default, decimals)</code></td><td>A slider. <code>$radius</code> reads it in WGSL.</td></tr>
+<tr><td><code>dark(...)</code></td><td>The same, with more room near zero, for linear data.</td></tr>
+<tr><td><code>scaled(..., Scale::Wide)</code></td><td>A slider spread another way: <code>Even</code>, <code>Dark</code>, <code>Wide</code> (much room at the low end) or <code>Hue</code>.</td></tr>
+<tr><td><code>choice("mode", &amp;["Heal", "Clone"])</code></td><td>A list. In WGSL it is the option's number: 0, 1, …</td></tr>
+<tr><td><code>.hue()</code></td><td>On a float from 0 to 360: the slider shows the colors.</td></tr>
+<tr><td><code>.was(min, max)</code></td><td>After you narrow a range: older projects with wider values still load.</td></tr>
+</table>
+<p>Keep ranges safe and useful: "if you need 10× exposure, use two nodes". The default must lie inside the range (a test checks it). Nothing clamps values between nodes, and a node should not clamp either, unless that is its job.</p>
+
+<h3>How a node makes its pixels</h3>
+<p><code>work</code> says which kind of node it is:</p>
+<table>
+<tr><th>Work</th><th>For</th><th>Example</th></tr>
+<tr><td><code>Work::Pixel(Pixel)</code></td><td>Each pixel by itself. Fastest: runs of such nodes are done in one pass.</td><td><a href="nodes/exposure.html">EXPOSURE</a>, <a href="nodes/invert.html">INVERT</a></td></tr>
+<tr><td><code>Work::Passes(fn)</code></td><td>Looks at pixels nearby: blurs, sharpening, filters. One or more passes.</td><td><a href="nodes/high_pass.html">HIGH PASS</a></td></tr>
+<tr><td><code>Work::Measured(Pixel, fn)</code></td><td>A pixel op with numbers from a look at the whole image first, such as its median or noise.</td><td>BACKGROUND EXTRACT</td></tr>
+<tr><td><code>Work::Layers(Pixel, fn)</code></td><td>A pixel op that also reads other images, one step per image.</td><td>LAYER MERGE, LUMINANCE INSERT</td></tr>
+<tr><td><code>Work::Geometry(fn)</code></td><td>Another size or direction: returns a <code>Warp</code>.</td><td>RESAMPLE, ROTATE</td></tr>
+<tr><td><code>Work::Drawn(fn)</code></td><td>A mono image drawn on the CPU from a list of stars.</td><td>STAR MASK</td></tr>
+</table>
+
+<h3>Pixel code</h3>
+<p>A <code>Pixel</code> holds WGSL with this function:</p>
+<pre><code>fn pixel(v: vec3f, p: vec2u) -&gt; vec3f { ... }</code></pre>
+<ul>
+<li><code>v</code> is the color. In a mono image all three are the same. <code>p</code> is the pixel's place.</li>
+<li><code>$name</code> reads a number. With <code>Pixel::of(code)</code> the names are the parameters, in order.</li>
+<li>To pass other numbers, set <code>names</code> and <code>args</code>: <code>args</code> gets the node and the size it cooks at, and returns the numbers. Returning <code>None</code> means "this changes nothing", and the node is skipped.</li>
+<li>Functions next to <code>pixel</code> need names no other node uses: put the node's name in front.</li>
+</ul>
+<p>Some functions that node code can call, from <code>nodes.wgsl</code> unless noted:</p>
+<table>
+<tr><th>Function</th><th>Gives</th></tr>
+<tr><td><code>luminance(v)</code></td><td>Brightness, Rec. 709 weights.</td></tr>
+<tr><td><code>place(p)</code></td><td>The place from 0 to 1 across the image.</td></tr>
+<tr><td><code>hue_of(v)</code>, <code>recolor(v, turn, saturation)</code></td><td>Hue and distance from grey; a turned color with the same brightness.</td></tr>
+<tr><td><code>random(p, seed)</code></td><td>Four random numbers for a pixel.</td></tr>
+<tr><td><code>is_color()</code></td><td>Whether the image has color. Only in pixel code (from <code>run.wgsl</code>, which runs the pixel ops).</td></tr>
+<tr><td><code>other_image(p)</code>, <code>other_channels()</code></td><td>In the pixel code of a <code>Work::Layers</code> node: the other image of the step, and its number of channels.</td></tr>
+<tr><td><code>arg(i)</code></td><td>The number <code>i</code> of <code>args</code>, for code that counts them instead of naming them.</td></tr>
+</table>
+
+<h3>Filters: passes and kernels</h3>
+<p>A node that looks at neighbors uses <code>Work::Passes</code>. Its function gets the node, an <code>At</code> and a <code>Chain</code>, and adds passes. Image 0 is the input; each pass makes the next image, and the last one gets mix and mask.</p>
+<pre><code>fn passes(n: &amp;Node, at: &amp;At, c: &amp;mut Chain) {
+    let blurred = c.blur(0, gaussian(n.float(0) / at.scale));
+    c.add(&amp;REST, vec![n.float(1)], blurred, &amp;[], 3.0);
+}
+
+static REST: Kernel = Kernel {
+    names: &amp;["grey"],
+    reach: |_| 0,
+    code: r"
+fn kernel(p: vec2u) -&gt; vec3f { return load_other(p) - load_src(p) + $grey; }
+",
+};</code></pre>
+<ul>
+<li>In a kernel, <code>load_src(p)</code> reads the image the pass works on, <code>near(p)</code> the same with clamped edges, and <code>load_other(p)</code> the node's input.</li>
+<li><code>reach</code> says how many pixels away the kernel looks. It must be right, or the edges of parts of the image come out wrong.</li>
+<li><code>c.blur(from, weights)</code> adds a Gaussian or other blur in two passes. <code>c.noise(at)</code> asks for the measured noise.</li>
+</ul>
+
+<h3>Previews: the size it cooks at</h3>
+<p>While you work, the app cooks smaller copies of the image. <code>at.scale</code> is how many full-size pixels one pixel stands for. Anything measured in pixels, such as a radius, must be divided by it: <code>n.float(0) / at.scale</code>. Then the preview looks like the full-size result. Check it: the node should look the same zoomed out as at 1:1.</p>
+
+<h3 id="panels">Panels</h3>
+<p>A <code>Panel</code> draws its own control above the sliders, such as a curve or handles on a picture of the image. Its <code>draw</code> function gets the <code>Ui</code>, the node and what is known about its input, and returns the changes: which parameter, and its new value. It changes nothing itself, so undo keeps working. See <code>src/nodes/adjust/vignette.rs</code> (<a href="nodes/vignette.html">VIGNETTE</a>), whose panel draws the oval and two handles with <code>Picture</code>.</p>
+
+<h3>Tests and docs</h3>
+<ul>
+<li><code>cargo test --release</code> checks every node by itself: unique names, a group, an about text and search words, defaults inside their ranges and usable numbers at every slider end. It also cooks every node on a mono and a color image to check its channels, and checks that a part of the image comes out as it does in the whole, which catches a wrong <code>reach</code>.</li>
+<li>Add a test of your own in the node file for what it must do (for example "a flat image stays the same").</li>
+<li>The docs pages are made from the node definitions, and a test fails when they fall behind. Write them again with:<br><code>cargo test --release --target-dir target/check write_docs -- --ignored</code></li>
+</ul>
+
+<h3>Rules for nodes</h3>
+<ul>
+<li>One file per node, using only the prelude.</li>
+<li>Work in float, never clamp or quantize unless that is the node's job.</li>
+<li>An operation with an analysis part and a pixel part becomes two nodes.</li>
+<li>Slow nodes run as jobs and are baked; they never run again by themselves.</li>
+<li>Only code under licenses compatible with MIT (MIT, Apache-2.0, BSD …). No GPL code, and no code from closed programs. Writing your own code from published math is fine.</li>
+</ul>
+<p>The app is MIT licensed; see <a href="licenses.html">Licenses</a>.</p>
+</body>
+</html>

@@ -155,7 +155,7 @@ pub(crate) mod write {
         out += "<h1>AstroGraphics</h1>\n<p>Every node, by group. These pages are made from the node definitions in \
                 <code>src/nodes</code>; a test fails when they fall behind them, and <code>cargo test --release \
                 --target-dir target/check write_docs -- --ignored</code> writes them again.</p>\n<p><a \
-                href=\"cli.html\">Console commands</a> · <a href=\"licenses.html\">Licenses</a></p>\n<input \
+                href=\"cli.html\">Console commands</a> · <a href=\"develop.html\">Making your own nodes</a> · <a href=\"licenses.html\">Licenses</a></p>\n<input \
                 id=\"find\" type=\"search\" placeholder=\"Find a node\" hidden>\n";
         for g in GROUPS {
             let kinds = kinds_of(g);
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn every_link_leads_somewhere() {
         let mut all = pages();
-        for extra in ["cli.html", "licenses.html"] {
+        for extra in ["cli.html", "licenses.html", "develop.html"] {
             all.push((extra.into(), std::fs::read_to_string(docs().join(extra)).unwrap()));
         }
         for (name, text) in &all {

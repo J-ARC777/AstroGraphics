@@ -7,7 +7,8 @@ swapping and framing nodes so far. M5 brought the nodes for single images, with 
 
 Every node, with its inputs, outputs and parameter ranges, is in the HTML pages of [docs](docs/index.html), one page for each node, linked to
 each other; the console commands are in [docs/cli.html](docs/cli.html), and the licenses in
-[docs/licenses.html](docs/licenses.html). They open from disk in any browser, and Help > Docs in browser opens them. In the app, the ? next to a node's name shows a short help, and a click on it opens the NODE
+[docs/licenses.html](docs/licenses.html). How to make your own modules and node types is in
+[docs/develop.html](docs/develop.html). They open from disk in any browser, and Help > Docs in browser opens them. In the app, the ? next to a node's name shows a short help, and a click on it opens the NODE
 REFERENCE window at that node (also Help > Node reference, or `node_reference` in the console).
 
 | Group | Nodes |
