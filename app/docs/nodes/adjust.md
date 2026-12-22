@@ -516,7 +516,7 @@ Covers up to six spots, such as dust, a satellite or a hot pixel, with pixels fr
 
 ## BIT DEPTH
 
-Converts to 8, 16 or 32 bits. 8 and 16 cut off below 0 and above 1. 32 keeps everything.
+Converts to 8, 16 or 32 bits, to write deep images to files of fewer bits. More bits than the input has add no detail. 8 and 16 cut off below 0 and above 1. 32 keeps everything.
 
 - Console name: `bit_depth`
 - In: image

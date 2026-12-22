@@ -4,7 +4,7 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "BIT DEPTH",
     group: "ADJUST",
-    about: "Converts to 8, 16 or 32 bits. 8 and 16 cut off below 0 and above 1. 32 keeps everything.",
+    about: "Converts to 8, 16 or 32 bits, to write deep images to files of fewer bits. More bits than the input has add no detail. 8 and 16 cut off below 0 and above 1. 32 keeps everything.",
     words: "convert quantize dither 8 16 32",
     inputs: &[Ty::Image],
     params: &[choice("depth", &["8", "16", "32"]).first(1), choice("dither", OFF_ON)],

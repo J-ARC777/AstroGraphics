@@ -1,6 +1,7 @@
 //! The bars and panels around the viewer and the graph.
 use super::*;
 use crate::application::engine::starnet;
+use crate::application::graph::doc::bits;
 use crate::application::params::Scale;
 use crate::application::ui::slider::{Bar, Change, Slide, slider};
 
@@ -352,7 +353,7 @@ impl App {
             {
                 let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
                 let out = g.end() == id;
-                let text = if out && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
+                let text = "SUBGRAPH OUTPUT";
                 if toggle(ui, out, text).on_hover_text(tip).clicked() {
                     edits.push(Edit::Output(id));
                 }
@@ -372,6 +373,11 @@ impl App {
             let first = node.inputs.first().copied().flatten().map(|i| self.flat_id(i));
             if node.kind.spec().only_color && first.and_then(|i| self.channels.get(&i)) == Some(&1) {
                 ui.label(small(crate::application::ui::graph_view::NO_COLORS).color(WARN));
+            }
+            let to = ["8", "16", "32F"].get(node.choice(0)).filter(|_| node.kind == Kind::BitDepth);
+            let from = first.and_then(|i| self.depths.get(&i)).copied();
+            if let (Some(to), Some(from)) = (to, from.filter(|d| to.is_some_and(|t| bits(d) < bits(t)))) {
+                ui.add(egui::Label::new(small(more_bits(from, to)).color(WARN)).wrap());
             }
             ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
             if node.kind == Kind::Write && self.sweep_button(ui, id) {
@@ -888,4 +894,13 @@ fn note(ui: &mut Ui, viewer: Rect, top: f32, button: &str, text: &str) -> bool {
         ui.ctx().request_repaint();
     }
     shown.inner
+}
+
+/// What Bit Depth says when it gives more bits than it gets.
+fn more_bits(from: &str, to: &str) -> String {
+    let [from, to] = [from, to].map(|d| d.trim_end_matches('F'));
+    format!(
+        "The input has {from} bits. Converting to {to} gives room for more steps, not more detail: the image keeps \
+         the {from}-bit steps it has. This node is for turning deep images into files of fewer bits."
+    )
 }
