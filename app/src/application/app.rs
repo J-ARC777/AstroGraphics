@@ -191,6 +191,10 @@ pub struct App {
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
     show: [bool; 4], // filmstrip, properties, console, scopes
+    /// What each layout showed when the other one was chosen: around the image, then around the graph.
+    layouts: [Option<[bool; 4]>; 2],
+    /// Log lines up to here were there while the console showed.
+    log_seen: usize,
     /// Only the graph shows. These panels come back after that.
     graph_only: Option<[bool; 4]>,
     /// The edits that run now come from the mouse on the graph.
@@ -300,8 +304,11 @@ enum Leave {
 /// A node, its key, and the same for its reference.
 type Want = (NodeId, u64, [Option<(NodeId, u64)>; 2]);
 
-/// The panels that are open at first: filmstrip, properties and console, but not the scopes.
-const USUAL: [bool; 4] = [true, true, true, false];
+/// The panels that are open at first: filmstrip and properties, not the scopes, and the console only around the
+/// graph. Around the image ` opens it.
+const fn usual(graph_first: bool) -> [bool; 4] {
+    [true, true, graph_first, false]
+}
 
 /// The command prompt.
 #[derive(Default)]
@@ -445,7 +452,9 @@ impl App {
             memory,
             memory_at: Instant::now(),
             log: vec![],
-            show: USUAL,
+            show: usual(graph_first),
+            layouts: [None; 2],
+            log_seen: 0,
             graph_only: None,
             by_mouse: false,
             full: None,
@@ -488,6 +497,7 @@ impl App {
         self.log.push((win::clock(), text, color));
         if self.log.len() > 2000 {
             self.log.drain(..500);
+            self.log_seen = self.log_seen.saturating_sub(500);
         }
     }
 
@@ -933,11 +943,16 @@ impl App {
                 }
             }
             Cmd::Layout(graph_first) => {
+                let was = self.graph_only.take().unwrap_or(self.show);
+                self.layouts[self.settings.graph_first as usize] = Some(was);
                 self.settings.graph_first = graph_first;
                 if let Err(e) = self.settings.save() {
                     self.log(format!("error {e}"), ERROR);
                 }
                 self.reset_layout(ctx);
+                if let Some(show) = self.layouts[graph_first as usize] {
+                    self.show = show;
+                }
                 (self.view.fit, self.graph.fit) = (true, true);
             }
             Cmd::FitGraph => self.graph.fit = true,
@@ -1012,7 +1027,7 @@ impl App {
     /// The panels of the chosen layout, in their usual sizes.
     fn reset_layout(&mut self, ctx: &egui::Context) {
         let sizes = if self.settings.graph_first { Sizes::graph_first() } else { Sizes::default() };
-        (self.show, self.sizes, self.graph_only) = (USUAL, sizes, None);
+        (self.show, self.sizes, self.graph_only) = (usual(self.settings.graph_first), sizes, None);
         ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
         self.layout.tight = self.settings.graph_first;
     }
@@ -2060,14 +2075,33 @@ impl App {
         theme::fixed(ui, |ui| self.scopes.ui(ui, small, &self.stretch));
     }
 
-    /// Where running work shows while the console is closed.
+    /// Where running work shows while the console is closed, and the last error or warning that came since.
     fn process_bar(&mut self, ui: &mut Ui) {
+        if self.show[2] || self.pops[4] {
+            self.log_seen = self.log.len();
+        }
         if !self.show[2] {
             let frame = Frame::NONE.fill(PANEL).inner_margin(Margin::symmetric(10, 0));
-            Panel::bottom("process")
-                .exact_size(28.0)
-                .frame(frame)
-                .show(ui, |ui| ui.horizontal_centered(|ui| self.process(ui)));
+            let news = self.log[self.log_seen.min(self.log.len())..].iter().rev().find(|l| l.2 == ERROR || l.2 == WARN);
+            let news = news.map(|(_, text, color)| (text.clone(), *color));
+            let mut open = false;
+            Panel::bottom("process").exact_size(28.0).frame(frame).show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if let Some((text, color)) = &news {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let line =
+                                egui::Label::new(RichText::new(text).color(*color)).truncate().sense(Sense::click());
+                            open = ui.add(line).on_hover_text("Click to open the console.").clicked();
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.process(ui));
+                        });
+                    } else {
+                        self.process(ui);
+                    }
+                });
+            });
+            if open {
+                self.show[2] = true;
+            }
         }
     }
 

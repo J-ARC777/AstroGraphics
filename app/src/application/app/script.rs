@@ -102,7 +102,8 @@ impl App {
         ctx.memory_mut(|m| (m.stop_text_input(), m.data.clear(), m.reset_areas()));
         egui::Popup::close_all(ctx);
         (self.asking, self.after_save, self.waiting) = (None, None, None);
-        (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, USUAL);
+        (self.cli, self.layout, self.split, self.layouts) =
+            (Cli::default(), Layout::default(), Compare::Wipe, [None; 2]);
         (self.overlay, self.scopes) = (false, Default::default());
         (self.settings.graph_first, self.pops) = (false, Default::default());
         self.reset_layout(ctx);

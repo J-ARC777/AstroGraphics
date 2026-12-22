@@ -102,7 +102,8 @@ commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? 
 - Drag any part of a wire sideways to move it, and double-click that wire to let the app choose its way again.
 - Double-click a node to show only its name and sockets, and again to show everything. A subgraph opens instead;
   its right-click menu makes it small, and does so for all selected nodes too.
-- ` opens the console and puts the cursor there, so that every key types a command. ` again closes it.
+- ` opens the console and puts the cursor there, so that every key types a command. ` again closes it. Around the
+  image the console starts hidden; an error or a warning then shows at the bottom, and a click on it opens the console.
 - Shift+F puts a frame around the selected nodes and asks for its title. Drag the title to move what is inside, and
   the corner to change the size. A double-click on the title changes it, and the properties have the color.
 - Ctrl+, opens the preferences. File > Open recent has the last ten projects.
