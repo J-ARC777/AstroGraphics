@@ -170,7 +170,10 @@ pub fn to_file(planes: &mut Planes, profile: usize) -> Option<Vec<u8>> {
     }
     // The curves and colors say it all. A second description could only disagree.
     to.cicp = None;
-    to.encode().ok()
+    let mut icc = to.encode().ok()?;
+    // The library writes the time of now, and then the same export would not give the same file.
+    icc.get_mut(24..36)?.copy_from_slice(&[2026u16, 1, 1, 0, 0, 0].map(u16::to_be_bytes).concat());
+    Some(icc)
 }
 
 #[cfg(test)]
@@ -210,6 +213,15 @@ mod tests {
         for (c, want) in [0.9175, 0.2003, 0.1386].into_iter().enumerate() {
             assert!((p.data[c][0] - want).abs() < 2e-3, "{:?}", p.data);
             assert!((p.data[c][1] - 1.0).abs() < 2e-3);
+        }
+    }
+
+    #[test]
+    fn a_profile_does_not_tell_the_time() {
+        for (i, name) in PROFILES[..PROFILES.len() - 1].iter().enumerate() {
+            let icc = to_file(&mut image(&[[0.1, 0.2, 0.3]]), i).unwrap();
+            assert_eq!(icc[24..36], [7, 234, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0], "{name}");
+            assert!(ColorProfile::new_from_slice(&icc).is_ok());
         }
     }
 
