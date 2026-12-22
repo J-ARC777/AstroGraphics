@@ -51,7 +51,8 @@ As an amateur astrophotographer with a general interest in understanding image p
 - Editable keyboard shortcuts, two layouts, pop-out panels and a command console
 - Documentation for writing your own nodes
 
-AstroGraphics does not stack, align or plate solve images. It starts from a stacked image.
+**Not included**
+- Stacking, alignment and plate solving: start from stacked images, and align them to each other before you combine them
 
 ## AI disclosure
 
