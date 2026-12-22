@@ -30,6 +30,10 @@ impl App {
                             ui.separator();
                             continue;
                         }
+                        if key == crate::application::menus::HEADER {
+                            ui.label(quiet(label).small());
+                            continue;
+                        }
                         if label == RECENT {
                             self.recent_menu(ui);
                             continue;
