@@ -15,7 +15,7 @@ use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -370,7 +370,7 @@ mod tests {
             [(far.to_str().unwrap(), Some(far.clone())), ("out.tif", Some(dir().join("out.tif"))), ("", None)]
         {
             let d = open(file);
-            assert_eq!((target(&d, 1), d.nodes[&1].depth(None)), (to.clone(), "16"), "{file}");
+            assert_eq!(target(&d, 1), to, "{file}");
             assert_eq!(
                 d.nodes[&0].params,
                 [Value::Path(dir().join("a.tif")), Value::Choice(0), Value::Choice(0), Value::Choice(0)]

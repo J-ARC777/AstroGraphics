@@ -48,8 +48,8 @@
 <li>FITS files have no profile, and mono images are not converted.</li>
 <li>METADATA under Read File shows what the file says about the image: camera, lens, exposure and date, or the keywords of a FITS header.</li>
 <li>Write puts the metadata of the image that is nearest above it into the new file, also from FITS to a photo format and back as far as they have the same words. Without location leaves out where the picture was taken. None writes no metadata.</li>
-<li>Write shows the options of the format. <b>format</b> decides over the ending of the name; By name follows the ending.</li>
-<li>TIFF: 32F, 16 or 8 bits, and LZW or Deflate for smaller files without a loss. FITS: also 32-bit integers. PNG: 16 or 8 bits. JPG: quality. DNG only opens; it cannot be written.</li>
+<li>Write shows the options of the format. <b>format</b> is TIFF until you choose another one, and the file gets its ending. An ending that you type in the name, such as .png, chooses the format.</li>
+<li>The bit depth is that of the source file, or the one that a Bit Depth node sets. PNG holds 16 bits at most and JPG 8. TIFF has LZW and Deflate for smaller files without a loss, and JPG has quality. DNG only opens; it cannot be written.</li>
 <li>alpha on a PNG keeps the transparent parts of the source file, if nothing on the way moves the pixels.</li>
 <li>The profile of Write is that of the new file. sRGB is right for the web, and Linear sRGB for data that was not stretched.</li>
 </ul>

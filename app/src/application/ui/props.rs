@@ -216,7 +216,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                             "Only images with this in their name, such as ha or .fits. Of several words each must be in it.",
                         ),
                         _ => {
-                            ("after the image", "Without an ending it becomes a TIFF. Or end it with .fits, .png or .jpg.")
+                            ("after the image", "The app adds the ending of the format. An ending that you type, such as .png, chooses the format.")
                         }
                     };
                     let field = egui::TextEdit::singleline(&mut now).hint_text(hint);

@@ -18,6 +18,7 @@ use crate::application::engine::stars::Stars;
 use crate::application::engine::{Engine, Gate, Img, Look, Msg, Status, Summary, Tool, fair_budget};
 use crate::application::graph::doc::{
     Channels, Depths, Doc, Edit, Frozen, History, Hook, Keys, Kind, NodeId, Ran, Value, is_linear, sources, target,
+    written,
 };
 use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
@@ -1683,8 +1684,8 @@ impl App {
                 detail,
                 depth: match n.kind {
                     Kind::Write if n.inputs[0].is_some() => match target(&self.live.flat, id) {
-                        Some(p) => image_io::holds(&p, n.depth(self.depths.get(&flat).copied())),
-                        None => n.depth(self.depths.get(&flat).copied()),
+                        Some(p) => image_io::holds(&p, written(self.depths.get(&flat).copied())),
+                        None => written(self.depths.get(&flat).copied()),
                     },
                     Kind::Dot => "", // it would be there twice
                     _ if n.output() == Some(Ty::Image) => self.depths.get(&flat).copied().unwrap_or(""),
