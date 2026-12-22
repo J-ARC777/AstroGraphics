@@ -12,6 +12,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu"] }
 tiff = "0.11.3"
 egui = { version = "0.38.1", default-features = false }
 moxcms = "0.8.2"
+irradiance = "0.3.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Optimise dependencies in dev builds too, so dev timings stay usable.

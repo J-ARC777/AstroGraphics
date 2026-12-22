@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::wgpu;
 
-use crate::application::io::color;
 use crate::application::io::meta::Meta;
+use crate::application::io::{color, dng};
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
@@ -310,7 +310,7 @@ fn small_as_stored(path: &Path, most: u32) -> Result<Planes, String> {
         })?;
         return Ok(small.done(info.depth));
     }
-    Ok(read_photo(path, &go)?.shrunk(most))
+    Ok(read(path, &go)?.shrunk(most))
 }
 
 /// Floats pass through untouched. Integers map to 0..1.
@@ -404,11 +404,16 @@ impl Save<'_> {
 
 /// Endings of all files that open.
 pub fn endings() -> Vec<&'static str> {
-    [TIFF, FITS, PNG, JPG].concat()
+    [TIFF, FITS, PNG, JPG, dng::DNG].concat()
 }
 
 pub fn is_image(p: &Path) -> bool {
     has_extension(p, &endings())
+}
+
+/// Camera raw. The app reads it, and does not write it.
+pub fn is_raw(p: &Path) -> bool {
+    has_extension(p, dng::DNG)
 }
 
 /// The depth that a file with this name gets, see [`Format::holds`].
@@ -421,6 +426,10 @@ pub fn read(path: &Path, report: Report) -> Result<Planes, String> {
         read_fits(path, report)
     } else if has_extension(path, TIFF) {
         read_tiff(path, report)
+    } else if is_raw(path) {
+        dng::read(path, report)
+    } else if let Some(advice) = dng::advice(path) {
+        Err(advice)
     } else {
         read_photo(path, report)
     }
@@ -522,6 +531,11 @@ pub fn info(path: &Path) -> Result<Info, String> {
     if has_extension(path, FITS) {
         let (mut f, info, stored) = open_fits(path)?;
         return Ok(Info { middle: stored.some(&mut f, &info).and_then(middle), ..info });
+    }
+    if is_raw(path) {
+        let (size, channels) = dng::shape(path)?;
+        // Sensors count light, so this is linear however bright it is.
+        return Ok(Info { size, channels, depth: "32F", middle: Some(0.0) });
     }
     if !has_extension(path, TIFF) {
         let (_, _, info) = open_photo(path)?;

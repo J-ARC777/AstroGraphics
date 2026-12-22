@@ -170,7 +170,7 @@ fn work(shared: &Shared, folder: &Path, send: &dyn Fn(Answer) -> bool) {
 
 fn of_file(path: &Path) -> Result<ColorImage, String> {
     let img = image_io::small(path, SIDE)?;
-    let linear = img.linear();
+    let linear = if image_io::is_raw(path) { Some(true) } else { img.linear() };
     Ok(picture(&img.data, img.size, linear))
 }
 

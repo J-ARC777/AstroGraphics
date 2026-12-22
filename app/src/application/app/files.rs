@@ -1,6 +1,7 @@
 //! Opening, saving, exporting, and StarNet runs.
 use super::*;
 use crate::application::engine::starnet;
+use crate::application::io::dng;
 
 /// How many baked nodes have no file yet.
 fn unstored(doc: &Doc) -> usize {
@@ -27,8 +28,13 @@ impl App {
             self.open(ctx, None, path);
         } else if path.is_dir() {
             self.import_sequence(ctx, path, None);
+        } else if let Some(advice) = dng::advice(&path) {
+            self.log(format!("error {advice}"), ERROR);
         } else {
-            self.log(format!("error {}: only projects, folders, TIFF, FITS, PNG and JPG open", path.display()), ERROR);
+            self.log(
+                format!("error {}: only projects, folders, TIFF, FITS, PNG, JPG and DNG open", path.display()),
+                ERROR,
+            );
         }
     }
 

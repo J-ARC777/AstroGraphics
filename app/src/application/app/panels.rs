@@ -626,6 +626,7 @@ impl App {
             ui.label(quiet(format!("{colors} · {} · {} × {}", f.depth, f.size[0], f.size[1])));
             if node.choice(1) == 0 {
                 ui.label(quiet(match f.linear() {
+                    _ if image_io::is_raw(node.path()) => "Linear, with the camera's white balance",
                     Some(true) => "Looks linear: it is nearly black",
                     Some(false) => "Looks normalized: it is bright enough",
                     None => "Cannot tell whether it is linear",

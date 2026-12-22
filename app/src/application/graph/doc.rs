@@ -1572,7 +1572,8 @@ pub fn target(doc: &Doc, id: NodeId) -> Option<PathBuf> {
     if folder.as_os_str().is_empty() || is_image(folder) {
         let fits = |f: PathBuf| if is_image(&f) { f.with_extension(n.format(&f).ending()) } else { f };
         let given = Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
-        return if n.choice(3) == 0 { given } else { given.map(fits) };
+        let writable = |f: &PathBuf| Format::of(f).is_some();
+        return if n.choice(3) == 0 && given.as_ref().is_none_or(writable) { given } else { given.map(fits) };
     }
     let mut name = match &n.params[1] {
         Value::Expr(s) if !s.trim().is_empty() => s.trim().to_owned(),

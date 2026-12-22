@@ -220,6 +220,10 @@ pub fn read(path: &Path) -> Meta {
             Meta { cards, top_down, ..Default::default() }
         }),
         Some(image_io::Format::Tiff) => open().and_then(|mut f| tiff(&mut f)).unwrap_or_default(),
+        // Its colors are those of sRGB once it is developed.
+        None if image_io::is_raw(path) => {
+            Meta { icc: None, ..open().and_then(|mut f| tiff(&mut f)).unwrap_or_default() }
+        }
         Some(_) => {
             let (exif, icc) = image_io::photo_extras(path);
             let found = exif.and_then(|b| {
