@@ -4,13 +4,17 @@
 
 ## What is AstroGraphics
 
-AstroGraphics is a lightweight node-based image processor with a focus on multi-source astrophotography compositing workflows and other advanced image processing features. While many modern software packages and editing pipelines for astrophotography rely on destructive processing, intermediary file storage, niche features spread across different software, limited customizability, and utilitarian UX, the goal of AstroGraphics was to take a page from the 3D graphics industry and move the entire processing stack into a node-based architecture. With AstroGraphics you can take an image all the way from a linear stack to a final composite with synthetic luminance frames, nebulosity processing (separate StarNet++ integration), star re-composition, and the whole host of standard editing suite features to nail down the final look, all without ever having to save out an intermediary file or jump software. Additionally, the software is intended to be fully modular and customizable to your specific needs, including documentation for how to write custom image processing nodes. As an amateur astrophotographer with a general interest in better understanding image processing, this platform is essentially intended to be my dream open-source image processing playground.
+AstroGraphics is a lightweight, node-based image processor focused on multi-source astrophotography compositing and advanced image processing. Many astrophotography workflows rely on destructive processing, intermediate files, niche features spread across several programs, limited customization and utilitarian interfaces. AstroGraphics takes a page from the 3D graphics industry and moves the whole processing stack into a node graph.
 
-## AI Disclosure
+With AstroGraphics you can take an image from a linear stack all the way to a final composite, with synthetic luminance, nebulosity processing (through a separate StarNet++ integration), star recomposition, and the full range of standard editing tools to nail the final look, without ever saving an intermediate file or switching software. It is also built to be extended, with documentation for writing your own image processing nodes.
 
-While I know some programming, I could not have built anything of this scale to the quality I want for the end product, so this beta version of the program has been entirely built through the use of Artificial Intelligence (AI) and Claude Code. As such, and especially with this being such a rapid app development, the software is most definitely in an early beta phase and I expect there to be a large handful of quirks I may have not yet encountered in testing.
+As an amateur astrophotographer with a general interest in understanding image processing better, this is essentially my dream open-source image processing playground.
 
-This app does not rely on any form of active generative AI to analyze, generate and/or otherwise modify/alter images, masks, or data in any way (besides allowing a StarNet++ integration). No generative AI images and/or features are used or planned/promoted for this software. While AI was used extensively to create the software itself, I want to uphold as best I can a general culture of limited AI use in astrophotography itself.
+## AI disclosure
+
+While I know some programming, I could not have built something of this scale to the quality I want on my own, so this beta has been built entirely with artificial intelligence, using Claude Code. Because of that, and because development has moved so quickly, the software is very much an early beta, and I expect a good handful of quirks I haven't run into in testing yet.
+
+The app does not use generative AI to analyze, create or alter images, masks or data in any way. The one exception is the optional StarNet++ integration, a separately installed machine-learning tool for star removal. No generative AI images or features are used, planned or promoted for this software. AI was used extensively to build the software itself, but I want to uphold, as best I can, a culture of limited AI use in astrophotography itself.
 
 ## Download and run
 
