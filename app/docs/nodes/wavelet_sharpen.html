@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WAVELET SHARPEN · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>WAVELET SHARPEN</h1>
+<p>Strengthens or weakens detail of each size by itself. 1 leaves it alone, 0 takes it out. Detail weaker than the noise setting is not strengthened; at 0 the noise grows too.</p>
+<dl>
+<dt>Console name</dt><dd><code>wavelet_sharpen</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>atrous multiscale layers detail</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>1px</code></td><td>0.00 to 50.00, default 1.00</td></tr>
+<tr><td><code>2px</code></td><td>0.00 to 50.00, default 1.50</td></tr>
+<tr><td><code>4px</code></td><td>0.00 to 50.00, default 1.30</td></tr>
+<tr><td><code>8px</code></td><td>0.00 to 50.00, default 1.00</td></tr>
+<tr><td><code>16px</code></td><td>0.00 to 50.00, default 1.00</td></tr>
+<tr><td><code>32px</code></td><td>0.00 to 50.00, default 1.00</td></tr>
+<tr><td><code>noise</code></td><td>0.0 to 5.0, default 3.0</td></tr>
+</table>
+<nav class="steps"><a href="high_pass.html">← HIGH PASS</a><a class="next" href="deconvolution.html">DECONVOLUTION →</a></nav>
+</body>
+</html>

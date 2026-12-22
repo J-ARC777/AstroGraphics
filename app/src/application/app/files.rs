@@ -25,8 +25,17 @@ impl App {
             self.leave(ctx, Leave::Open(Some(path)));
         } else if is_image(&path) {
             self.open(ctx, None, path);
+        } else if path.is_dir() {
+            self.import_sequence(ctx, path, None);
         } else {
-            self.log(format!("error {}: only projects, TIFF, FITS, PNG and JPG open", path.display()), ERROR);
+            self.log(format!("error {}: only projects, folders, TIFF, FITS, PNG and JPG open", path.display()), ERROR);
+        }
+    }
+
+    /// For Open recent.
+    fn remember(&mut self, project: &std::path::Path) {
+        if let Err(e) = self.settings.remember(project) {
+            self.log(format!("error {e}"), ERROR);
         }
     }
 
@@ -76,11 +85,12 @@ impl App {
         self.strip.forget();
         self.views.clear();
         self.written.clear();
+        self.swept.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
-        self.against = None;
+        (self.against, self.pin, self.mask) = (None, None, None);
         self.close_menu();
-        let mut reads = self.live.flat.nodes.values().filter(|n| n.kind == Kind::Read).map(|n| n.path().to_path_buf());
+        let mut reads = self.live.flat.nodes.values().filter(|n| n.kind.reads()).map(|n| n.path().to_path_buf());
         match reads.find(|p| !p.as_os_str().is_empty()) {
             Some(p) => self.list_folder(ctx, p),
             None => self.folder = Default::default(),
@@ -139,7 +149,7 @@ impl App {
             let dialog = rfd::FileDialog::new();
             let path = match pick {
                 Pick::Open(_) => dialog.add_filter("Images", &all).pick_file(),
-                Pick::Folder { .. } => dialog.pick_folder(),
+                Pick::Folder { .. } | Pick::Sequence => dialog.pick_folder(),
                 Pick::Project => dialog.add_filter("Projects", &[project::EXTENSION]).pick_file(),
                 Pick::SaveProject => dialog
                     .add_filter("Projects", &[project::EXTENSION])
@@ -154,7 +164,7 @@ impl App {
 
     pub(super) fn export(&mut self, ctx: &egui::Context, node: NodeId) {
         if self.doc.nodes[&node].path().as_os_str().is_empty() {
-            return self.pick_file(ctx, Pick::Folder { node, export: true });
+            return self.pick_file(ctx, Pick::Folder { node, then: Then::Export });
         }
         self.errors.remove(&vec![node]);
         self.log(format!("> export {}", self.doc.nodes[&node].name.to_lowercase()), TEXT);
@@ -258,12 +268,19 @@ impl App {
                     self.edit_at(above.to_vec(), Edit::Set { id: *id, param: 0, value: Value::Path(path) });
                 }
             }
-            Done::Picked(Pick::Folder { node, export }, path) => {
+            Done::Picked(Pick::Folder { node, then }, path) => {
                 self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
-                if export && self.doc.nodes.contains_key(&node) {
-                    self.export(ctx, node);
+                match then {
+                    _ if !self.doc.nodes.contains_key(&node) => {}
+                    Then::Nothing => {}
+                    Then::Export => self.export(ctx, node),
+                    Then::ExportAll => self.export_all(ctx, node),
                 }
             }
+            Done::Picked(Pick::Sequence, path) => self.import_sequence(ctx, path, None),
+            Done::Sequence(first, at) => self.add_sequence(ctx, first, at),
+            Done::Images(roll, files) => self.got_images(ctx, roll, files),
+            Done::Lists(sweep) => self.start_sweep(sweep),
             Done::Picked(Pick::Project, path) => self.leave_now(ctx, Leave::Open(Some(path))),
             Done::Picked(Pick::SaveProject, path) => self.save(ctx, Some(path)),
             Done::Picked(Pick::StarNet(node), path) => {
@@ -284,12 +301,16 @@ impl App {
             Done::Saved(path, doc) => {
                 self.log(format!("saved {}", path.display()), TEXT);
                 self.unlinked = unstored(&doc);
+                self.remember(&path);
                 (self.project, self.saved) = (Some(path), doc);
                 if let Some(to) = self.after_save.take() {
                     self.leave(ctx, to);
                 }
             }
-            Done::Loaded(path, doc) => self.set_doc(ctx, doc, Some(path)),
+            Done::Loaded(path, doc) => {
+                self.remember(&path);
+                self.set_doc(ctx, doc, Some(path));
+            }
             Done::Failed(e) => {
                 self.after_save = None;
                 self.log(format!("error {e}"), ERROR);

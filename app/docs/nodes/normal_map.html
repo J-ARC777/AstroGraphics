@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NORMAL MAP · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>NORMAL MAP</h1>
+<p>Takes brightness as height and makes the normals of that surface, x y z as red green blue (0.5 is level). Feed it into <a href="relight.html">RELIGHT</a>. Scale smooths the height first, so that larger shapes count.</p>
+<dl>
+<dt>Console name</dt><dd><code>normal_map</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, RGB</dd>
+<dt>Search words</dt><dd>bump emboss relief height surface shading light</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>strength</code></td><td>0.0 to 1000.0, default 20.0</td></tr>
+<tr><td><code>scale</code></td><td>0.0 to 50.0, default 2.0</td></tr>
+<tr><td><code>invert</code></td><td>Off / On; default off</td></tr>
+</table>
+<nav class="steps"><a href="convolve.html">← CONVOLVE</a><a class="next" href="pixelate.html">PIXELATE →</a></nav>
+</body>
+</html>

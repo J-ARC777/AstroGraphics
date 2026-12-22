@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console · AstroGraphics</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">All nodes</a></nav>
+<h1>The console</h1>
+<p>Press the backtick key (<code>`</code>) to open the console, type a command, and press Enter. While the cursor is in the console every key types there; the same key closes it, and Esc gives the keys back to the app. Every command does the same thing as a menu item or a mouse action, and can be undone with Ctrl+Z. <code>help</code> lists the commands in the app, and <code>syntax</code> shows the Pixel Math syntax.</p>
+<p>The nodes and their parameters are in <a href="index.html">the node pages</a>.</p>
+<h2>Names</h2>
+<ul><li>A node is named by its title in lowercase, with <code>_</code> for spaces: EXPOSURE 1 is <code>exposure_1</code> and READ FILE 1 is <code>read_file_1</code>. Case does not matter.</li><li>A node type is named by its console name, such as <a href="nodes/exposure.html"><code>exposure</code></a>, <a href="nodes/gauss_blur.html"><code>gauss_blur</code></a> or <a href="nodes/star_detect.html"><code>star_detect</code></a>. The node pages list each one.</li><li><code>&lt;node&gt;:2</code> means the node's second input. Without a number, the first input is meant.</li><li>Paths with spaces go in quotes: <code>open &quot;D:\My Images\m42.tif&quot;</code>.</li><li>A command works in the graph that is open. <code>into</code> opens the selected subgraph, and <code>up</code> goes back out.</li></ul>
+<h2>Adding and wiring nodes</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>add &lt;type&gt; [x y]</code></td><td>Adds a node, at a place in the graph if you give one. <code>add curves</code></td></tr>
+<tr><td><code>insert &lt;type&gt; &lt;node&gt;</code></td><td>Adds a node after another one. What that one fed takes the new node instead. <code>insert asinh exposure_1</code></td></tr>
+<tr><td><code>place &lt;type&gt; &lt;x&gt; &lt;y&gt; after &lt;node&gt;</code></td><td>The same as <code>insert</code>, at a place.</td></tr>
+<tr><td><code>place &lt;type&gt; &lt;x&gt; &lt;y&gt; from &lt;node&gt;</code></td><td>Adds a node at a place, fed by a node whose other wires stay.</td></tr>
+<tr><td><code>place &lt;type&gt; &lt;x&gt; &lt;y&gt; into &lt;node&gt;[:input]</code></td><td>Adds a node at a place that feeds an input.</td></tr>
+<tr><td><code>place_on &lt;type&gt; &lt;x&gt; &lt;y&gt; &lt;from&gt; &lt;to&gt;[:input]</code></td><td>Adds a node into the wire from one node to an input of another. <code>place_on invert 900 80 curves_1 layer_blend_1</code></td></tr>
+<tr><td><code>splice &lt;node&gt; &lt;from&gt; &lt;to&gt;[:input]</code></td><td>Puts a node into the wire from one node to an input of another.</td></tr>
+<tr><td><code>connect &lt;from&gt; &lt;to&gt;[:input]</code></td><td>Wires a node's output to an input. <code>connect star_detect_1 star_mask_1</code></td></tr>
+<tr><td><code>disconnect &lt;node&gt;[:input]</code></td><td>Takes the wire off an input.</td></tr>
+<tr><td><code>duplicate &lt;node&gt;</code></td><td>Copies a node with its parameters.</td></tr>
+<tr><td><code>delete &lt;node&gt;…</code></td><td>Deletes nodes. What they fed takes their first input, so a chain stays wired.</td></tr>
+<tr><td><code>move &lt;node&gt; &lt;x&gt; &lt;y&gt;</code></td><td>Moves a node to a place.</td></tr>
+<tr><td><code>shift &lt;node&gt;… &lt;dx&gt; &lt;dy&gt;</code></td><td>Moves several nodes by the same distance.</td></tr>
+<tr><td><code>shrink &lt;node&gt;…</code></td><td>Shows only the names and sockets of nodes.</td></tr>
+<tr><td><code>expand &lt;node&gt;…</code></td><td>Shows small nodes whole again.</td></tr>
+<tr><td><code>route &lt;node&gt;[:input] [x y x …]</code></td><td>Says where the wire to an input turns, counted from its start; the last of several x from its end. Without numbers the app chooses. <code>route curves_1 50 90 -24</code></td></tr>
+<tr><td><code>stretch &lt;node&gt; &lt;shadows&gt; &lt;midtones&gt; &lt;highlights&gt;</code></td><td>Adds an MTF stretch with these numbers after a node.</td></tr>
+</table>
+<h2>Parameters</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>set &lt;node&gt;.&lt;parameter&gt; &lt;value&gt;</code></td><td>Sets a parameter. In numbers, <code>v</code> is the current value: <code>set exposure_1.exposure v + 0.5</code>. Options are named: <code>set retouch_1.mode clone</code>. Rows count from 1: <code>set layer_merge_1.opacity2 0.5</code>. <code>mix</code> is the MIX slider, from 0 to 1.</td></tr>
+<tr><td><code>reset &lt;node&gt; [parameter…]</code></td><td>Puts parameters back to those of a new node; all of them without names.</td></tr>
+<tr><td><code>setall &lt;node&gt; &lt;parameter&gt; &lt;value&gt; …</code></td><td>Sets several parameters of one node as one undo step.</td></tr>
+<tr><td><code>bind &lt;data node&gt;[.part] &lt;node&gt;.&lt;parameter&gt;</code></td><td>Lets a data node drive a parameter. <code>bind float_1 exposure_1.exposure</code></td></tr>
+<tr><td><code>unbind &lt;node&gt;.&lt;parameter&gt;</code></td><td>Gives the parameter back to its slider.</td></tr>
+<tr><td><code>add_row &lt;node&gt;</code></td><td>Adds a row to a node with rows, such as Layer Merge.</td></tr>
+<tr><td><code>remove_row &lt;node&gt; &lt;row&gt;</code></td><td>Removes a row.</td></tr>
+<tr><td><code>pm &quot;&lt;expression&gt;&quot;</code></td><td>Sets the selected Pixel Math node, or adds one after the selected node. <code>pm &quot;$T * 0.5&quot;</code></td></tr>
+</table>
+<h2>Viewing</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>view &lt;node&gt;</code></td><td>Shows a node's result in the viewer.</td></tr>
+<tr><td><code>bypass &lt;node&gt;</code></td><td>Lets the image pass through the node unchanged. If the node is viewed, the view goes to what feeds it. On a bypassed node it does the same as <code>unbypass</code>.</td></tr>
+<tr><td><code>unbypass &lt;node&gt;</code></td><td>Turns a bypassed node on again.</td></tr>
+<tr><td><code>freeze &lt;node&gt;</code></td><td>Keeps the node's result as it is while what is above it changes. On a frozen node it does the same as <code>unfreeze</code>.</td></tr>
+<tr><td><code>unfreeze &lt;node&gt;</code></td><td>Lets a frozen node follow what is above it again.</td></tr>
+<tr><td><code>rename &lt;node&gt; &lt;name&gt;</code></td><td>Gives a node another name. <code>rename exposure_1 First Exposure</code></td></tr>
+<tr><td><code>swap &lt;node&gt; &lt;type&gt;</code></td><td>Makes another type of node out of one. Its wires and the parameters that both have stay. <code>swap gauss_blur_1 box_blur</code></td></tr>
+<tr><td><code>frame &lt;node&gt;…</code></td><td>Puts a frame around nodes.</td></tr>
+<tr><td><code>output &lt;node&gt;</code></td><td>Inside a subgraph: makes the node its output.</td></tr>
+</table>
+<h2>Subgraphs and baking</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>subgraph &lt;node&gt;…</code></td><td>Puts nodes into a subgraph that stays live.</td></tr>
+<tr><td><code>merge &lt;node&gt;…</code></td><td>Bakes nodes to an image, a 32-bit file in the results folder. Unpack brings the nodes back.</td></tr>
+<tr><td><code>unpack &lt;node&gt;</code></td><td>Puts the nodes of a subgraph or a baked node back into the graph.</td></tr>
+<tr><td><code>unpack_as_subgraph &lt;node&gt;</code></td><td>Turns a baked node back into a live subgraph.</td></tr>
+<tr><td><code>rerun &lt;node&gt;</code></td><td>Bakes a baked node again from its nodes.</td></tr>
+<tr><td><code>import &lt;image&gt;</code> or <code>import &quot;&lt;image&gt;&quot; x y</code></td><td>Puts an image into the graph as a subgraph of its own.</td></tr>
+</table>
+<h2>Sequences</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>sequence &lt;folder&gt;</code> or <code>sequence &quot;&lt;folder&gt;&quot; x y</code></td><td>Puts the images of a folder into the graph as a sequence, a subgraph with a Read Sequence node. An image picks the folder that it is in, and shows first.</td></tr>
+<tr><td><code>image &lt;number&gt;</code></td><td>Shows an image of the sequence, counted from 1. <code>next_image</code> and <code>previous_image</code> go one further.</td></tr>
+<tr><td><code>export_all [node]</code></td><td>Exports a Write node once for every image of its sequence.</td></tr>
+</table>
+<h2>Recipes</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>recipe &lt;name&gt; [after &lt;node&gt;]</code></td><td>Adds the nodes of a recipe, in the middle of the graph or after a node. <code>recipe Highlight Mask after exposure_1</code></td></tr>
+<tr><td><code>save_recipe &lt;name&gt;</code></td><td>Saves the selected nodes as a recipe. One with the same name is replaced. Without a name it asks for one.</td></tr>
+<tr><td><code>recipes</code></td><td>Lists the recipes.</td></tr>
+<tr><td><code>recipe_folder</code></td><td>Opens the folder with the recipes. Each is a file with its name.</td></tr>
+</table>
+<h2>StarNet</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>starnet &lt;node&gt;</code></td><td>Runs a StarNet node.</td></tr>
+<tr><td><code>result &lt;node&gt; &lt;file&gt;</code></td><td>Gives a StarNet node a result that was made elsewhere.</td></tr>
+<tr><td><code>starnet_program &lt;file&gt;</code></td><td>Says where the StarNet program is.</td></tr>
+</table>
+<h2>Files</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>open &lt;file&gt;</code></td><td>Opens an image or a project.</td></tr>
+<tr><td><code>save &lt;file&gt;</code></td><td>Saves the project under a name.</td></tr>
+<tr><td><code>export [node]</code></td><td>Writes the result of a node, or of the selected one, to a file.</td></tr>
+</table>
+<h2>Commands without values</h2>
+<p>These do what the menu item or key of the same name does, often on the selected node.</p>
+<table>
+<tr><th>Group</th><th>Commands</th></tr>
+<tr><td>Files</td><td><code>new</code> <code>open_project</code> <code>open</code> <code>save</code> <code>save_as</code> <code>export</code> <code>reload</code> <code>exit</code></td></tr>
+<tr><td>Sequences</td><td><code>import_sequence</code> <code>next_image</code> <code>previous_image</code> <code>export_all</code></td></tr>
+<tr><td>Editing</td><td><code>undo</code> <code>redo</code> <code>copy</code> <code>cut</code> <code>paste</code> <code>duplicate</code> <code>delete</code> <code>bake</code> <code>cook</code> <code>merge_selection</code> <code>make_subgraph</code> <code>rerun_stale</code> <code>clear</code> <code>cancel</code></td></tr>
+<tr><td>Selecting</td><td><code>select_all</code> <code>select_upstream</code> <code>select_downstream</code></td></tr>
+<tr><td>Recipes</td><td><code>save_recipe</code> <code>recipes</code> <code>recipe_folder</code></td></tr>
+<tr><td>Nodes</td><td><code>swap_node</code> <code>insert_dot</code> <code>add_frame</code> <code>view</code> <code>bypass</code> <code>freeze</code> <code>template</code> <code>apply_view</code> <code>into</code> <code>up</code> <code>new_graph</code></td></tr>
+<tr><td>Viewer</td><td><code>preview_selected</code> <code>zoom_in</code> <code>zoom_out</code> <code>fit</code> <code>actual</code> <code>compare</code> <code>compare_halves</code> <code>aoi</code> <code>step_back</code> <code>step_forward</code> <code>next_channel</code> <code>previous_channel</code> <code>pin</code> <code>mask_overlay</code></td></tr>
+<tr><td>Layout</td><td><code>full_image</code> <code>full_graph</code> <code>fit_graph</code> <code>image_layout</code> <code>graph_layout</code> <code>filmstrip</code> <code>properties</code> <code>console</code> <code>scopes</code> <code>statistics</code> <code>print_statistics</code> <code>reset_layout</code> <code>pop_viewer</code> <code>pop_graph</code> <code>pop_properties</code> <code>pop_filmstrip</code> <code>pop_console</code> <code>pop_scopes</code> <code>pop_statistics</code></td></tr>
+<tr><td>Interface</td><td><code>preferences</code> <code>larger_interface</code> <code>smaller_interface</code> <code>usual_interface</code></td></tr>
+<tr><td>Help</td><td><code>help</code> <code>syntax</code> <code>node_reference</code> <code>docs</code> <code>licenses</code> <code>develop</code> <code>about</code> <code>keyboard_shortcuts</code></td></tr>
+</table>
+<p><code>template</code> makes the selected node the A/B reference. <code>cook</code> and <code>bake</code> both bake the selection.</p>
+<h2>Starting the app</h2>
+<p><code>`powershell astrographics.exe [image or project] [--size 1920x1200] [--scale 1.25] [--play script.txt]</code>`</p>
+<ul><li><code>--size</code> sets the window size, and <code>--scale</code> the size of the interface, from 0.5 to 3.</li><li><code>--play</code> feeds a script of mouse and key input to the app, for checking the interface. Each line is one of <code>click x y</code>, <code>rclick x y</code>, <code>dclick x y</code>, <code>drag x1 y1 x2 y2</code>, <code>hold x1 y1 x2 y2</code>, <code>release x y</code>, <code>move x y</code>, <code>wheel x y amount</code>, <code>type text</code>, <code>key Name [ctrl] [shift] [alt]</code>, <code>wait</code> (about 40 frames), <code>size w h</code> and <code>shot file.tif</code>.</li></ul>
+</body>
+</html>

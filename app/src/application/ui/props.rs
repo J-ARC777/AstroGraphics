@@ -1,13 +1,14 @@
 //! Parameter controls, drawn from each node's manifest. They return graph commands and change nothing.
 use egui::{Frame, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::application::engine::Histogram;
 use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
-use crate::application::params::{OFF_ON, Scale, in_name};
+use crate::application::params::{Colors, OFF_ON, Scale, in_name};
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
-use crate::application::ui::slider::{Change, Slide, slider};
+use crate::application::ui::slider::{Bar, Change, Slide, slider};
 use crate::application::ui::theme::{self, *};
 
 /// Things a control asks for that are not graph commands.
@@ -16,6 +17,8 @@ pub enum Ask {
     /// Choose where a Write node puts its files.
     Folder(NodeId),
     Export(NodeId),
+    /// Export every image of a sequence.
+    ExportAll(NodeId),
     /// Run StarNet.
     Run(NodeId),
     /// Choose the StarNet program.
@@ -29,7 +32,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     if n.kind.has_strip() {
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even };
+            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
             let free = n.bound(MIX).is_none();
             let mix = |ui: &mut Ui| slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range);
             match ui.add_enabled_ui(free, mix).inner {
@@ -55,7 +58,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     }
     let shown = n.kind.spec().panel.and_then(|p| p.sliders).map(|f| f(ui, n));
     for (i, value) in n.params.iter().enumerate() {
-        if shown.as_ref().is_some_and(|s| !s.contains(&i)) {
+        // A dot takes what it gets, and a frame has its size from its corner.
+        let own = n.kind == Kind::Dot || n.kind == Kind::Frame && i < 2;
+        if own || shown.as_ref().is_some_and(|s| !s.contains(&i)) {
             continue;
         }
         let p = n.param(i);
@@ -66,7 +71,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 let from = n.inputs[row * 2 + 1].and_then(|f| doc.nodes.get(&f));
                 // The base is A, as on the node.
                 ui.label(small(format!("LAYER {}", crate::application::ui::graph_view::LETTERS[row + 1])));
-                ui.label(quiet(from.map_or("not connected", |f| &f.name)));
+                cut(ui, 70.0, quiet(from.map_or("not connected", |f| &f.name)));
                 if ui.add_enabled(n.rows() > 1, egui::Button::new("REMOVE")).clicked() {
                     edits.push(Edit::RemoveRow { id, row });
                 }
@@ -77,21 +82,38 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             driven(ui, doc, id, b.param, edits);
             continue;
         }
+        if n.is_limit(i) {
+            // Both ends of the range share a row.
+            if !n.is_limit(i - 1) {
+                limits(ui, n, id, i, edits);
+            }
+            continue;
+        }
         let mut set = |value| edits.push(Edit::Set { id, param: i, value });
         match (&p.kind, value) {
             (&ParamKind::Float { min, max, default, decimals, scale, .. }, Value::Float(v)) => {
-                let mut range = Slide { min, max, default, decimals, scale };
-                // A number has the range of what it drives.
+                let bar = match p.colors {
+                    Colors::None => Bar::None,
+                    Colors::Hue | Colors::Shift(None) => Bar::Hue(0.0),
+                    // Halfway from start to end, around the circle.
+                    Colors::Shift(Some(k)) => {
+                        let (a, b) = (n.float(i + k), n.float(i + k + 1));
+                        Bar::Hue(a + (b - a).rem_euclid(360.0) / 2.0)
+                    }
+                    Colors::Ends(a, b) => Bar::Ends(hex(a), hex(b)),
+                };
+                let mut range = Slide { min, max, default, decimals, scale, bar };
+                if let Some([min, max]) = n.limits() {
+                    range = Slide { min, max, ..range };
+                }
+                // A number has the range of what it drives, as far as its own goes.
                 let user = if n.is_data() { doc.users(id).into_iter().find(|u| u.1.part == i) } else { None };
                 let user = user.and_then(|(u, b)| Some(doc.nodes.get(&u)?.slot(b.param)?.0));
                 if let Some(ParamKind::Float { min, max, decimals, scale, .. }) = user.map(|p| &p.kind) {
-                    range = Slide {
-                        min: *min,
-                        max: *max,
-                        decimals: (*decimals).min(range.decimals),
-                        scale: *scale,
-                        ..range
-                    };
+                    let own = n.limits().unwrap_or([*min, *max]);
+                    let both = [min.max(own[0]), max.min(own[1])];
+                    let [min, max] = if both[0] < both[1] { both } else { own };
+                    range = Slide { min, max, decimals: (*decimals).min(range.decimals), scale: *scale, ..range };
                 }
                 // The panel says which group of sliders this is, so the names need not.
                 let name = p.name.split_once('_').filter(|s| shown.is_some() && s.0 != "out").map_or(p.name, |s| s.1);
@@ -113,11 +135,15 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 ui.horizontal(|ui| {
                     ui.label(quiet(format!("{:<10}", p.name)));
                     let mut pick = *v;
-                    egui::ComboBox::from_id_salt((id, i)).width(150.0).selected_text(options[*v]).show_ui(ui, |ui| {
-                        for (k, o) in options.iter().enumerate() {
-                            ui.selectable_value(&mut pick, k, *o);
-                        }
-                    });
+                    egui::ComboBox::from_id_salt((id, i))
+                        .width(ui.available_width().min(150.0))
+                        .truncate()
+                        .selected_text(options[*v])
+                        .show_ui(ui, |ui| {
+                            for (k, o) in options.iter().enumerate() {
+                                ui.selectable_value(&mut pick, k, *o);
+                            }
+                        });
                     if pick != *v {
                         set(Value::Choice(pick));
                     }
@@ -147,13 +173,17 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     continue;
                 };
                 let now = options.iter().position(|o| o.eq_ignore_ascii_case(text));
-                egui::ComboBox::from_id_salt((id, i)).width(180.0).selected_text(text).show_ui(ui, |ui| {
-                    for (k, o) in options.iter().enumerate() {
-                        if ui.selectable_label(now == Some(k), *o).clicked() {
-                            set(Value::Expr((*o).into()));
+                egui::ComboBox::from_id_salt((id, i))
+                    .width(ui.available_width().min(180.0))
+                    .truncate()
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        for (k, o) in options.iter().enumerate() {
+                            if ui.selectable_label(now == Some(k), *o).clicked() {
+                                set(Value::Expr((*o).into()));
+                            }
                         }
-                    }
-                });
+                    });
             }
             (ParamKind::Numbers, Value::Expr(text)) => {
                 ui.label(quiet(format!("{:<10}", p.name)));
@@ -179,8 +209,16 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                 ui.horizontal(|ui| {
                     ui.label(quiet(format!("{:<10}", p.name)));
                     let mut now = text.clone();
-                    let field = egui::TextEdit::singleline(&mut now).hint_text("after the image");
-                    let tip = "Without an ending it becomes a TIFF. Or end it with .fits, .png or .jpg.";
+                    let (hint, tip) = match n.kind {
+                        Kind::Sequence => (
+                            "all images",
+                            "Only images with this in their name, such as ha or .fits. Of several words each must be in it.",
+                        ),
+                        _ => {
+                            ("after the image", "Without an ending it becomes a TIFF. Or end it with .fits, .png or .jpg.")
+                        }
+                    };
+                    let field = egui::TextEdit::singleline(&mut now).hint_text(hint);
                     ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
                     now.retain(in_name);
                     if now != *text {
@@ -209,7 +247,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = 18.0;
                         ui.label(small(name));
-                        ui.label(quiet(from.map_or("not connected", |f| &f.name)));
+                        cut(ui, 0.0, quiet(from.map_or("not connected", |f| &f.name)));
                     });
                 }
             }
@@ -233,6 +271,31 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     ask
 }
 
+/// The range of a number node: two fields, as any numbers can be in them.
+fn limits(ui: &mut Ui, n: &Node, id: NodeId, first: usize, edits: &mut Vec<Edit>) {
+    ui.horizontal(|ui| {
+        for i in [first, first + 1] {
+            let p = n.param(i);
+            let ParamKind::Float { min, max, decimals, .. } = p.kind else { continue };
+            let changed = n.params[i] != p.default();
+            let tip = "The least and the most that the number can be. Double-click: back to the default";
+            let name = egui::Label::new(quiet(p.name).color(if changed { TEXT } else { QUIET }));
+            let label = ui.add(name.selectable(false).sense(Sense::click())).on_hover_text(tip);
+            let mut v = n.float(i);
+            let field = egui::DragValue::new(&mut v).range(min..=max).max_decimals(decimals);
+            let r = ui.add(field.speed(n.float(i).abs() * 0.01 + 0.01).update_while_editing(false));
+            if label.double_clicked() || r.double_clicked() {
+                ui.memory_mut(|m| m.surrender_focus(r.id));
+                if changed {
+                    edits.push(Edit::Reset { id, params: vec![i] });
+                }
+            } else if v != n.float(i) {
+                edits.push(Edit::Set { id, param: i, value: Value::Float(v) });
+            }
+        }
+    });
+}
+
 /// A parameter that a data node drives: where its value comes from, and the way to take it back.
 fn driven(ui: &mut Ui, doc: &Doc, id: NodeId, param: usize, edits: &mut Vec<Edit>) {
     let n = &doc.nodes[&id];
@@ -241,11 +304,17 @@ fn driven(ui: &mut Ui, doc: &Doc, id: NodeId, param: usize, edits: &mut Vec<Edit
         ui.label(quiet(format!("{:<10}", p.name)));
         let Some(from) = doc.nodes.get(&b.from) else { return };
         let part = if parts(from.kind) > 1 { format!(" {}", from.param(b.part).name) } else { String::new() };
-        legend(ui, Glyph::Diamond, ANALYSIS, &format!("{}{part}", from.name));
-        if let (Value::Float(v), ParamKind::Float { decimals, .. }) = (&v, &p.kind) {
-            ui.label(quiet(format!("{v:.decimals$}")));
-        } else if let Value::Choice(_) = v {
-            ui.label(quiet(p.show(&v)));
+        let value = match (&v, &p.kind) {
+            (Value::Float(v), ParamKind::Float { decimals, .. }) => format!("{v:.decimals$}"),
+            (Value::Choice(_), _) => p.show(&v),
+            _ => String::new(),
+        };
+        // The name gives way to the value and the button.
+        let long = |t: &str| ui.painter().layout_no_wrap(t.into(), regular(13.0), TEXT).size().x;
+        let leave = long(&value) + long("UNBIND") + 2.0 * (ui.spacing().button_padding.x + ui.spacing().item_spacing.x);
+        short_legend(ui, leave + 10.0, Glyph::Diamond, ANALYSIS, &format!("{}{part}", from.name));
+        if !value.is_empty() {
+            ui.label(quiet(value));
         }
         if ui.button("UNBIND").on_hover_text("The value stays, and you can change it here again.").clicked() {
             edits.push(Edit::Unbind { to: id, param });
@@ -262,7 +331,7 @@ fn used_by(ui: &mut Ui, doc: &Doc, id: NodeId, edits: &mut Vec<Edit>) {
     for (to, b) in users {
         ui.horizontal(|ui| {
             let n = &doc.nodes[&to];
-            ui.label(quiet(format!("{} · {}", n.name, n.slot_name(b.param))));
+            cut(ui, 74.0, quiet(format!("{} · {}", n.name, n.slot_name(b.param))));
             if ui.button("UNBIND").clicked() {
                 edits.push(Edit::Unbind { to, param: b.param });
             }
@@ -312,7 +381,10 @@ fn curves(ui: &mut Ui, n: &Node, id: NodeId, behind: Option<&Behind>) -> Option<
         .filter(|(_, (i, _))| *i != active && changed(*i))
         .map(|(channel, (_, points))| (*points, channel))
         .collect();
-    if let Some(points) = plots::curve(ui, points, now, &others, behind) {
+    let slopes: Vec<_> = all.iter().map(|(_, c)| crate::application::math::slopes(c)).collect();
+    let one = |c: usize, v| crate::application::math::curve_at(all[c].1, &slopes[c], v);
+    let live = |c: usize, v| if c == 0 || all.len() < 4 { one(0, v) } else { one(c, one(0, v)) };
+    if let Some(points) = plots::curve(ui, n, points, now, &others, behind, plots::Live::Each(&live)) {
         edit = Some(Edit::Set { id, param: active, value: Value::Curve(points) });
     }
     if all.len() > 1 && ui.add_enabled(all.iter().any(|(i, _)| changed(*i)), egui::Button::new("RESET ALL")).clicked() {
@@ -321,11 +393,20 @@ fn curves(ui: &mut Ui, n: &Node, id: NodeId, behind: Option<&Behind>) -> Option<
     edit
 }
 
+/// A legend whose name is cut off where it would not leave this much room.
+fn short_legend(ui: &mut Ui, leave: f32, glyph: Glyph, color: egui::Color32, name: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - leave - 16.0).max(40.0));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        legend(ui, glyph, color, name);
+    });
+}
+
 fn mask(ui: &mut Ui, doc: &Doc, input: Option<NodeId>) {
     ui.horizontal(|ui| {
         ui.label("MASK");
         match input.and_then(|i| doc.nodes.get(&i)) {
-            Some(n) => legend(ui, Glyph::HalfCircle, theme::MASK, &n.name),
+            Some(n) => short_legend(ui, 0.0, Glyph::HalfCircle, theme::MASK, &n.name),
             None => _ = ui.label(quiet("none")),
         }
     });
@@ -355,12 +436,13 @@ fn expression(ui: &mut Ui, key: (NodeId, usize), text: &str) -> Option<String> {
     new
 }
 
-pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
+pub fn histogram(ui: &mut Ui, all: Option<&Histogram>) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
-    let Some(bins) = bins else {
+    let Some(Histogram { bins, top }) = all else {
         ui.painter().text(r.left_top(), egui::Align2::LEFT_TOP, "No image", regular(13.0), QUIET);
         return;
     };
+    crate::application::ui::plots::marks(ui.painter(), r, *top, 0.0);
     // Logarithmic height: linear astro data has nearly every pixel in the first few bins.
     let log = |v: u32| (v as f32 + 1.0).ln();
     let top = log(*bins.iter().max().unwrap_or(&1)).max(1.0);
@@ -370,5 +452,99 @@ pub fn histogram(ui: &mut Ui, bins: Option<&[u32]>) {
         let [x, next] = [i, i + 1].map(|k| ((r.left() + k as f32 * w) * ppp).round() / ppp); // whole pixels, so bars touch
         let bar = Rect::from_min_max(pos2(x, r.bottom() - r.height() * log(v) / top), pos2(next, r.bottom()));
         ui.painter().rect_filled(bar, 0.0, BORDER_STRONG);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::graph::doc::{KINDS, Kind};
+
+    /// How far the properties of a node reach, and their height.
+    fn reach(ctx: &egui::Context, room: f32, doc: &Doc, id: NodeId, behind: Option<&Behind>) -> egui::Vec2 {
+        let mut size = egui::Vec2::ZERO;
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let to = Rect::from_min_size(pos2(0.0, 0.0), vec2(room, 2000.0));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(to));
+            params(&mut ui, doc, id, behind, &mut vec![]);
+            size = ui.min_rect().size();
+        });
+        size
+    }
+
+    #[test]
+    fn nothing_in_the_properties_is_wider_than_they_are() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let picture = ctx.load_texture("test", egui::ColorImage::example(), Default::default());
+        let of = |v: &[f32]| crate::application::math::Tones::of(v);
+        let behind = |v: &[f32]| Behind {
+            tones: vec![of(v); 3],
+            some: v.iter().map(|v| [*v; 3]).collect(),
+            picture: picture.clone(),
+            size: [300, 200],
+        };
+        let (dark, bright) = (behind(&[0.001, 0.002, 0.01]), behind(&[-0.9, 0.5, 7.0, 7.5]));
+        let name = "A NODE WITH A NAME THAT IS LONGER THAN ANY PANEL IS WIDE, OR SHOULD BE";
+        for kind in KINDS {
+            let mut doc = Doc::default();
+            let from = doc.add(Kind::Read, pos2(0.0, 0.0));
+            let id = doc.add(kind, pos2(400.0, 0.0));
+            doc.node_mut(from).unwrap().name = name.into();
+            doc.node_mut(id).unwrap().inputs.fill(Some(from));
+            // Every slider at an end, as in a drag.
+            let ends = |high: bool| {
+                let mut doc = doc.clone();
+                let n = doc.node_mut(id).unwrap();
+                n.mix = if high { 1.0 } else { 0.0 };
+                for i in 0..n.params.len() {
+                    let ParamKind::Float { min, max, .. } = n.param(i).kind else { continue };
+                    // The range itself is no slider, and a count of things adds rows.
+                    if !n.is_limit(i) && n.param(i).name != "count" {
+                        let [min, max] = n.limits().unwrap_or([min, max]);
+                        n.params[i] = Value::Float(if high { max } else { min });
+                    }
+                }
+                doc
+            };
+            for room in [230.0, 300.0, 540.0] {
+                let mut sizes = vec![];
+                for (doc, b) in
+                    [(&doc, None), (&doc, Some(&dark)), (&ends(false), Some(&dark)), (&ends(true), Some(&bright))]
+                {
+                    reach(&ctx, room, doc, id, b);
+                    sizes.push(reach(&ctx, room, doc, id, b));
+                }
+                assert!(sizes.iter().all(|s| s.x <= room + 0.5), "{} in {room}: {sizes:?}", kind.name());
+                assert!(
+                    sizes.iter().all(|s| (s.y - sizes[0].y).abs() < 0.5),
+                    "{} in {room} moves: {sizes:?}",
+                    kind.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_panel_keeps_its_width_whatever_is_in_it() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut widths = vec![];
+        for wide in [100.0, 3000.0, 100.0, 900.0, 100.0] {
+            for _ in 0..3 {
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    let panel = egui::Panel::right("test").resizable(true).size_range(250.0..=560.0);
+                    let r = panel.show(ui, |ui| {
+                        theme::fixed(ui, |ui| {
+                            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                                ui.allocate_exact_size(vec2(wide, 5.0 * wide), Sense::hover());
+                            });
+                        });
+                    });
+                    widths.push(r.response.rect.width());
+                });
+            }
+        }
+        assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.1), "{widths:?}");
     }
 }

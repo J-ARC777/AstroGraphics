@@ -6,6 +6,7 @@ pub struct Settings {
     pub results: PathBuf,
     /// Small pictures of files that were in the filmstrip.
     pub thumbs: PathBuf,
+    pub recipes: PathBuf,
     /// The user's StarNet program.
     pub starnet: Option<PathBuf>,
     /// Size of everything in the window. 1 is the size of the design.
@@ -16,6 +17,10 @@ pub struct Settings {
     pub graph_first: bool,
     /// A node that gets selected is viewed, too.
     pub preview_selected: bool,
+    /// The color of a mask over the image: a place in `TINTS`.
+    pub tint: usize,
+    /// Projects that were open, the last one first.
+    pub recent: Vec<PathBuf>,
     pub keys: crate::application::keys::Keymap,
 }
 
@@ -26,7 +31,12 @@ const GRID: &str = "grid_percent ";
 const OLD_GRID: &str = "grid_opacity ";
 const LAYOUT: &str = "layout graph";
 const PREVIEW: &str = "preview selected";
-const USUAL_GRID: f32 = 15.0;
+const TINT: &str = "mask_color ";
+pub const TINTS: [(&str, [u8; 3]); 4] =
+    [("GREEN", [40, 230, 70]), ("RED", [255, 40, 40]), ("BLUE", [60, 120, 255]), ("YELLOW", [250, 220, 40])];
+const RECENT: &str = "recent ";
+const MANY: usize = 10;
+pub const USUAL_GRID: f32 = 15.0;
 pub const USUAL_SCALE: f32 = 0.87;
 pub const SCALES: [f32; 2] = [0.6, 2.0];
 
@@ -57,11 +67,18 @@ impl Settings {
             file,
             results: data.join("results"),
             thumbs: data.join("thumbs"),
+            recipes: crate::application::recipes::folder_of(settings),
             starnet,
             scale,
             grid,
             graph_first: text.lines().any(|l| l.trim() == LAYOUT),
             preview_selected: text.lines().any(|l| l.trim() == PREVIEW),
+            tint: text
+                .lines()
+                .find_map(|l| l.strip_prefix(TINT))
+                .and_then(|n| TINTS.iter().position(|t| t.0 == n.trim()))
+                .unwrap_or(0),
+            recent: text.lines().filter_map(|l| l.strip_prefix(RECENT)).take(MANY).map(|p| p.trim().into()).collect(),
             keys: crate::application::keys::Keymap::read(&text),
         }
     }
@@ -71,6 +88,17 @@ impl Settings {
             return Err(format!("{} is not a file", program.display()));
         }
         self.starnet = Some(program);
+        self.save()
+    }
+
+    /// Puts a project at the top of the list.
+    pub fn remember(&mut self, project: &Path) -> Result<(), String> {
+        if self.recent.first().is_some_and(|p| p == project) {
+            return Ok(());
+        }
+        self.recent.retain(|p| p != project);
+        self.recent.insert(0, project.into());
+        self.recent.truncate(MANY);
         self.save()
     }
 
@@ -88,8 +116,14 @@ impl Settings {
         if self.preview_selected {
             text += &format!("{PREVIEW}\n");
         }
+        if self.tint > 0 {
+            text += &format!("{TINT}{}\n", TINTS[self.tint].0);
+        }
         if let Some(p) = &self.starnet {
             text += &format!("{STARNET}{}\n", p.display());
+        }
+        for p in &self.recent {
+            text += &format!("{RECENT}{}\n", p.display());
         }
         for line in self.keys.lines() {
             text += &format!("{line}\n");
@@ -125,8 +159,13 @@ mod tests {
         std::fs::write(&program, "").unwrap();
         s.set_starnet(program.clone()).unwrap();
         assert_eq!(s.set_scale(9.0), Ok(2.0));
+        for i in (0..12).chain([5]) {
+            s.remember(&dir.join(format!("my project {i}"))).unwrap();
+        }
         let again = Settings::from(&dir, &dir);
         assert_eq!((again.starnet, again.scale), (Some(program), 2.0));
+        let names: Vec<_> = [5, 11, 10, 9, 8, 7, 6, 4, 3, 2].map(|i| dir.join(format!("my project {i}"))).into();
+        assert_eq!(again.recent, names);
         // The same program under another name.
         std::fs::create_dir_all(dir.join("node-editor")).unwrap();
         std::fs::copy(dir.join("settings.txt"), dir.join("node-editor/settings.txt")).unwrap();

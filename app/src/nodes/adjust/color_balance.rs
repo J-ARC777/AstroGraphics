@@ -115,17 +115,23 @@ fn panel(ui: &mut Ui, n: &Node, _: Option<&Behind>) -> Vec<(usize, f32)> {
                         .speed(reach * if slow { 0.0004 } else { 0.004 })
                         .range(-most..=most)
                         .clamp_existing_to_range(false);
+                    // Where there is no room for the switch, Shift still works.
+                    let switch = width > 86.0;
                     let tip = if stops { "All three channels, in stops" } else { "All three channels" };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         ui.spacing_mut().button_padding.x = 4.0;
                         let number = number.fixed_decimals(3 + slow as usize);
-                        let n = ui.add_sized(vec2(width - 32.0, 20.0), number).on_hover_text(tip);
+                        let n = ui
+                            .add_sized(vec2(if switch { width - 32.0 } else { width }, 20.0), number)
+                            .on_hover_text(tip);
                         if n.double_clicked() {
                             ui.memory_mut(|m| m.surrender_focus(n.id));
                             zero = true;
                         }
-                        fine(ui, key);
+                        if switch {
+                            fine(ui, key);
+                        }
                     });
                     if zero {
                         now.all = 0.0;

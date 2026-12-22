@@ -10,12 +10,12 @@ use std::sync::Arc;
 use egui::pos2;
 
 use crate::application::graph::data::{Bind, MIX};
-use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value};
+use crate::application::graph::doc::{Baked, Doc, Frozen, Kind, Node, NodeId, Param, Value, check_turns};
 use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 6;
+const VERSION: u32 = 10;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -57,6 +57,12 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         }
         if n.bypass {
             own += "  bypass\n";
+        }
+        if n.small {
+            own += "  small\n";
+        }
+        for (i, (_, turns)) in n.routes.iter().filter(|(i, r)| n.inputs.get(**i) == Some(&Some(r.0))) {
+            own += &format!("  route {i}{}\n", turns.iter().map(|v| format!(" {v}")).collect::<String>());
         }
         if let Some(f) = &n.frozen {
             let file = f.file().map_or(String::new(), |p| format!(" {}", p.display()));
@@ -161,6 +167,8 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "node" => {
                     let w: Vec<&str> = rest.splitn(5, ' ').collect();
                     let [n, kind, x, y, name] = w[..] else { return Err("a node line is incomplete".into()) };
+                    // Statistics and Noise Estimate were nodes for a day; the STATISTICS panel does their work now.
+                    let kind = if matches!(kind, "statistics" | "noise_estimate") { "dot" } else { kind };
                     let kind = Kind::from_id(kind).ok_or_else(|| format!("unknown kind of node \"{kind}\""))?;
                     // What Bit Depth did until version 4 is the job of Threshold now.
                     let kind = if version <= 4 && kind == Kind::BitDepth { Kind::Threshold } else { kind };
@@ -181,6 +189,15 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "set" => set(n, rest)?,
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
+                "small" => n.small = true,
+                "route" => {
+                    let (socket, turns) = rest.split_once(' ').ok_or("a route line is incomplete")?;
+                    let socket: usize = socket.parse().map_err(|_| "an input number is wrong")?;
+                    let from = n.inputs.get(socket).copied().flatten().ok_or("a route has no wire")?;
+                    let turns = turns.split(' ').map(number).collect::<Result<Vec<_>, _>>()?;
+                    check_turns(&turns)?;
+                    n.routes.insert(socket, (from, turns));
+                }
                 "bind" => {
                     let wrong = "a bind line is wrong";
                     let w: Vec<&str> = rest.split(' ').collect();
@@ -240,9 +257,27 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
     Ok(Arc::unwrap_or_clone(doc))
 }
 
-/// Writes beside the old file first, so a failure cannot destroy it.
+/// Some nodes as text, for the clipboard. Files have their whole paths.
+pub fn copy(doc: &Doc, ids: &[NodeId]) -> String {
+    to_text(&doc.part(|i, _| ids.contains(&i)), Path::new(""))
+}
+
+/// The nodes in such a text. `None` when it is something else.
+pub fn read_copy(text: &str) -> Option<Result<Doc, String>> {
+    text.trim_start().starts_with(HEAD).then(|| from_text(text.trim_start(), Path::new("")))
+}
+
 pub fn save(doc: &Doc, path: &Path) -> Result<(), String> {
-    let text = to_text(doc, path.parent().unwrap_or(Path::new("")));
+    write(to_text(doc, path.parent().unwrap_or(Path::new(""))), path)
+}
+
+/// Saves nodes with whole paths to their files, as they have nothing to do with the folder.
+pub fn save_copy(doc: &Doc, path: &Path) -> Result<(), String> {
+    write(to_text(doc, Path::new("")), path)
+}
+
+/// Writes beside the old file first, so a failure cannot destroy it.
+fn write(text: String, path: &Path) -> Result<(), String> {
     let part = PathBuf::from(format!("{}.part", path.display()));
     let done = std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, path));
     done.map_err(|e| {
@@ -280,6 +315,8 @@ mod tests {
             Edit::Freeze(2),
             Edit::Freeze(3),
             Edit::Bypass(3),
+            Edit::Small { ids: vec![2], on: true },
+            Edit::Route { to: 4, input: 1, turns: vec![50.0, 90.5, -24.0] },
             Edit::AddRow(4),
             Edit::Insert { kind: Kind::Math, after: 2 },
             Edit::Set { id: 6, param: 0, value: Value::Expr("R = in2; G = R * \"1".replace('"', "")) },
@@ -334,7 +371,7 @@ mod tests {
         {
             let d = open(file);
             assert_eq!((target(&d, 1), d.nodes[&1].depth(None)), (to.clone(), "16"), "{file}");
-            assert_eq!(d.nodes[&0].params, [Value::Path(dir().join("a.tif")), Value::Choice(0)]);
+            assert_eq!(d.nodes[&0].params, [Value::Path(dir().join("a.tif")), Value::Choice(0), Value::Choice(0)]);
             let again = from_text(&to_text(&d, &dir()), &dir()).unwrap();
             assert_eq!(target(&again, 1), to);
         }
@@ -363,7 +400,7 @@ mod tests {
         let head = format!("{HEAD} {VERSION}");
         for (from, to) in [
             (head.as_str(), "hello"),
-            (&head, "node-editor project 7"),
+            (&head, "node-editor project 999"),
             ("node 1 exposure", "node 0 exposure"),
             ("node 1 exposure", "node 1 teapot"),
             ("node 1 exposure", "node x exposure"),

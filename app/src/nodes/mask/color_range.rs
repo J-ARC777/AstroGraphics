@@ -7,7 +7,7 @@ pub const NODE: Spec = Spec {
     about: "Selects pixels by their hue.",
     words: "hue select",
     params: &[
-        float("hue", 0.0, 360.0, 0.0, 0),
+        float("hue", 0.0, 360.0, 0.0, 0).hue(),
         float("width", 1.0, 180.0, 40.0, 0),
         float("softness", 1.0, 180.0, 30.0, 0),
         float("saturation", 0.0, 1.0, 0.1, 2),

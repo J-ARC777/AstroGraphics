@@ -16,10 +16,18 @@ pub enum Line {
     Open(PathBuf),
     SaveAs(PathBuf),
     Export(NodeId),
+    /// Exports every image of a sequence.
+    ExportAll(NodeId),
+    /// Shows an image of the sequence, counted from 1.
+    Image(usize),
     /// Runs a StarNet node.
     Run(NodeId),
     /// Where the StarNet program is.
     Tool(PathBuf),
+    /// Adds a recipe, after a node if there is one.
+    Recipe(String, Option<NodeId>),
+    /// Saves the selected nodes under a name.
+    SaveRecipe(String),
     /// Sets the selected Pixel Math node, or adds one after the selected node.
     Math(String),
 }
@@ -30,8 +38,9 @@ const USAGE: &[&str] = &[
     "insert <kind> <node>",
     "place <kind> <x> <y> after | from | into <node>[:input]",
     "duplicate | view | bypass | unbypass | freeze | unfreeze <node>     delete <node>…",
-    "rename <node> <name>",
+    "rename <node> <name>     swap <node> <kind>     frame <node>…",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
+    "shrink | expand <node>…     route <node>[:input] [x y x …]",
     "merge <node>…     subgraph <node>…",
     "stretch <node> <shadows> <midtones> <highlights>",
     "unpack | unpack_as_subgraph | rerun <node>",
@@ -42,9 +51,11 @@ const USAGE: &[&str] = &[
     "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
     "disconnect <node>[:input]     splice <node> <from> <to>[:input]     place_on <type> x y <from> <to>[:input]",
     "import <image>     import \"<image>\" x y     output <node>",
+    "sequence <folder>     sequence \"<folder>\" x y     image <number>",
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
-    "open <file>     save <file>     export [node]",
+    "recipe <name> [after <node>]     save_recipe <name>     the selected nodes",
+    "open <file>     save <file>     export [node]     export_all [node]",
 ];
 
 pub fn help() -> Vec<String> {
@@ -122,7 +133,7 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
                 [] => {
                     // Not over another node.
                     let mut p = middle;
-                    while doc.nodes.values().any(|n| (n.pos.x - p.x).abs() < 320.0 && (n.pos.y - p.y).abs() < 130.0) {
+                    while doc.nodes.values().any(|n| n.crowds(p)) {
                         p.y += 150.0;
                     }
                     p
@@ -193,19 +204,27 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (node, name) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
             Edit::Rename { id: doc.find(node)?, name: unquote(name.trim()).into() }
         }
+        "swap" => {
+            count(2..=2)?;
+            Edit::Swap { id: doc.find(words[0])?, kind: kind(words[1])? }
+        }
+        "frame" => Edit::Frame { ids: many(&words)?, pos: middle },
+        "shrink" | "expand" => Edit::Small { ids: many(&words)?, on: verb == "shrink" },
+        "route" if !words.is_empty() => {
+            let (to, input) = socket(words[0])?;
+            Edit::Route { to, input, turns: words[1..].iter().map(|w| number(w)).collect::<Result<_, _>>()? }
+        }
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
-        "import" if !rest.is_empty() => {
+        "import" | "sequence" if !rest.is_empty() => {
             // A place comes after the quotes.
             let parts = rest.strip_prefix('"').and_then(|r| r.split_once('"'));
             let place = parts.and_then(|(path, after)| {
                 let (x, y) = after.trim().split_once(' ')?;
                 Some((path, pos2(x.parse().ok()?, y.trim().parse().ok()?)))
             });
-            match place {
-                Some((path, at)) => Edit::Import(path.into(), Some(at)),
-                None => Edit::Import(unquote(rest).into(), None),
-            }
+            let (path, at) = place.map_or((unquote(rest), None), |(path, at)| (path, Some(at)));
+            if verb == "import" { Edit::Import(path.into(), at) } else { Edit::Sequence(path.into(), at) }
         }
         "add_row" => Edit::AddRow(one()?),
         "remove_row" => {
@@ -281,10 +300,22 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             }
             Edit::SetAll { id, values }
         }
+        "recipe" if !rest.is_empty() => {
+            // The name of a recipe can have " after " in it, too.
+            let after = rest.rsplit_once(" after ").and_then(|(name, node)| Some((name, doc.find(node.trim()).ok()?)));
+            let (name, after) = after.map_or((rest, None), |(name, id)| (name.trim(), Some(id)));
+            return Ok(Line::Recipe(unquote(name).into(), after));
+        }
+        "save_recipe" if !rest.is_empty() => return Ok(Line::SaveRecipe(unquote(rest).into())),
         "pm" if !rest.is_empty() => return Ok(Line::Math(unquote(rest).into())),
         "open" if !rest.is_empty() => return Ok(Line::Open(unquote(rest).into())),
         "save" if !rest.is_empty() => return Ok(Line::SaveAs(unquote(rest).into())),
         "export" => return one().map(Line::Export),
+        "export_all" => return one().map(Line::ExportAll),
+        "image" => {
+            count(1..=1)?;
+            return words[0].parse().map(Line::Image).map_err(|_| usage());
+        }
         _ => return Err(usage()),
     }))
 }
@@ -370,6 +401,8 @@ mod tests {
             Edit::Output(2),
             Edit::Import(r"D:\my images\m 42.tif".into(), None),
             Edit::Import(r"D:\my images\m 42.tif".into(), Some(pos2(-20.0, 300.0))),
+            Edit::Sequence(r"D:\my images\m 1.tif".into(), None),
+            Edit::Sequence(r"D:\my images\m 1.tif".into(), Some(pos2(-20.0, 300.0))),
             Edit::AddRow(4),
             Edit::RemoveRow { id: 4, row: 1 },
             Edit::DeleteAll(vec![1, 2]),
@@ -377,6 +410,12 @@ mod tests {
             Edit::Shift { ids: vec![1, 2], by: egui::vec2(-5.0, 8.0) },
             Edit::Merge { ids: vec![1, 2], bake: true },
             Edit::Merge { ids: vec![3], bake: false },
+            Edit::Swap { id: 1, kind: Kind::Levels },
+            Edit::Frame { ids: vec![1, 2], pos: pos2(7.0, 2000.0) },
+            Edit::Small { ids: vec![1, 2], on: true },
+            Edit::Small { ids: vec![2], on: false },
+            Edit::Route { to: 4, input: 1, turns: vec![50.0, -12.5, -24.0] },
+            Edit::Route { to: 4, input: 0, turns: vec![] },
             Edit::Unpack(1),
             Edit::Thaw(1),
             Edit::Rerun(1),
@@ -402,8 +441,18 @@ mod tests {
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
         assert_eq!(line("set layer_merge_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
+        assert_eq!(line("recipe My Look"), Ok(Line::Recipe("My Look".into(), None)));
+        assert_eq!(line("recipe \"Look after dark\""), Ok(Line::Recipe("Look after dark".into(), None)));
+        assert_eq!(
+            line("recipe Look after dark after exposure_1"),
+            Ok(Line::Recipe("Look after dark".into(), Some(1)))
+        );
         assert_eq!(line("open a b.tif"), Ok(Line::Open("a b.tif".into())));
         assert_eq!(line("export write_1"), Ok(Line::Export(5)));
+        assert_eq!(line("export_all write_1"), Ok(Line::ExportAll(5)));
+        assert_eq!(line("export_all"), Ok(Line::Cmd(Cmd::ExportAll)));
+        assert_eq!(line("image 12"), Ok(Line::Image(12)));
+        assert!(line("image next").is_err());
     }
 
     #[test]

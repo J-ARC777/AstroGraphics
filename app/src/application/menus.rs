@@ -13,10 +13,30 @@ pub enum Cmd {
     SaveAs,
     Open,
     Export,
+    ImportSequence,
+    /// Exports every image of a sequence.
+    ExportAll,
+    /// Shows another image of the sequence, so many further.
+    Image(i8),
     Undo,
     Redo,
+    Copy,
+    Cut,
+    Paste,
     Duplicate,
     Delete,
+    /// Makes another kind of node out of the selected one.
+    Swap,
+    /// Puts a dot into the wire under the mouse.
+    Dot,
+    /// Puts a frame around the selected nodes.
+    Frame,
+    /// Asks for a name to save the selected nodes under.
+    SaveRecipe,
+    /// Lists the recipes in the console.
+    Recipes,
+    RecipeFolder,
+    Preferences,
     Add(Kind),
     /// Looks at the files on disk again.
     Reload,
@@ -33,6 +53,15 @@ pub enum Cmd {
     Filmstrip,
     Properties,
     Console,
+    Scopes,
+    /// Shows or hides the STATISTICS panel.
+    Statistics,
+    /// Prints the numbers of the STATISTICS panel in the console.
+    PrintStatistics,
+    /// The viewer stays on its node, or follows again.
+    Pin,
+    /// Lays a mask over the image in a color.
+    MaskOverlay,
     ResetLayout,
     /// Size of the interface, in steps. 0 is the usual size.
     Scale(i8),
@@ -59,6 +88,12 @@ pub enum Cmd {
     /// Opens a copy of a panel as a window of its own, or closes it. A place in `POPS`.
     Pop(usize),
     Help,
+    /// The window with every node's help.
+    NodeReference,
+    /// Opens a page of the HTML docs in the browser: the node pages, the console or the licenses.
+    Docs(&'static str),
+    /// Says what the program is, its version and its license.
+    About,
     Syntax,
     Merge,
     Subgraph,
@@ -86,6 +121,17 @@ pub enum Cmd {
     Arrow(i8, i8),
 }
 
+impl Cmd {
+    /// Whether it runs again and again while its key is held down.
+    pub fn repeats(self) -> bool {
+        use Cmd::*;
+        matches!(
+            self,
+            Undo | Redo | Arrow(..) | StepBack | StepForward | ZoomIn | ZoomOut | Scale(_) | Channel(_) | Image(_)
+        )
+    }
+}
+
 /// The commands by name, for the command line.
 pub const NAMES: &[(&str, Cmd)] = &[
     ("new", Cmd::New),
@@ -94,8 +140,22 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("save_as", Cmd::SaveAs),
     ("open", Cmd::Open),
     ("export", Cmd::Export),
+    ("import_sequence", Cmd::ImportSequence),
+    ("export_all", Cmd::ExportAll),
+    ("next_image", Cmd::Image(1)),
+    ("previous_image", Cmd::Image(-1)),
     ("undo", Cmd::Undo),
     ("redo", Cmd::Redo),
+    ("copy", Cmd::Copy),
+    ("cut", Cmd::Cut),
+    ("paste", Cmd::Paste),
+    ("swap_node", Cmd::Swap),
+    ("insert_dot", Cmd::Dot),
+    ("add_frame", Cmd::Frame),
+    ("save_recipe", Cmd::SaveRecipe),
+    ("recipes", Cmd::Recipes),
+    ("recipe_folder", Cmd::RecipeFolder),
+    ("preferences", Cmd::Preferences),
     ("duplicate", Cmd::Duplicate),
     ("delete", Cmd::Delete),
     ("bake", Cmd::Merge),
@@ -126,15 +186,27 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("pop_properties", Cmd::Pop(2)),
     ("pop_filmstrip", Cmd::Pop(3)),
     ("pop_console", Cmd::Pop(4)),
+    ("pop_scopes", Cmd::Pop(5)),
+    ("pop_statistics", Cmd::Pop(6)),
     ("filmstrip", Cmd::Filmstrip),
     ("properties", Cmd::Properties),
     ("console", Cmd::Console),
+    ("scopes", Cmd::Scopes),
+    ("statistics", Cmd::Statistics),
+    ("print_statistics", Cmd::PrintStatistics),
+    ("pin", Cmd::Pin),
+    ("mask_overlay", Cmd::MaskOverlay),
     ("reset_layout", Cmd::ResetLayout),
     ("larger_interface", Cmd::Scale(1)),
     ("smaller_interface", Cmd::Scale(-1)),
     ("usual_interface", Cmd::Scale(0)),
     ("help", Cmd::Help),
     ("syntax", Cmd::Syntax),
+    ("node_reference", Cmd::NodeReference),
+    ("docs", Cmd::Docs("index.html")),
+    ("licenses", Cmd::Docs("licenses.html")),
+    ("develop", Cmd::Docs("develop.html")),
+    ("about", Cmd::About),
     ("keyboard_shortcuts", Cmd::Keys),
     ("merge_selection", Cmd::Merge),
     ("make_subgraph", Cmd::Subgraph),
@@ -153,12 +225,14 @@ pub const NAMES: &[(&str, Cmd)] = &[
 ];
 
 /// The panels that can be windows of their own, with their first size.
-pub const POPS: [(&str, [f32; 2]); 5] = [
+pub const POPS: [(&str, [f32; 2]); 7] = [
     ("Viewer", [900.0, 640.0]),
     ("Graph", [1000.0, 560.0]),
     ("Properties", [340.0, 700.0]),
     ("Filmstrip", [260.0, 640.0]),
     ("Console", [760.0, 260.0]),
+    ("Scopes", [640.0, 520.0]),
+    ("Statistics", [420.0, 360.0]),
 ];
 
 pub type Item = (&'static str, &'static str, Option<Cmd>);
@@ -171,32 +245,36 @@ const fn c(label: &'static str, key: &'static str, cmd: Cmd) -> Item {
 }
 
 pub const NODES: &str = "Nodes";
+/// The app lists the projects under it.
+pub const RECENT: &str = "Open recent";
+/// The app lists the recipes under it.
+pub const RECIPES: &str = "Recipes";
 
 #[rustfmt::skip]
 pub const MENUS: [(&str, &[Item]); 8] = [
-    ("File", &[c("New project", "Ctrl+N", Cmd::New), c("Open project…", "", Cmd::OpenProject), i("Open recent", ""), SEP, c("Save", "Ctrl+S", Cmd::Save),
-        c("Save as…", "Ctrl+Shift+S", Cmd::SaveAs), SEP, c("Import image…", "Ctrl+O", Cmd::Open), i("Import sequence…", "Ctrl+Shift+I"),
-        c("Export", "Ctrl+E", Cmd::Export), c("Reload files", "", Cmd::Reload), i("Send to new file…", ""), SEP, i("Project settings…", ""), c("Exit", "Alt+F4", Cmd::Exit)]),
-    ("Edit", &[c("Undo", "Ctrl+Z", Cmd::Undo), c("Redo", "Ctrl+Y", Cmd::Redo), SEP, i("Cut", "Ctrl+X"), i("Copy", "Ctrl+C"), i("Paste", "Ctrl+V"),
+    ("File", &[c("New project", "Ctrl+N", Cmd::New), c("Open project…", "", Cmd::OpenProject), i(RECENT, ""), SEP, c("Save", "Ctrl+S", Cmd::Save),
+        c("Save as…", "Ctrl+Shift+S", Cmd::SaveAs), SEP, c("Import image…", "Ctrl+O", Cmd::Open), c("Import sequence…", "Ctrl+Shift+O", Cmd::ImportSequence),
+        c("Export", "Ctrl+E", Cmd::Export), c("Export all images", "Ctrl+Shift+E", Cmd::ExportAll), c("Reload files", "", Cmd::Reload), i("Send to new file…", ""), SEP, i("Project settings…", ""), c("Exit", "Alt+F4", Cmd::Exit)]),
+    ("Edit", &[c("Undo", "Ctrl+Z", Cmd::Undo), c("Redo", "Ctrl+Y", Cmd::Redo), SEP, c("Cut", "Ctrl+X", Cmd::Cut), c("Copy", "Ctrl+C", Cmd::Copy), c("Paste", "Ctrl+V", Cmd::Paste),
         c("Duplicate", "Ctrl+D", Cmd::Duplicate), c("Delete", "Del", Cmd::Delete), SEP, c("Select all", "Ctrl+A", Cmd::SelectAll), c("Select upstream", "Shift+U", Cmd::SelectUp),
-        c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), c("Clear console", "", Cmd::Clear), i("Preferences…", "Ctrl+,")]),
-    ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), i("Swap node…", "Shift+S"), i("Insert dot", "."), i("Add frame", "Shift+F"), SEP,
+        c("Select downstream", "Shift+D", Cmd::SelectDown), SEP, c("Command line", "`", Cmd::CommandLine), c("Clear console", "", Cmd::Clear), c("Preferences…", "Ctrl+,", Cmd::Preferences)]),
+    ("Graph", &[c("New graph", "", Cmd::NewGraph), c("Add node…", "Tab", Cmd::AddNode), c("Swap node…", "Shift+S", Cmd::Swap), c("Insert dot", ".", Cmd::Dot), c("Add frame", "Shift+F", Cmd::Frame), SEP,
         c("Bake to Image", "F5", Cmd::Merge), c("Unpack as subgraph", "", Cmd::Thaw), c("Unpack into graph", "", Cmd::Unpack), c("Combine into Subgraph", "Ctrl+G", Cmd::Subgraph),
-        i("Save as recipe…", ""), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
+        c("Save as recipe…", "", Cmd::SaveRecipe), SEP, c("Re-run stale", "Shift+F5", Cmd::RerunStale), c("Cancel job", "Esc", Cmd::Cancel), SEP,
         c("View node", "V", Cmd::View), c("Bypass node", "B", Cmd::Bypass), c("Freeze node", "", Cmd::Freeze), c("Rename node…", "F2", Cmd::Rename), SEP,
-        i("Work-item graph", "Ctrl+1"), i("Image graph", "Ctrl+2"), c("Open subgraph", "I", Cmd::Into), c("Up one level", "U", Cmd::Up)]),
+        c("Open subgraph", "I", Cmd::Into), c("Up one level", "U", Cmd::Up)]),
     // The node groups come first; the app adds them.
-    (NODES, &[SEP, i("Recipes", "")]),
+    (NODES, &[SEP, i(RECIPES, "")]),
     ("View", &[i("View stretch", ""), c("Apply view as node", "Ctrl+Shift+A", Cmd::ApplyView), SEP,
         c("Zoom in", "+", Cmd::ZoomIn), c("Zoom out", "-", Cmd::ZoomOut), c("Fit", "H", Cmd::Fit), c("Fit graph", "C", Cmd::FitGraph),
-        c("Actual pixels 1:1", "1", Cmd::Actual), SEP, c("Next channel", "]", Cmd::Channel(1)), c("Previous channel", "[", Cmd::Channel(-1)), i("Overlays", ""), i("Scopes", ""), SEP, i("Dim theme", "")]),
+        c("Actual pixels 1:1", "1", Cmd::Actual), SEP, c("Next channel", "]", Cmd::Channel(1)), c("Previous channel", "[", Cmd::Channel(-1)), SEP, c("Next image", "PgDn", Cmd::Image(1)), c("Previous image", "PgUp", Cmd::Image(-1)), SEP, i("Dim theme", "")]),
     ("Preview", &[c("Preview Selected", "", Cmd::PreviewSelected), SEP, c("A/B compare", "\\", Cmd::Compare(Compare::Wipe)), c("AOI region", "Alt+Shift+A", Cmd::Compare(Compare::Region)), SEP, c("Move REF to node", "T", Cmd::Template), c("Step back", "Left", Cmd::StepBack),
-        c("Step forward", "Right", Cmd::StepForward), i("Pin subject", "P"), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), i("Mask overlay", "M")]),
+        c("Step forward", "Right", Cmd::StepForward), c("Pin viewed node", "P", Cmd::Pin), SEP, c("Split: wipe", "", Cmd::Compare(Compare::Wipe)), c("Split: half and half", "", Cmd::Compare(Compare::Halves)), SEP, c("Mask overlay", "M", Cmd::MaskOverlay)]),
     ("Window", &[c("Filmstrip", "F1", Cmd::Filmstrip), c("Properties", "F3", Cmd::Properties), c("Console", "F4", Cmd::Console),
-        i("Scopes", ""), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
-        c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
+        c("Scopes", "F6", Cmd::Scopes), c("Statistics", "F7", Cmd::Statistics), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
+        c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), c("Scopes window", "", Cmd::Pop(5)), c("Statistics window", "", Cmd::Pop(6)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
         c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "Shift+1", Cmd::Layout(false)), c("Graph layout", "Shift+2", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
-    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
+    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), c("Node reference", "", Cmd::NodeReference), c("Expression syntax", "", Cmd::Syntax), SEP, c("Docs in browser", "", Cmd::Docs("index.html")), c("Console commands in browser", "", Cmd::Docs("cli.html")), c("Making your own nodes in browser", "", Cmd::Docs("develop.html")), c("Licenses", "", Cmd::Docs("licenses.html")), SEP, c("About", "", Cmd::About)]),
 ];
 
 const fn k(m: Modifiers, key: Key, cmd: Cmd) -> (Modifiers, Key, Cmd) {
@@ -211,6 +289,13 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(CTRL, Key::S, Cmd::Save),
     k(CTRL.plus(Modifiers::SHIFT), Key::A, Cmd::ApplyView),
     k(CTRL, Key::A, Cmd::SelectAll),
+    k(CTRL, Key::C, Cmd::Copy),
+    k(CTRL, Key::X, Cmd::Cut),
+    k(CTRL, Key::V, Cmd::Paste),
+    k(CTRL, Key::Comma, Cmd::Preferences),
+    k(Modifiers::SHIFT, Key::S, Cmd::Swap),
+    k(Modifiers::SHIFT, Key::F, Cmd::Frame),
+    k(NONE, Key::Period, Cmd::Dot),
     k(CTRL, Key::G, Cmd::Subgraph),
     k(Modifiers::SHIFT, Key::U, Cmd::SelectUp),
     k(Modifiers::SHIFT, Key::D, Cmd::SelectDown),
@@ -241,8 +326,12 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(CTRL, Key::Equals, Cmd::Scale(1)),
     k(CTRL, Key::Minus, Cmd::Scale(-1)),
     k(CTRL, Key::Num0, Cmd::Scale(0)),
+    k(CTRL.plus(Modifiers::SHIFT), Key::O, Cmd::ImportSequence),
     k(CTRL, Key::O, Cmd::Open),
+    k(CTRL.plus(Modifiers::SHIFT), Key::E, Cmd::ExportAll),
     k(CTRL, Key::E, Cmd::Export),
+    k(NONE, Key::PageDown, Cmd::Image(1)),
+    k(NONE, Key::PageUp, Cmd::Image(-1)),
     k(CTRL.plus(Modifiers::SHIFT), Key::Z, Cmd::Redo),
     k(CTRL, Key::Z, Cmd::Undo),
     k(CTRL, Key::Y, Cmd::Redo),
@@ -257,5 +346,9 @@ pub const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     k(NONE, Key::F1, Cmd::Filmstrip),
     k(NONE, Key::F3, Cmd::Properties),
     k(NONE, Key::F4, Cmd::Console),
+    k(NONE, Key::F6, Cmd::Scopes),
+    k(NONE, Key::F7, Cmd::Statistics),
+    k(NONE, Key::P, Cmd::Pin),
+    k(NONE, Key::M, Cmd::MaskOverlay),
     k(NONE, Key::F12, Cmd::Keys),
 ];

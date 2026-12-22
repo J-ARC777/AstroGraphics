@@ -31,7 +31,6 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 ";
 
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let a = Area::tone(ui, behind, 0);
     let [low, high, soft] = [0, 1, 2].map(|i| n.float(i));
     let invert = n.choice(3) == 1;
     let step = |e: f32, x: f32| {
@@ -42,6 +41,7 @@ fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
         let m = if low > 0.0 { step(low, x) } else { 1.0 } * if high < 1.0 { 1.0 - step(high, x) } else { 1.0 };
         if invert { 1.0 - m } else { m }
     };
+    let a = Area::tone(ui, n, behind, 0, Live::Part(&f));
     a.curve(&f);
     a.readout(&f);
     // The softness is pulled on the side that has room for it.

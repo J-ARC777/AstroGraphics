@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STAR REDUCTION · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>STAR REDUCTION</h1>
+<p>Makes stars smaller or fainter. It finds small bright spots, up to star size, and shrinks them by up to the shrink radius or pulls them towards the sky around them. Nebulae and other large shapes stay. Works best after the stretch.</p>
+<dl>
+<dt>Console name</dt><dd><code>star_reduction</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>stars smaller shrink reduce minimize morphological</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>amount</code></td><td>0.00 to 1.00, default 0.50</td></tr>
+<tr><td><code>star_size</code></td><td>1 to 30, default 6</td></tr>
+<tr><td><code>shrink</code></td><td>1 to 10, default 2</td></tr>
+<tr><td><code>threshold</code></td><td>0.000 to 0.500, default 0.020</td></tr>
+<tr><td><code>mode</code></td><td>Shrink / Dim; default shrink</td></tr>
+</table>
+<nav class="steps"><a class="next" href="gauss_blur.html">GAUSS BLUR →</a></nav>
+</body>
+</html>

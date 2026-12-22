@@ -1,8 +1,9 @@
 //! The bars and panels around the viewer and the graph.
 use super::*;
 use crate::application::engine::starnet;
+use crate::application::graph::doc::bits;
 use crate::application::params::Scale;
-use crate::application::ui::slider::{Change, Slide, slider};
+use crate::application::ui::slider::{Bar, Change, Slide, slider};
 
 pub(super) fn rtl() -> egui::Layout {
     egui::Layout::right_to_left(egui::Align::Center)
@@ -29,11 +30,24 @@ impl App {
                             ui.separator();
                             continue;
                         }
+                        if label == RECENT {
+                            self.recent_menu(ui);
+                            continue;
+                        }
+                        if label == RECIPES {
+                            self.recipes_menu(ui);
+                            continue;
+                        }
                         let on = match cmd {
+                            Some(Cmd::Preferences) if self.prefs => Some(true),
                             Some(Cmd::PreviewSelected) => Some(self.settings.preview_selected),
                             Some(Cmd::Filmstrip) => Some(self.show[0]),
                             Some(Cmd::Properties) => Some(self.show[1]),
                             Some(Cmd::Console) => Some(self.show[2]),
+                            Some(Cmd::Scopes) => Some(self.show[3]),
+                            Some(Cmd::Statistics) => Some(self.show[4]),
+                            Some(Cmd::Pin) => Some(self.pin.is_some()),
+                            Some(Cmd::MaskOverlay) => Some(self.overlay),
                             Some(Cmd::FullGraph) => Some(self.graph_only.is_some()),
                             Some(Cmd::Layout(graph)) => Some(self.settings.graph_first == graph),
                             Some(Cmd::Pop(i)) => Some(self.pops[i]),
@@ -62,9 +76,13 @@ impl App {
                             Some(Cmd::ApplyView) => self.shown.is_some(),
                             Some(
                                 Cmd::Delete
+                                | Cmd::Copy
+                                | Cmd::Cut
+                                | Cmd::Swap
                                 | Cmd::Duplicate
                                 | Cmd::Merge
                                 | Cmd::Subgraph
+                                | Cmd::SaveRecipe
                                 | Cmd::SelectUp
                                 | Cmd::SelectDown
                                 | Cmd::View
@@ -94,6 +112,24 @@ impl App {
         });
     }
 
+    fn recent_menu(&mut self, ui: &mut Ui) {
+        let mut open = None;
+        ui.add_enabled_ui(!self.settings.recent.is_empty(), |ui| {
+            ui.menu_button(RECENT, |ui| {
+                for p in &self.settings.recent {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                    if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
+                        open = Some(p.clone());
+                    }
+                }
+            });
+        });
+        if let Some(path) = open {
+            ui.close();
+            self.open_any(&ui.ctx().clone(), path);
+        }
+    }
+
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
@@ -114,6 +150,7 @@ impl App {
             ui.with_layout(rtl(), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let hints = [
+                    (Cmd::Statistics, "STATISTICS"),
                     (Cmd::Console, "CONSOLE"),
                     (Cmd::Properties, "PROPERTIES"),
                     (Cmd::Fit, "FIT"),
@@ -151,7 +188,9 @@ impl App {
             let place = self.live.places.place.get(&job.node).and_then(|p| p.split_last());
             let node = place.and_then(|(id, above)| self.doc.level(above)?.nodes.get(id));
             let name = node.map_or("", |n| &n.name);
-            ui.label(small(format!("{} {name} · RUNNING", job.verb)).color(FOCUS));
+            let part = self.status.sweep.filter(|s| s.0 == job.node);
+            let part = part.map_or(String::new(), |(_, done, count)| format!(" · IMAGE {} OF {count}", done + 1));
+            ui.label(small(format!("{} {name}{part} · RUNNING", job.verb)).color(FOCUS));
             ui.with_layout(rtl(), |ui| {
                 if ui.button("CANCEL").clicked() {
                     self.engine.cancel();
@@ -196,8 +235,14 @@ impl App {
     }
 
     pub(super) fn prompt(&mut self, ui: &mut Ui) {
-        let id = ui.make_persistent_id("prompt");
+        let id = prompt_id();
         let ctx = ui.ctx().clone();
+        let key = self.settings.keys.text(Cmd::CommandLine);
+        let does = if ctx.memory(|m| m.has_focus(id)) { "closes the console" } else { "comes here" };
+        let hint = match key.as_str() {
+            "" => "Type a command, or help.".to_owned(),
+            key => format!("Type a command, or help. The {key} key {does}."),
+        };
         let cli = &mut self.cli;
         if std::mem::take(&mut cli.focus) {
             ctx.memory_mut(|m| m.request_focus(id));
@@ -219,7 +264,6 @@ impl App {
         let line = ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 22.0;
             ui.label(small(">"));
-            let hint = "Type a command, or help. The ` key comes here.";
             let field = egui::TextEdit::singleline(&mut cli.text)
                 .id(id)
                 .hint_text(hint)
@@ -242,9 +286,14 @@ impl App {
         }
     }
 
+    /// Only the user makes the panel wider or narrower, never what is in it.
     pub(super) fn properties(&mut self, ui: &mut Ui) {
+        fixed(ui, |ui| self.properties_of(ui));
+    }
+
+    fn properties_of(&mut self, ui: &mut Ui) {
         header(ui, "PROPERTIES", |_| ());
-        let (mut edits, mut ask, mut enter) = (vec![], None, None);
+        let (mut edits, mut ask, mut enter, mut turn) = (vec![], None, None, None);
         let mut view = None;
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
@@ -255,7 +304,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&node.name).font(semibold(17.0)));
+                    cut(ui, 26.0, RichText::new(&node.name).font(semibold(17.0))).on_hover_text(&node.name);
                     if node.group.is_none() && !node.is_merged() {
                         crate::application::help::mark(ui, node.kind);
                     }
@@ -284,7 +333,12 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let flags = [
-                    (self.level.viewed == Some(id), "VIEW", Edit::View(id), !node.is_data()),
+                    (
+                        self.level.viewed == Some(id),
+                        "VIEW",
+                        Edit::View(id),
+                        !node.is_data() && node.kind != Kind::Frame,
+                    ),
                     (node.bypass, "BYPASS", Edit::Bypass(id), node.can_bypass()),
                 ];
                 for (on, label, edit, possible) in flags {
@@ -301,7 +355,7 @@ impl App {
             {
                 let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
                 let out = g.end() == id;
-                let text = if out && g.fixed { "SUBGRAPH OUTPUT · CHOSEN" } else { "SUBGRAPH OUTPUT" };
+                let text = "SUBGRAPH OUTPUT";
                 if toggle(ui, out, text).on_hover_text(tip).clicked() {
                     edits.push(Edit::Output(id));
                 }
@@ -322,9 +376,21 @@ impl App {
             if node.kind.spec().only_color && first.and_then(|i| self.channels.get(&i)) == Some(&1) {
                 ui.label(small(crate::application::ui::graph_view::NO_COLORS).color(WARN));
             }
+            let to = ["8", "16", "32F"].get(node.choice(0)).filter(|_| node.kind == Kind::BitDepth);
+            let from = first.and_then(|i| self.depths.get(&i)).copied();
+            if let (Some(to), Some(from)) = (to, from.filter(|d| to.is_some_and(|t| bits(d) < bits(t)))) {
+                ui.add(egui::Label::new(small(more_bits(from, to)).color(WARN)).wrap());
+            }
             ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            if node.kind == Kind::Write && self.sweep_button(ui, id) {
+                ask = Some(Ask::ExportAll(id));
+            }
             self.about_file(ui, id, node);
-            let key = (node.kind == Kind::Background).then(|| Keys::of(&self.live.seen, self.flat_id(id)));
+            if node.kind == Kind::Sequence {
+                turn = self.about_sequence(ui, id);
+            }
+            let key = matches!(node.kind, Kind::Background | Kind::Resample)
+                .then(|| Keys::of(&self.live.seen, self.flat_id(id)));
             key.and_then(|k| self.engine.fit(k)).into_iter().for_each(|n| _ = ui.label(quiet(n)));
             // A baked node is an image. All it offers is the way back, and an update when it is out of date.
             if node.group.is_some() && node.is_merged() {
@@ -344,7 +410,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let mut inner: Vec<_> = g.doc.nodes.values().collect();
                     inner.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
-                    inner.iter().for_each(|n| _ = ui.label(small(&n.name)));
+                    inner.iter().for_each(|n| _ = cut(ui, 0.0, small(&n.name)));
                 });
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("OPEN").on_hover_text(self.with_key("Shows the graph inside", Cmd::Into)).clicked() {
@@ -359,7 +425,7 @@ impl App {
             }
             if node.kind == Kind::StarNet {
                 let waiting = self.status.queue.contains(&self.flat_id(id));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = if node.result.is_some() { "RE-RUN" } else { "RUN" };
                     if ui.add_enabled(!waiting, egui::Button::new(label)).clicked() {
                         ask = Some(Ask::Run(id));
@@ -403,13 +469,19 @@ impl App {
                      without a new run.",
                 ));
             }
-            ui.separator();
-            ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
-            props::histogram(ui, self.summary.as_ref().map(|s| s.histogram.as_slice()));
+            // The scopes panel shows it larger.
+            if !self.show[3] {
+                ui.separator();
+                ui.label(quiet("SCOPE · HISTOGRAM OF THE VIEWED NODE (DATA, LOG)"));
+                props::histogram(ui, self.summary.as_ref().map(|s| &s.histogram));
+            }
         };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::NONE.inner_margin(10).show(ui, body));
         let ctx = ui.ctx().clone();
         self.run_edits(&ctx, edits);
+        if let Some((ids, to)) = turn {
+            self.show_image(&ctx, &ids, to);
+        }
         if let Some(id) = view {
             self.toggle_view(id);
         }
@@ -421,8 +493,9 @@ impl App {
                 self.pick_file(&ctx, Pick::Lut(join(&self.path, id)))
             }
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
-            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, export: false }),
+            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, then: Then::Nothing }),
             Some(Ask::Export(id)) => self.export(&ctx, id),
+            Some(Ask::ExportAll(id)) => self.export_all(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
             Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
             None => {}
@@ -431,9 +504,13 @@ impl App {
 
     pub(super) fn viewer_bar(&mut self, ui: &mut Ui) {
         header(ui, "VIEWER", |ui| {
-            let out = self.level.viewed.and_then(|i| self.level.nodes.get(&i)).map_or("none", |n| &n.name);
+            let out = self.subject_path().and_then(|p| Some(self.name_of(&p)?.to_owned())).unwrap_or("none".into());
+            let tip = "The viewer stays on this node, whatever you select, add or open. V on a node takes it off.";
+            if toggle(ui, self.pin.is_some(), "PIN").on_hover_text(self.with_key(tip, Cmd::Pin)).clicked() {
+                self.run(&ui.ctx().clone(), Cmd::Pin);
+            }
             // The buttons on the right come first when there is little room.
-            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 800.0 } else { 680.0 };
+            let buttons = if matches!(self.layout.compare, Compare::Wipe | Compare::Halves) { 860.0 } else { 740.0 };
             let room = ui.available_width() - buttons;
             if room > 70.0 {
                 let text = egui::Label::new(quiet(format!("OUT: {out}"))).truncate();
@@ -511,6 +588,10 @@ impl App {
                         self.run(&ctx, Cmd::Compare(if on { compare } else { cmd }));
                     }
                 }
+                let tip = "Lays the mask of the selected or the viewed node over the image";
+                if toggle(ui, self.overlay, "MASK").on_hover_text(self.with_key(tip, Cmd::MaskOverlay)).clicked() {
+                    self.run(&ctx, Cmd::MaskOverlay);
+                }
                 let label = if ui.available_width() > 190.0 { "PREVIEW SELECTED" } else { "SEL" };
                 let tip =
                     "Preview Selected: a node that you select is viewed at once. Without it only V changes the view.";
@@ -524,7 +605,7 @@ impl App {
     /// The selected or the viewed node, when all it does is smaller than a pixel of the screen, and how large
     /// the image is shown.
     pub(super) fn too_small(&self) -> Option<(NodeId, f32)> {
-        let (viewed, zoom) = (self.level.viewed?, self.view.zoom);
+        let (viewed, zoom) = (self.shown_here()?, self.view.zoom);
         self.shown.as_ref()?;
         let hidden = |id: &NodeId| {
             let Some(n) = self.level.nodes.get(id).filter(|n| !n.bypass && n.mix > 0.0) else { return false };
@@ -536,7 +617,7 @@ impl App {
 
     /// What a file holds, or where one will go.
     fn about_file(&self, ui: &mut Ui, id: NodeId, node: &crate::application::graph::doc::Node) {
-        if let (Kind::Read, Some(Some(f))) = (node.kind, self.files.get(node.path())) {
+        if let (true, Some(Some(f))) = (node.kind.reads(), self.files.get(node.path())) {
             let colors = if f.channels == 1 { "MONO" } else { "RGB" };
             ui.label(quiet(format!("{colors} · {} · {} × {}", f.depth, f.size[0], f.size[1])));
             if node.choice(1) == 0 {
@@ -588,7 +669,7 @@ impl App {
             }
             return;
         }
-        let linear = self.level.viewed.and_then(|i| self.linear(i));
+        let linear = self.target().and_then(|(id, _)| is_linear(&self.live.seen, id, &|n| self.file_linear(n)));
         if self.summary.as_ref().is_some_and(|s| self.stretch.dark(&s.stats))
             && linear != Some(false)
             && note(ui, viewer, viewer.top() + 8.0, "AUTOSTRETCH", "LINEAR DATA IS NEARLY BLACK")
@@ -677,7 +758,7 @@ impl App {
                 ui.spacing_mut().button_padding = vec2(4.0, 1.0);
                 for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
                     let default = defaults[(name == "HI") as usize];
-                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even };
+                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even, bar: Bar::None };
                     let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
                         Some(Change::To(v)) => v,
                         Some(Change::Reset) => default,
@@ -760,6 +841,9 @@ impl App {
                 }
                 if ui.available_width() > 700.0 {
                     // Right to left, so listed in reverse.
+                    ui.add_space(9.0);
+                    ui.label(RichText::new("|").color(BORDER_STRONG));
+                    ui.add_space(9.0);
                     legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
                     let sockets = [(Ty::Mask, None, "MASK"), (Ty::Image, Some(1), "MONO"), (Ty::Image, Some(3), "RGB")];
                     for (ty, channels, name) in sockets {
@@ -813,4 +897,13 @@ fn note(ui: &mut Ui, viewer: Rect, top: f32, button: &str, text: &str) -> bool {
         ui.ctx().request_repaint();
     }
     shown.inner
+}
+
+/// What Bit Depth says when it gives more bits than it gets.
+fn more_bits(from: &str, to: &str) -> String {
+    let [from, to] = [from, to].map(|d| d.trim_end_matches('F'));
+    format!(
+        "The input has {from} bits. Converting to {to} gives room for more steps, not more detail: the image keeps \
+         the {from}-bit steps it has. This node is for turning deep images into files of fewer bits."
+    )
 }

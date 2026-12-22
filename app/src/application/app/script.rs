@@ -102,11 +102,14 @@ impl App {
         ctx.memory_mut(|m| (m.stop_text_input(), m.data.clear(), m.reset_areas()));
         egui::Popup::close_all(ctx);
         (self.asking, self.after_save, self.waiting) = (None, None, None);
-        (self.cli, self.layout, self.split, self.show) = (Cli::default(), Layout::default(), Compare::Wipe, [true; 3]);
+        (self.cli, self.layout, self.split, self.layouts) =
+            (Cli::default(), Layout::default(), Compare::Wipe, [None; 2]);
+        (self.overlay, self.scopes) = (false, Default::default());
         (self.settings.graph_first, self.pops) = (false, Default::default());
         self.reset_layout(ctx);
         (self.full, self.space_down, self.peek) = (None, None, false);
         (self.view, self.stretch, self.graph) = (View::start(), Stretch::start(), Graph::new(None));
+        (self.prefs, self.clip) = (false, Default::default());
         self.log.clear();
         self.set_doc(ctx, Doc::default(), None);
         if let Some(f) = self.args.file.clone() {

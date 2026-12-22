@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RELIGHT · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>RELIGHT</h1>
+<p>Lights the image from a direction, over the surface of a normal map (from <a href="normal_map.html">NORMAL MAP</a>). Level places keep their brightness; slopes toward the light get brighter. Shade also darkens the slopes away from it.</p>
+<dl>
+<dt>Console name</dt><dd><code>relight</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works), image</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>light shading relief bump normal lamp direction specular</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>azimuth</code></td><td>0 to 360, default 315</td></tr>
+<tr><td><code>elevation</code></td><td>5 to 90, default 45</td></tr>
+<tr><td><code>intensity</code></td><td>0.00 to 4.00, default 1.00</td></tr>
+<tr><td><code>ambient</code></td><td>0.00 to 1.00, default 0.00</td></tr>
+<tr><td><code>red</code></td><td>0.000 to 1.000, default 1.000</td></tr>
+<tr><td><code>green</code></td><td>0.000 to 1.000, default 1.000</td></tr>
+<tr><td><code>blue</code></td><td>0.000 to 1.000, default 1.000</td></tr>
+<tr><td><code>specular</code></td><td>0.00 to 2.00, default 0.00</td></tr>
+<tr><td><code>shininess</code></td><td>1 to 200, default 32</td></tr>
+<tr><td><code>mode</code></td><td>Shade / Light; default shade</td></tr>
+</table>
+<nav class="steps"><a href="threshold.html">← THRESHOLD</a></nav>
+</body>
+</html>

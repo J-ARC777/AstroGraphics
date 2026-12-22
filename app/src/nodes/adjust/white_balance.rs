@@ -7,8 +7,8 @@ pub const NODE: Spec = Spec {
     about: "Makes the image warmer or cooler, and corrects green or magenta casts.",
     words: "temperature tint color cast",
     params: &[
-        float("temperature", -100.0, 100.0, 0.0, 1),
-        float("tint", -100.0, 100.0, 0.0, 1),
+        float("temperature", -100.0, 100.0, 0.0, 1).ends(0x4f7fd0, 0xe0a040),
+        float("tint", -100.0, 100.0, 0.0, 1).ends(0x50b050, 0xc050c0),
         float("red", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
         float("green", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
         float("blue", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),

@@ -11,6 +11,26 @@ use crate::application::engine::stars::Stars;
 use crate::application::io::image_io::Stats;
 use crate::application::metrics::Latency;
 use crate::application::ui::theme::*;
+use crate::nodes::adjust::retouch::Change as SpotChange;
+
+/// The spots of a selected Retouch node, to place and move on the image. Places are fractions of the image,
+/// sizes are pixels of the full image.
+pub struct Spots {
+    /// Where each spot is, where its pixels come from, and its radius.
+    pub list: Vec<([f32; 2], [f32; 2], f32)>,
+    /// The radius of the next spot.
+    pub brush: f32,
+}
+
+/// What a press on the image holds on to while the tool works.
+#[derive(Clone, Copy)]
+enum Painting {
+    /// A spot, or its source.
+    Spot(usize, bool),
+    /// A row of spots that the drag paints: the number of its first spot, the last place, and how far away
+    /// their pixels come from. That is across the row once it has a direction, so that a trail is not its own source.
+    Stroke(usize, [f32; 2], Option<[f32; 2]>),
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -103,6 +123,17 @@ impl Stretch {
         [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
     }
 
+    /// Lower end, upper end and midtones of what the view does to an image, or nothing if it is a mask.
+    pub fn curve(&self) -> Option<[f32; 3]> {
+        let [lo, hi, mid] = self.params();
+        (!self.masks[0]).then_some([lo[0], hi[0], mid[0]])
+    }
+
+    /// A value as such a view shows it.
+    pub fn shade([lo, hi, mid]: [f32; 3], v: f32) -> f32 {
+        mtf(mid, ((v - lo) / (hi - lo).max(1e-7)).clamp(0.0, 1.0))
+    }
+
     /// [lo, hi, midtones] for the shader. All channels get the same, so colors stay.
     fn params(&self) -> [[f32; 4]; 3] {
         let stats = if self.stats.is_empty() { &[Stats::default()][..] } else { &self.stats };
@@ -124,8 +155,7 @@ pub fn picture(data: &[Vec<f32>], size: [u32; 2], linear: Option<bool>) -> egui:
     s.reset(&stats);
     let [lo, hi, mid] = s.params();
     let shade = |c: usize, v: f32| {
-        let x = ((v - lo[c]) / (hi[c] - lo[c]).max(1e-7)).clamp(0.0, 1.0);
-        if v.is_finite() { (mtf(mid[c], x) * 255.0).round() as u8 } else { 0 }
+        if v.is_finite() { (Stretch::shade([lo[c], hi[c], mid[c]], v) * 255.0).round() as u8 } else { 0 }
     };
     let pixel = |i: usize| {
         let [r, g, b] = [0, 1, 2].map(|c| c.min(data.len() - 1)).map(|c| shade(c, data[c][i]));
@@ -140,8 +170,18 @@ pub const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
 pub struct Part {
     pub img: Arc<Img>,
     pub reference: Option<Arc<Img>>,
+    pub mask: Option<Arc<Img>>,
     /// As fractions of the image.
     pub rect: Rect,
+}
+
+/// A mask that lies over the image in a color.
+pub struct Cover {
+    pub mask: Option<Arc<Img>>,
+    /// The color, and how strong it is where the mask is 1.
+    pub tint: [f32; 4],
+    /// Its name, or why there is none.
+    pub label: String,
 }
 
 pub struct View {
@@ -259,12 +299,15 @@ pub fn ui(
     layout: &mut Layout,
     image: Result<(&Img, Option<&Img>), &str>,
     part: Option<&Part>,
+    cover: Option<&Cover>,
     names: [String; 2],
     stars: Option<&Stars>,
     stretch: &Stretch,
     input_at: Option<Instant>,
     latency: &Arc<Latency>,
-) {
+    spots: Option<&Spots>,
+) -> Vec<SpotChange> {
+    let mut changes = vec![];
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let p = ui.painter().with_clip_rect(rect);
     let (img, reference) = match image {
@@ -275,7 +318,7 @@ pub fn ui(
             job.halign = egui::Align::Center;
             let text = ui.fonts_mut(|f| f.layout_job(job));
             p.galley(rect.center() - vec2(0.0, text.size().y / 2.0), text, QUIET);
-            return;
+            return changes;
         }
     };
     let ppp = ui.pixels_per_point();
@@ -341,8 +384,127 @@ pub fn ui(
         let x = split(layout, view);
         layout.grab(compare, at, x, region, if compare == Compare::Wipe { lost(x) } else { tab(region) })
     };
+    let left = egui::PointerButton::Primary;
+    // The Retouch tool takes the left button on the image, and Shift with the wheel, before anything else.
+    let painting = resp.id.with("painting");
+    let tool = spots;
+    let hit_compare = &hit;
+    let mut painted = false;
+    // Drawn after the image, which would cover them.
+    let mut rings: Vec<egui::Shape> = vec![];
+    if let Some(s) = tool {
+        let to_image = |q: Pos2| ((q.to_vec2() * ppp - origin(view, pane)) / (size * view.zoom)).to_pos2();
+        let to_screen = |f: [f32; 2]| ((origin(view, pane) + vec2(f[0], f[1]) * size * view.zoom) / ppp).to_pos2();
+        let on_screen_r = |r: f32| r * view.zoom / ppp;
+        let inside = |f: Pos2| (0.0..=1.0).contains(&f.x) && (0.0..=1.0).contains(&f.y);
+        // The ring under a place: a spot before its source, the last one first.
+        let hit = |q: Pos2| {
+            s.list.iter().enumerate().rev().find_map(|(k, (at, from, r))| {
+                let reach = on_screen_r(*r).max(6.0);
+                if q.distance(to_screen(*at)) <= reach {
+                    Some((k, false))
+                } else {
+                    (q.distance(to_screen(*from)) <= (reach * 0.5).max(6.0)).then_some((k, true))
+                }
+            })
+        };
+        // Where the pixels of a new spot come from: a little to the side, inside the image.
+        let offset = |f: Pos2| {
+            let dx = 2.5 * s.brush / size.x;
+            [if f.x + dx <= 1.0 { dx } else { -dx }, 0.0]
+        };
+        let pair = |f: Pos2, o: [f32; 2]| ([f.x, f.y], [f.x + o[0], f.y + o[1]]);
+        let alt = ui.input(|i| i.modifiers.alt);
+        let held = ui.data(|d| d.get_temp::<Option<Painting>>(painting)).flatten();
+        let over_compare = |q: Pos2| hit_compare(layout, view, q).is_some();
+        if resp.drag_started_by(left)
+            && let Some(q) = ui.input(|i| i.pointer.press_origin()).filter(|q| !over_compare(*q))
+            && inside(to_image(q))
+        {
+            let f = to_image(q);
+            let now = match hit(q) {
+                Some((k, source)) => Painting::Spot(k, source),
+                None => {
+                    let o = offset(f);
+                    let (at, from) = pair(f, o);
+                    changes.push(SpotChange::Add(at, from));
+                    Painting::Stroke(s.list.len(), at, None)
+                }
+            };
+            ui.data_mut(|d| d.insert_temp(painting, Some(now)));
+        } else if resp.dragged_by(left)
+            && let (Some(h), Some(q)) = (held, resp.interact_pointer_pos())
+        {
+            let f = to_image(q);
+            match h {
+                Painting::Spot(k, source) => changes.push(SpotChange::Move(k, source, [f.x, f.y])),
+                Painting::Stroke(first, last, o) => {
+                    let step = vec2(f.x - last[0], f.y - last[1]) * size;
+                    if step.length() >= 0.8 * s.brush && inside(f) {
+                        let o = o.unwrap_or_else(|| {
+                            // Across the row, in pixels, then as fractions again.
+                            let side = step.normalized().rot90() * 2.5 * s.brush;
+                            let o = [side.x / size.x, side.y / size.y];
+                            let near = s.list.get(first).map_or(last, |q| q.0);
+                            changes.push(SpotChange::Move(first, true, [near[0] + o[0], near[1] + o[1]]));
+                            o
+                        });
+                        let (at, from) = pair(f, o);
+                        changes.push(SpotChange::Add(at, from));
+                        ui.data_mut(|d| d.insert_temp(painting, Some(Painting::Stroke(first, at, Some(o)))));
+                    }
+                }
+            }
+        } else if !resp.dragged() && held.is_some() {
+            ui.data_mut(|d| d.insert_temp::<Option<Painting>>(painting, None));
+        }
+        painted = resp.dragged_by(left) && ui.data(|d| d.get_temp::<Option<Painting>>(painting)).flatten().is_some();
+        if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.clicked_by(left)) {
+            let f = to_image(q);
+            if alt && !s.list.is_empty() {
+                changes.push(SpotChange::Move(s.list.len() - 1, true, [f.x, f.y]));
+            } else if hit(q).is_none() && inside(f) && !over_compare(q) {
+                let (at, from) = pair(f, offset(f));
+                changes.push(SpotChange::Add(at, from));
+            }
+        }
+        if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked())
+            && let Some((k, _)) = hit(q)
+        {
+            changes.push(SpotChange::Remove(k));
+        }
+        let hover = resp.hover_pos();
+        if let Some(q) = hover.filter(|_| ui.input(|i| i.modifiers.shift)) {
+            let wheel = ui.input(|i| i.smooth_scroll_delta().x + i.smooth_scroll_delta().y);
+            if wheel != 0.0 {
+                let k = hit(q).map(|h| h.0);
+                let now = k.map_or(s.brush, |k| s.list[k].2);
+                changes.push(SpotChange::Size(k, now * (wheel / 300.0).exp()));
+            }
+        }
+        // The rings, and the brush where a new spot would go.
+        let ring = |rings: &mut Vec<egui::Shape>, c: Pos2, r: f32, ink: Color32| {
+            rings.push(egui::Shape::circle_stroke(c, r, Stroke::new(3.0, BG.gamma_multiply(0.6))));
+            rings.push(egui::Shape::circle_stroke(c, r, Stroke::new(1.0, ink)));
+        };
+        let hot = hover.and_then(hit);
+        for (k, (at, from, r)) in s.list.iter().enumerate() {
+            let (a, b, r) = (to_screen(*at), to_screen(*from), on_screen_r(*r).max(3.0));
+            let ink = if hot.is_some_and(|h| h.0 == k) { FOCUS } else { TEXT };
+            ring(&mut rings, a, r, ink);
+            rings.push(egui::Shape::line_segment([a, b], Stroke::new(1.0, ink.gamma_multiply(0.6))));
+            ring(&mut rings, b, (r * 0.5).max(3.0), ink.gamma_multiply(0.7));
+        }
+        if let Some(q) = hover.filter(|q| hot.is_none() && inside(to_image(*q))) {
+            ring(&mut rings, q, on_screen_r(s.brush).max(3.0), QUIET);
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        } else if hot.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+    }
     if resp.drag_started() {
-        let grab = ui.input(|i| i.pointer.press_origin()).and_then(|at| hit(layout, view, at));
+        let press = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(left));
+        let grab = press.and_then(|at| hit(layout, view, at));
         ui.data_mut(|d| d.insert_temp(held, grab));
     }
     let grab = if resp.dragged() {
@@ -362,7 +524,7 @@ pub fn ui(
     if resp.double_clicked() && grab == Some(Grab::Split) {
         let whole = on_screen(view, WHOLE);
         layout.split = ((rect.center().x - whole.left()) / whole.width()).clamp(0.0, 1.0);
-    } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
+    } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO && !painted {
         match (grab, resp.interact_pointer_pos()) {
             (Some(Grab::Split), Some(at)) => {
                 let whole = on_screen(view, WHOLE);
@@ -379,7 +541,8 @@ pub fn ui(
         && let Some(at) = resp.hover_pos()
     {
         let wheel = ui.input(|i| i.smooth_scroll_delta().y + i.zoom_delta().ln() * 300.0);
-        if wheel != 0.0 {
+        let sizing = tool.is_some() && ui.input(|i| i.modifiers.shift);
+        if wheel != 0.0 && !sizing {
             let over = if ref_pane.contains(at) { ref_pane } else { pane };
             view.set_zoom(view.zoom * (wheel / 300.0).exp(), (at - over.center()) * ppp);
             if layout.tight && view.zoom < fit {
@@ -400,8 +563,9 @@ pub fn ui(
         }
         let level = if view.zoom >= 1.0 { 0 } else { (1.0 / view.zoom).log2().floor() as u32 };
         let plain = [[0.0; 4], [1.0; 4], [0.5; 4]];
-        let [lo, hi, mid] = if stretch.masks[slot % 2] { plain } else { stretch.params() };
-        let level = if slot < 2 { level.saturating_sub(img.reduced).min(img.levels - 1) } else { 0 };
+        let [lo, hi, mid] = if slot >= MASK_SLOT || stretch.masks[slot % 2] { plain } else { stretch.params() };
+        let level =
+            if slot < 2 || slot == MASK_SLOT { level.saturating_sub(img.reduced).min(img.levels - 1) } else { 0 };
         let uniforms = Uniforms {
             origin: origin(view, pane).into(),
             size: size.into(),
@@ -415,8 +579,9 @@ pub fn ui(
             exact: (view.zoom >= 1.0 && img.reduced == 0) as u32,
             dims: img.size.map(|v| (v >> level).max(1) as i32),
             start: img.start().map(|v| v as i32),
-            solo: layout.channel as u32,
+            solo: if slot >= MASK_SLOT { 0 } else { layout.channel as u32 },
             pad: [0; 3],
+            tint: cover.filter(|_| slot >= MASK_SLOT).map_or([0.0; 4], |c| c.tint),
         };
         // Only the image itself answers an input.
         let input_at = input_at.filter(|_| slot == 0 && !view.copy);
@@ -426,11 +591,18 @@ pub fn ui(
     };
     let paint = |slot: usize, img: &Img, pane: Rect, clip: Rect| {
         paint_one(slot, img, pane, clip);
+        let over = cover.filter(|_| slot == 0);
+        if let Some(mask) = over.and_then(|c| c.mask.as_ref()) {
+            paint_one(MASK_SLOT, mask, pane, clip);
+        }
         let Some(part) = part else { return };
         let Some(img) = (if slot == 0 { Some(&part.img) } else { part.reference.as_ref() }) else { return };
         let at = |p: Pos2| (origin(view, pane) + p.to_vec2() * size * view.zoom).round();
         let done = Rect::from_min_max((at(part.rect.min) / ppp).to_pos2(), (at(part.rect.max) / ppp).to_pos2());
         paint_one(slot + 2, img, pane, clip.intersect(done));
+        if let Some(mask) = part.mask.as_ref().filter(|_| over.is_some()) {
+            paint_one(MASK_SLOT + 1, mask, pane, clip.intersect(done));
+        }
     };
     let line = split(layout, view);
     let x = line.clamp(rect.left(), rect.right());
@@ -480,7 +652,16 @@ pub fn ui(
     p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
     p.rect_filled(Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0)), 0.0, color);
     p.galley(chip.min + vec2(21.0, 2.0), text, color);
-    if img.channels > 1 && !stretch.masks[0] && rect.width() > 800.0 {
+    if let Some(c) = cover {
+        let [r, g, b, _] = c.tint.map(|v| (v * 255.0) as u8);
+        let color = if c.mask.is_some() { Color32::from_rgb(r, g, b) } else { WARN };
+        let text = label(&c.label, TEXT);
+        let chip = Rect::from_min_size(chip.right_top() + vec2(6.0, 0.0), text.size() + vec2(28.0, 4.0));
+        p.rect(chip, 0.0, CHIP, Stroke::new(1.0, color), StrokeKind::Inside);
+        let dot = Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(8.0));
+        p.rect_filled(dot, 0.0, color);
+        p.galley(chip.min + vec2(21.0, 2.0), text, TEXT);
+    } else if img.channels > 1 && !stretch.masks[0] && rect.width() > 800.0 {
         let at = pos2(chip.right() + 8.0, chip.center().y);
         p.text(at, Align2::LEFT_CENTER, "Use [ ] to toggle channels", regular(11.0), QUIET.gamma_multiply(0.8));
     }
@@ -518,6 +699,8 @@ pub fn ui(
             }
         }
     }
+    p.extend(rings);
+    changes
 }
 
 #[repr(C)]
@@ -536,9 +719,13 @@ struct Uniforms {
     start: [i32; 2],
     solo: u32,
     pad: [u32; 3],
+    /// Of a mask: its color, and how strong it is.
+    tint: [f32; 4],
 }
 
-const SLOTS: usize = 4;
+const SLOTS: usize = 6;
+/// The slot of the mask, before that of its part.
+pub const MASK_SLOT: usize = 4;
 
 /// GPU objects kept by egui's renderer between frames.
 pub struct Gpu {
@@ -601,7 +788,12 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(format.into())],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    // Images cover everything. Only a mask over one lets it through.
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -617,7 +809,8 @@ impl Gpu {
         Self { pipeline, layout, uniforms, bind: [const { None }; 2 * SLOTS] }
     }
 
-    /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part.
+    /// Slot 0 is the image, slot 1 its reference. Slots 2 and 3 are those of a part. Then come the mask over the
+    /// image, and that of the part.
     pub fn set_image(&mut self, device: &wgpu::Device, slot: usize, texture: &wgpu::TextureView) {
         for slot in [slot, slot + SLOTS] {
             self.bind[slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -738,7 +931,7 @@ mod tests {
         assert_eq!(grab(Compare::Region, 299.0, 198.0), Some(Grab::Edge(1, 1)));
         assert_eq!(grab(Compare::Region, 200.0, 101.0), Some(Grab::Edge(0, -1)));
         assert_eq!(grab(Compare::Region, 120.0, 90.0), Some(Grab::Region));
-        assert_eq!(grab(Compare::Region, 200.0, 150.0), None, "inside, a drag pans the image");
+        assert_eq!(grab(Compare::Region, 200.0, 150.0), None, "inside, a drag moves the image");
         assert_eq!(grab(Compare::Wipe, 53.0, 400.0), Some(Grab::Split));
         assert_eq!(grab(Compare::Off, 50.0, 400.0), None);
     }

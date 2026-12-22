@@ -4,6 +4,8 @@
 use egui::{Align2, Button, CornerRadius, CursorIcon, DragValue, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use egui::{pos2, vec2};
 
+use egui::{Color32, Mesh};
+
 use crate::application::params::Scale;
 use crate::application::ui::theme::*;
 
@@ -15,6 +17,35 @@ pub struct Slide {
     pub default: f32,
     pub decimals: usize,
     pub scale: Scale,
+    pub bar: Bar,
+}
+
+/// The colors along a slider.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Bar {
+    None,
+    /// The hue of the value plus this many degrees.
+    Hue(f32),
+    /// From one color through grey to the other.
+    Ends(Color32, Color32),
+}
+
+impl Bar {
+    fn at(self, value: f32, place: f32) -> Option<Color32> {
+        match self {
+            Bar::None => None,
+            // As pale and dark as the plots, so that it does not shout.
+            Bar::Hue(by) => Some(egui::ecolor::Hsva::new(((value + by) / 360.0).rem_euclid(1.0), 0.7, 0.8, 1.0).into()),
+            Bar::Ends(a, b) => {
+                let grey = Color32::from_gray(96);
+                Some(if place < 0.5 {
+                    a.lerp_to_gamma(grey, place * 2.0)
+                } else {
+                    grey.lerp_to_gamma(b, place * 2.0 - 1.0)
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -41,6 +72,11 @@ impl Slide {
     /// Few whole numbers need no fine control.
     fn can_be_fine(&self) -> bool {
         self.decimals > 0 || self.max - self.min > 60.0
+    }
+    /// How many decimals to show. More than 8 digits in all would say nothing, and take the room of the slider.
+    fn shown(&self, fine: bool) -> usize {
+        let whole = self.min.abs().max(self.max.abs()).max(1.0).log10() as usize + 1;
+        (self.decimals + fine as usize).min(8usize.saturating_sub(whole))
     }
     fn place(&self, v: f32) -> f32 {
         self.scale.place(v, self.min, self.max)
@@ -92,17 +128,27 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
         }
         let key = key.with("fine");
         let fine_on = s.can_be_fine() && ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        // Room for the longest number, so that the row keeps its width while one drags.
+        let decimals = s.shown(fine_on);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let wide = |v: f32| ui.painter().layout_no_wrap(format!("{v:.decimals$}"), font.clone(), TEXT).size().x;
+        let number = [s.min, s.max, v].map(wide).into_iter().fold(0.0, f32::max).ceil();
+        let number = (number + 2.0 * ui.spacing().button_padding.x + 2.0).max(ui.spacing().interact_size.x);
+        let gap = ui.spacing().item_spacing.x;
+        let left = ui.available_width() - number - gap;
         // Where there is no room for the switch, Shift still works.
-        let switch = s.can_be_fine() && ui.available_width() > 155.0;
-        let width = (ui.available_width() - if switch { 106.0 } else { 70.0 }).max(40.0);
+        let room = 18.0 + gap;
+        let switch = s.can_be_fine() && left - room > 60.0;
+        let width = (left - if switch { room } else { 0.0 }).max(20.0);
         change = change.or(rail(ui, width, v, s, fine_on));
         let mut n = v;
-        let decimals = s.decimals + fine_on as usize;
+        ui.spacing_mut().interact_size.x = number;
         let number = DragValue::new(&mut n).range(s.min..=s.max).clamp_existing_to_range(false);
         let speed = match s.scale {
             Scale::Even => (s.max - s.min) / 2000.0,
             Scale::Dark => ((s.max - s.min) / 2000.0).min(v.abs() * 0.01 + 1e-4),
             Scale::Wide => v * 0.01 + 0.01,
+            Scale::Hue => (s.max - s.min) / 2000.0,
         };
         let speed = if fine_on { speed * FINE } else { speed };
         let r = ui.add(number.speed(speed).fixed_decimals(decimals).update_while_editing(false));
@@ -173,7 +219,31 @@ pub fn rail(ui: &mut Ui, width: f32, v: f32, s: Slide, fine: bool) -> Option<Cha
     let line = Rect::from_min_max(pos2(r.left(), mid - 4.0), pos2(r.right(), mid + 4.0));
     let x = at(shown, sight);
     p.rect_filled(line, 2.0, RAISED);
-    if is_fine {
+    if s.bar != Bar::None {
+        // The colors where they are on the slider, also of the part that fine control shows.
+        let mut mesh = Mesh::default();
+        let steps = (long / 3.0).ceil().max(2.0) as u32;
+        for k in 0..=steps {
+            let f = k as f32 / steps as f32;
+            let place = sight[0] + (sight[1] - sight[0]) * f;
+            let color = s.bar.at(s.scale.value(place, s.min, s.max), place).unwrap_or(RAISED);
+            let x = if k == 0 {
+                line.left()
+            } else if k == steps {
+                line.right()
+            } else {
+                left + long * f
+            };
+            mesh.colored_vertex(pos2(x, line.top() + 1.0), color);
+            mesh.colored_vertex(pos2(x, line.bottom() - 1.0), color);
+            if k > 0 {
+                let i = k * 2;
+                mesh.add_triangle(i - 2, i - 1, i);
+                mesh.add_triangle(i - 1, i, i + 1);
+            }
+        }
+        p.add(mesh);
+    } else if is_fine {
         // Only a part of the range is in sight, so a bar from its start would say something wrong.
         p.hline(line.x_range(), mid, Stroke::new(2.0, BORDER_STRONG));
         if height > 20.0 {
@@ -201,7 +271,7 @@ pub fn rail(ui: &mut Ui, width: f32, v: f32, s: Slide, fine: bool) -> Option<Cha
 mod tests {
     use super::*;
 
-    const S: Slide = Slide { min: -5.0, max: 5.0, default: 0.0, decimals: 2, scale: Scale::Even };
+    const S: Slide = Slide { min: -5.0, max: 5.0, default: 0.0, decimals: 2, scale: Scale::Even, bar: Bar::None };
 
     /// Runs frames of input over a slider that fills the top of the window. Returns its value after each.
     fn play(start: f32, s: Slide, fine: bool, steps: &[(f32, bool, bool)]) -> Vec<f32> {
@@ -271,6 +341,47 @@ mod tests {
     }
 
     #[test]
+    fn a_number_never_makes_the_row_wider() {
+        let ranges = [
+            Slide { min: -100.0, max: 100.0, decimals: 4, ..S },
+            Slide { min: -1000.0, max: 1000.0, decimals: 0, ..S },
+            Slide { min: -1e6, max: 1e6, decimals: 4, ..S },
+            Slide { min: 3.0, max: 3.0, ..S },
+        ];
+        let ctx = egui::Context::default();
+        crate::application::ui::theme::apply(&ctx);
+        for s in ranges {
+            for (room, fine) in [(230.0, false), (230.0, true), (400.0, false), (400.0, true)] {
+                let mut seen = vec![];
+                for v in [s.min, s.min + 0.1 * (s.max - s.min), s.max] {
+                    for _ in 0..2 {
+                        let _ = ctx.run_ui(Default::default(), |ui| {
+                            ui.set_max_width(room);
+                            let key = Id::unique("test");
+                            ui.data_mut(|d| d.insert_temp(key.with("fine"), fine));
+                            let r = ui.scope(|ui| slider(ui, key, "value     ", v, s)).response.rect;
+                            seen.push(r.width());
+                        });
+                    }
+                }
+                assert!(seen.iter().all(|w| *w <= room + 0.5 && (w - seen[1]).abs() < 0.5), "{room} {seen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_past_an_end_stops_there() {
+        for s in
+            [S, Slide { min: -100.0, max: 100.0, decimals: 4, ..S }, Slide { min: 0.0, max: 9.0, decimals: 0, ..S }]
+        {
+            let steps = [(0.5, false), (0.5, true), (1.0, true), (3.0, true), (-2.0, true), (0.0, true), (0.5, true)];
+            let v = play((s.min + s.max) / 2.0, s, false, &steps.map(|(place, down)| (x(place), down, false)));
+            assert_eq!(v[2..6], [s.max, s.max, s.min, s.min], "the whole range from the start, and no more: {v:?}");
+            assert!((v[6] - (s.min + s.max) / 2.0).abs() <= 0.5, "{v:?}");
+        }
+    }
+
+    #[test]
     fn a_double_click_resets() {
         let at = x(0.6);
         let press = [(at, false, false), (at, true, false), (at, false, false), (at, true, false), (at, false, false)];
@@ -286,5 +397,18 @@ mod tests {
                 assert!((scale.place(v, 0.0, 50.0) - t).abs() < 1e-4, "{scale:?} {t} {v}");
             }
         }
+    }
+
+    #[test]
+    fn a_hue_slider_has_red_in_the_middle_and_cyan_at_the_ends() {
+        let s = Scale::Hue;
+        assert_eq!([0.0, 90.0, 180.0, 270.0].map(|v| s.place(v, 0.0, 360.0)), [0.5, 0.75, 0.0, 0.25]);
+        assert_eq!([0.0, 0.25, 0.5, 0.75, 1.0].map(|t| s.value(t, 0.0, 360.0)), [180.0, 270.0, 0.0, 90.0, 180.0]);
+        // Fine control around red goes on across 0.
+        let h = Slide { min: 0.0, max: 360.0, default: 0.0, decimals: 0, scale: s, bar: Bar::Hue(0.0) };
+        let [a, b] = h.window(h.place(0.0));
+        assert_eq!([h.value(a, true), h.value(0.5, true), h.value(b, true)], [342.0, 0.0, 18.0]);
+        let red = h.bar.at(0.0, 0.5).unwrap();
+        assert!(red.r() > red.g() && red.g() == red.b(), "{red:?}");
     }
 }

@@ -24,6 +24,20 @@ impl Op {
 }
 
 /// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
+fn histogram(tops: impl Iterator<Item = f32>, all: &[f32]) -> Histogram {
+    let top = tops.fold(1.0f32, f32::max);
+    let mut bins = vec![0u32; 256];
+    for v in all.iter().filter(|v| v.is_finite()) {
+        bins[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
+    }
+    Histogram { bins, top }
+}
+
+/// The halvings after which an image is small enough for a histogram. A thousand pixels say enough.
+pub(super) fn small_level(size: [u32; 2]) -> u32 {
+    (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6)
+}
+
 pub(super) fn in_runs(kind: Kind) -> bool {
     matches!(kind.spec().work, Work::Pixel(_) | Work::Layers(..) | Work::StarNet(_))
 }
@@ -370,7 +384,7 @@ impl<'a> Cooker<'a> {
         let m = [0, 1].map(|r| [0, 1].map(|c| w.m[r][c] * k[r] * l[c]));
         let t = [0, 1].map(|r| w.t[r] * k[r]);
         // A halved image does not line up with whole pixels any more.
-        let sampling = if self.level > 0 && w.sampling == SAMPLING.len() - 1 { 2 } else { w.sampling };
+        let sampling = if self.level > 0 && w.sampling == crate::application::spec::NEAREST { 2 } else { w.sampling };
         let shrink = (m[0][0].hypot(m[1][0])).max(m[0][1].hypot(m[1][1])).max(1.0);
         let shrink = if shrink < 1.001 { 1.0 } else { shrink };
         let support = Warp { sampling, ..w }.support(shrink);
@@ -400,9 +414,9 @@ impl<'a> Cooker<'a> {
     /// The full size of a node's result. Loads the files above it, but cooks nothing.
     pub(super) fn size(&mut self, doc: &Doc, id: NodeId) -> Cook<[u32; 2]> {
         let Some((doc, id, node)) = resolve(doc, id) else { return Ok([1; 2]) };
-        if node.kind == Kind::Read {
+        if node.kind.reads() {
             let key = self.keys.key(doc, id);
-            return Ok(self.load(key, node.path(), id)?.full);
+            return Ok(self.load(key, node.path(), node.bayer(), id)?.full);
         }
         let Some(input) = node.inputs.first().copied().flatten() else { return Ok([1; 2]) };
         let size = self.size(doc, input)?;
@@ -446,8 +460,8 @@ impl<'a> Cooker<'a> {
             return Err(Fail::Node(shown, "an input is not connected".into()));
         };
         let key = self.keys.key(doc, id);
-        if node.kind == Kind::Read {
-            let img = self.load(key, node.path(), id)?;
+        if node.kind.reads() {
+            let img = self.load(key, node.path(), node.bayer(), id)?;
             return Ok(self.reduced(img));
         }
         let own_key = at_level(key, self.level);
@@ -482,6 +496,9 @@ impl<'a> Cooker<'a> {
         let mut warp = None;
         if let Work::Geometry(f) = work {
             let full = self.size(doc, input)?;
+            if node.kind == crate::nodes::Kind::Resample {
+                self.keep_fit(Keys::of(doc, first), crate::nodes::geometry::resample::note(node, full));
+            }
             let (part, args, to) = self.warp(f(node, full), full, area);
             need = part;
             warp = Some((args, full, to));
@@ -672,7 +689,9 @@ impl<'a> Cooker<'a> {
             size: src.size,
             ..Default::default()
         };
-        let result = self.output(id, src, c, area)?;
+        // A node that always makes colors writes three channels at the end, whatever it gets.
+        let out = if matches!(node.kind.spec().channels, crate::application::spec::Channels::Three) { 3 } else { c };
+        let result = self.output(id, src, out, area)?;
         let mut last_use = vec![0; passes.len() + 1];
         for (i, p) in passes.iter().enumerate() {
             p.with.iter().chain([&p.from]).for_each(|k| last_use[*k] = i);
@@ -688,7 +707,11 @@ impl<'a> Cooker<'a> {
                 (Some(tex), pic)
             };
             let has_mask = (last && mask.is_some()) as u32;
-            let host = if last { Host { mix: if strip { node.mix } else { 1.0 }, has_mask, ..plain } } else { plain };
+            let host = if last {
+                Host { mix: if strip { node.mix } else { 1.0 }, has_mask, channels: out, ..plain }
+            } else {
+                plain
+            };
             let mut extra = vec![Some(src.pic()), mask.clone().filter(|_| last)];
             extra.extend(p.with.iter().map(|k| Some(images[*k].1.clone())));
             let from = images[p.from].1.clone();
@@ -836,7 +859,7 @@ impl<'a> Cooker<'a> {
                 use std::hash::{DefaultHasher, Hash, Hasher};
                 let mut h = DefaultHasher::new();
                 ("starnet", &r.path, stat(&r.path)).hash(&mut h);
-                let starless = self.load(h.finish(), &r.path, id)?;
+                let starless = self.load(h.finish(), &r.path, 0, id)?;
                 if starless.full != src.full {
                     return fail("the StarNet result is for an image of another size. Press RUN again".into());
                 }
@@ -977,7 +1000,7 @@ impl<'a> Cooker<'a> {
     }
 
     /// Loads a file, always at full size and with mips.
-    pub(super) fn load(&mut self, key: u64, path: &Path, id: NodeId) -> Cook<Arc<Img>> {
+    pub(super) fn load(&mut self, key: u64, path: &Path, bayer: usize, id: NodeId) -> Cook<Arc<Img>> {
         if let Some(img) = self.shared.cache.lock().unwrap().get(key) {
             return Ok(img);
         }
@@ -991,7 +1014,7 @@ impl<'a> Cooker<'a> {
             if stopped() { Err("cancelled".to_owned()) } else { Ok(()) }
         };
         let fail = |e: String| if stopped() { Fail::Cancelled } else { Fail::Node(id, e) };
-        let planes = image_io::read(path, &|f| step(f * 0.7)).map_err(fail)?;
+        let planes = image_io::debayer(image_io::read(path, &|f| step(f * 0.7)).map_err(fail)?, bayer);
         let n = planes.data.len() as u32;
         let tex = self.room(planes.size, n, Area::ALL, id)?.0;
         let gpu = &self.shared.gpu;
@@ -1118,37 +1141,36 @@ impl<'a> Cooker<'a> {
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         });
         stats.iter_mut().zip(top).for_each(|(s, t)| s.max = t);
-        let top = stats.iter().fold(1.0f32, |a, s| a.max(s.max));
-        let mut histogram = vec![0u32; 256];
-        for v in all.iter().filter(|v| v.is_finite()) {
-            histogram[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
-        }
-        Ok(Summary { stats, histogram })
+        let histogram = histogram(stats.iter().map(|s| s.max), &all);
+        Ok(Summary { stats, histogram, small: small(&all, size) })
+    }
+
+    /// Only what the scopes show, for a drag.
+    pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<(Histogram, Arc<Small>)> {
+        let (top, all, size) = self.samples(img)?;
+        Ok((histogram(top.into_iter().take(img.channels as usize), &all), small(&all, size)))
     }
 
     pub(super) fn plot(&mut self, doc: &Doc, id: NodeId) -> Cook<Plot> {
         let size = self.size(doc, id)?;
         // A thousand pixels say enough.
-        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6);
+        self.level = small_level(size);
         self.timed = false;
         self.count(doc, &[id]);
         let img = self.cook_part(doc, id, Area::ALL)?;
         let (_, all, [w, h]) = self.samples(&img)?;
         let channels: Vec<&[f32]> = all.chunks_exact(w * h).collect();
-        let bins = channels.iter().map(|c| {
-            let mut bins = vec![0u32; 4096];
-            let inside = c.iter().filter(|v| (0.0..=1.0).contains(*v));
-            inside.for_each(|v| bins[((v * 4096.0) as usize).min(4095)] += 1);
-            bins
-        });
-        let bins = bins.collect();
+        let tones = channels.iter().map(|c| crate::application::math::Tones::of(c)).collect();
+        let every = (w * h).div_ceil(20_000) | 1;
+        let color = channels.len() >= 3;
+        let some = (0..w * h).step_by(every).filter(|_| color).map(|i| [0, 1, 2].map(|c| channels[c][i])).collect();
         let step = w.max(h).div_ceil(512);
         let places = (0..h).step_by(step).flat_map(|y| (0..w).step_by(step).map(move |x| y * w + x));
         let places: Vec<usize> = places.collect();
         // Linear data gets its middle value to a quarter, as the viewer does.
-        let mut some: Vec<f32> = places.iter().flat_map(|i| channels.iter().map(move |c| c[*i])).collect();
-        some.retain(|v| v.is_finite());
-        let mid = median(&mut some).clamp(1e-4, 0.25) as f64;
+        let mut seen: Vec<f32> = places.iter().flat_map(|i| channels.iter().map(move |c| c[*i])).collect();
+        seen.retain(|v| v.is_finite());
+        let mid = median(&mut seen).clamp(1e-4, 0.25) as f64;
         let midtones = mid * (1.0 - 0.25) / (mid * (1.0 - 2.0 * 0.25) + 0.25);
         let t = Mtf { shadows: 0.0, midtones, highlights: 1.0 };
         let shade = |v: f32| if v.is_finite() { (t.at(v as f64).clamp(0.0, 1.0) * 255.0) as u8 } else { 0 };
@@ -1157,7 +1179,7 @@ impl<'a> Cooker<'a> {
             egui::Color32::from_rgb(r, g, b)
         };
         let picture = egui::ColorImage::new([w.div_ceil(step), h.div_ceil(step)], places.iter().map(pixel).collect());
-        Ok(Plot { bins, picture, size })
+        Ok(Plot { tones, some, picture, size })
     }
 
     /// A picture for the filmstrip, from a cook at a small size.
@@ -1234,6 +1256,18 @@ pub(super) fn slot(buffer: &wgpu::Buffer, size: usize) -> wgpu::BindingResource<
     wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size })
 }
 
+/// An image, with its reference and the mask over it.
+type Shown = (Arc<Img>, [Option<Arc<Img>>; 2]);
+
+/// Evenly spaced samples, few enough to draw again for each move of a drag.
+fn small(all: &[f32], [w, h]: [usize; 2]) -> Arc<Small> {
+    let [dx, dy] = [w.div_ceil(400).max(1), h.div_ceil(260).max(1)];
+    let rows =
+        |plane: &[f32]| (0..h).step_by(dy).flat_map(|y| plane[y * w..][..w].iter().step_by(dx).copied()).collect();
+    let channels = if w * h == 0 { vec![] } else { all.chunks_exact(w * h).map(rows).collect() };
+    Arc::new(Small { size: [w.div_ceil(dx), h.div_ceil(dy)], channels })
+}
+
 /// A file's identity: rewriting it changes the key, so the old pixels are not reused.
 pub(super) fn stat(path: &Path) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1245,26 +1279,32 @@ pub(super) fn stat(path: &Path) -> u64 {
 }
 
 impl Cooker<'_> {
-    /// The requested image and its reference, ready for the viewer. The reference is usually
-    /// upstream, so by then it is in the cache.
-    pub(super) fn pair(&mut self, req: &Request, area: Area) -> Cook<(Arc<Img>, Option<Arc<Img>>)> {
-        let wanted: Vec<NodeId> = [req.target].into_iter().chain(req.reference).collect();
+    /// The requested image, and its reference and the mask over it, ready for the viewer. Those are usually
+    /// upstream, so by then they are in the cache.
+    pub(super) fn pair(&mut self, req: &Request, area: Area) -> Cook<Shown> {
+        let wanted: Vec<NodeId> = req.nodes().collect();
         self.count(&req.doc, &wanted);
-        let mut images = vec![];
-        for id in wanted {
-            let img = self.cook_part(&req.doc, id, area)?;
-            if area == Area::ALL {
-                self.mips(id, &img)?;
-            } else {
-                // The viewer shows a part at its own size only, so that needs no smaller versions.
-                self.held.push(img.clone());
-                self.flush(2)?;
-            }
-            images.push(img);
-        }
+        let first = self.ready(req, req.target, area)?;
         // Two images of different sizes cannot lie on top of each other.
-        let reference = if images.len() > 1 { images.pop() } else { None }.filter(|r| r.full == images[0].full);
-        Ok((images.remove(0), reference))
+        let fits = |i: &Arc<Img>| i.full == first.full;
+        let reference = req.reference.map(|r| self.ready(req, r, area)).transpose()?.filter(fits);
+        let mask = match req.mask.map(|m| self.ready(req, m, area)).transpose() {
+            Err(Fail::Node(..)) => None, // without its mask, the image still shows
+            mask => mask?.filter(fits),
+        };
+        Ok((first, [reference, mask]))
+    }
+
+    fn ready(&mut self, req: &Request, id: NodeId, area: Area) -> Cook<Arc<Img>> {
+        let img = self.cook_part(&req.doc, id, area)?;
+        if area == Area::ALL {
+            self.mips(id, &img)?;
+        } else {
+            // The viewer shows a part at its own size only, so that needs no smaller versions.
+            self.held.push(img.clone());
+            self.flush(2)?;
+        }
+        Ok(img)
     }
 
     /// The stars to draw over the image.

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WHITE BALANCE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>WHITE BALANCE</h1>
+<p>Makes the image warmer or cooler, and corrects green or magenta casts.</p>
+<dl>
+<dt>Console name</dt><dd><code>white_balance</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Colors</dt><dd>Works on colors: a mono image goes through unchanged.</dd>
+<dt>Search words</dt><dd>temperature tint color cast</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>temperature</code></td><td>-100.0 to 100.0, default 0.0</td></tr>
+<tr><td><code>tint</code></td><td>-100.0 to 100.0, default 0.0</td></tr>
+<tr><td><code>red</code></td><td>0.250 to 3.000, default 1.000</td></tr>
+<tr><td><code>green</code></td><td>0.250 to 3.000, default 1.000</td></tr>
+<tr><td><code>blue</code></td><td>0.250 to 3.000, default 1.000</td></tr>
+</table>
+<nav class="steps"><a href="dehaze.html">← DEHAZE</a><a class="next" href="saturation.html">SATURATION →</a></nav>
+</body>
+</html>

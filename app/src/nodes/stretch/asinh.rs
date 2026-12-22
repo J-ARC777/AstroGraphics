@@ -55,10 +55,12 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 ";
 
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let a = Area::tone(ui, behind, 0);
     let (stretch, black) = (n.float(0), n.float(1));
     let of = |stretch: f32, x: f32| asinh(stretch as f64, ((x - black) / (1.0 - black)) as f64) as f32;
     let f = |x: f32| of(stretch, x);
+    let each = |_: usize, v: f32| f(v);
+    let live = if n.choice(2) == 0 { Live::Ratio(&f, black) } else { Live::Each(&each) };
+    let a = Area::tone(ui, n, behind, 0, live);
     a.curve(&f);
     a.readout(&f);
     // One place on the curve to pull up and down, always in sight.

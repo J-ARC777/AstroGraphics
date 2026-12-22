@@ -76,7 +76,9 @@ fn curve(s: [f32; EACH]) -> impl Fn(f32) -> f32 {
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
     let changed = [0, 1, 2, 3].map(|c| of(n, c) != PLAIN);
     let now = channels(ui, changed, behind);
-    let a = Area::tone(ui, behind, now);
+    let sets = [0, 1, 2, 3].map(|c| curve(of(n, c)));
+    let live = |c: usize, v| if c == 0 { sets[0](v) } else { sets[c](sets[0](v)) };
+    let a = Area::tone(ui, n, behind, now, Live::Each(&live));
     for c in (0..4).filter(|c| *c != now && changed[*c]) {
         a.faint(&curve(of(n, c)), c);
     }

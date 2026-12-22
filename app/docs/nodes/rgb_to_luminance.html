@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RGB TO LUMINANCE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-channel.html">CHANNEL</a></nav>
+<h1>RGB TO LUMINANCE</h1>
+<p>Makes a mono image from the brightness of a color image, with the weights you choose.</p>
+<dl>
+<dt>Console name</dt><dd><code>rgb_to_luminance</code></dd>
+<dt>In</dt><dd>image</dd>
+<dt>Out</dt><dd>image, mono</dd>
+<dt>Search words</dt><dd>luma grey gray average mono convert maximum</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>type</code></td><td>Luminance Weighted / Average / Custom / Maximum; default luminance weighted</td></tr>
+<tr><td><code>red</code></td><td>-2.0000 to 2.0000, default 0.2126</td></tr>
+<tr><td><code>green</code></td><td>-2.0000 to 2.0000, default 0.7152</td></tr>
+<tr><td><code>blue</code></td><td>-2.0000 to 2.0000, default 0.0722</td></tr>
+</table>
+<nav class="steps"><a href="channel_extract.html">← CHANNEL EXTRACT</a><a class="next" href="channel_bind.html">CHANNEL BIND →</a></nav>
+</body>
+</html>

@@ -1,8 +1,8 @@
 //! `--play script.txt`: feeds scripted mouse and key input to the real app, for checking the UI.
 //!
-//! One step per line, in points: `click x y [shift]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `rdrag`, `move x y`,
+//! One step per line, in points: `click x y [shift | alt]`, `rclick x y`, `drag x0 y0 x1 y1 [shift]`, `rdrag`, `move x y`,
 //! `hold x0 y0 x1 y1` and `release x y` (a drag in two parts), `wheel x y points`,
-//! `key Z [ctrl] [shift]`, `down Z`, `up Z`, `wait` (some frames more), `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
+//! `key Z [ctrl] [shift]`, `down Z` (again: the key repeats), `up Z`, `wait` (some frames more), `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
 //! Repeat the option to play several scripts, or one many times: each starts afresh in the same window.
 use std::collections::VecDeque;
@@ -41,7 +41,11 @@ impl Play {
             let words: Vec<&str> = line.split_whitespace().collect();
             let at = |i: usize| -> Pos2 { pos2(words[i].parse().unwrap(), words[i + 1].parse().unwrap()) };
             let moved = |p| Act::Input(vec![Event::PointerMoved(p)]);
-            let modifiers = if words.last() == Some(&"shift") { Modifiers::SHIFT } else { Modifiers::NONE };
+            let modifiers = match words.last() {
+                Some(&"shift") => Modifiers::SHIFT,
+                Some(&"alt") => Modifiers::ALT,
+                _ => Modifiers::NONE,
+            };
             let button = |pos, button, pressed| {
                 let click = Event::PointerButton { pos, button, pressed, modifiers };
                 Act::Input(vec![Event::ModifiersChanged(modifiers), click])

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAYER MERGE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-channel.html">CHANNEL</a></nav>
+<h1>LAYER MERGE</h1>
+<p>Stacks layers on a base image: B lies over A, C over both. Each row has a blend mode, opacity and mask. Color takes the color of the layer and the brightness of what is below it.</p>
+<dl>
+<dt>Console name</dt><dd><code>layer_merge</code></dd>
+<dt>In</dt><dd>image, one image and mask more for each row</dd>
+<dt>Out</dt><dd>image, with as many channels as its widest input</dd>
+<dt>Rows</dt><dd>The parameters repeat for every row; ADD ROW adds one.</dd>
+<dt>Search words</dt><dd>layer blend merge composite screen add multiply layers</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>mode</code></td><td>Normal / Add / Subtract / Multiply / Screen / Overlay / Lighten / Darken / Difference / Color; default normal</td></tr>
+<tr><td><code>opacity</code></td><td>0.00 to 1.00, default 1.00</td></tr>
+</table>
+<nav class="steps"><a href="constant.html">← CONSTANT</a><a class="next" href="channel_extract.html">CHANNEL EXTRACT →</a></nav>
+</body>
+</html>

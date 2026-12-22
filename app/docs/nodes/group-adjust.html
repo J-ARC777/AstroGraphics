@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADJUST · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a></nav>
+<h1>ADJUST</h1>
+<ul class="nodes">
+<li><a href="exposure.html">EXPOSURE</a> <span>Brightens or darkens in stops, shifts the black level, and sets gamma.</span></li>
+<li><a href="curves.html">CURVES</a> <span>Maps values through smooth curves: one for all channels, then one for each.</span></li>
+<li><a href="pixel_math.html">PIXEL MATH</a> <span>Computes each pixel from a formula that can read up to three images.</span></li>
+<li><a href="levels.html">LEVELS</a> <span>Sets black, white and middle brightness, and the range to put out, for all channels and for each.</span></li>
+<li><a href="shadows_highlights.html">SHADOWS HIGHLIGHTS</a> <span>Lifts shadows and holds back highlights, and keeps local contrast.</span></li>
+<li><a href="local_contrast.html">LOCAL CONTRAST</a> <span>Strengthens or softens structures of about this size.</span></li>
+<li><a href="clahe.html">CLAHE</a> <span>Spreads out the brightness of each part of the image by itself, with a limit on how much contrast it adds (contrast limited adaptive histogram equalization).</span></li>
+<li><a href="hdr_multiscale.html">HDR MULTISCALE</a> <span>Brings bright areas larger than the radius down, such as the core of a nebula, and keeps the detail in them.</span></li>
+<li><a href="dehaze.html">DEHAZE</a> <span>Takes off a veil of light: what even the darkest places nearby have.</span></li>
+<li><a href="white_balance.html">WHITE BALANCE</a> <span>Makes the image warmer or cooler, and corrects green or magenta casts.</span></li>
+<li><a href="saturation.html">SATURATION</a> <span>Makes colors stronger or weaker.</span></li>
+<li><a href="hsl.html">HSL</a> <span>Changes hue, saturation and lightness, of all colors or of one group of them.</span></li>
+<li><a href="hue_curves.html">HUE CURVES</a> <span>Changes hue, saturation and lightness of single colors with curves over the hue.</span></li>
+<li><a href="color_balance.html">COLOR BALANCE</a> <span>Colors shadows, midtones and highlights with one wheel each.</span></li>
+<li><a href="scnr.html">SCNR</a> <span>Subtractive Chromatic Noise Reduction: removes a green or magenta cast.</span></li>
+<li><a href="selective_color.html">SELECTIVE COLOR</a> <span>Adds or takes away cyan, magenta, yellow and black in one group of colors at a time: reds to magentas, and whites, neutrals and blacks.</span></li>
+<li><a href="unpurple.html">UNPURPLE</a> <span>Takes the purple or blue halos off bright stars, which lenses make.</span></li>
+<li><a href="calibrate.html">CALIBRATE</a> <span>Takes a master dark off a light frame and divides it by a master flat, for one image; stacking is not part of it.</span></li>
+<li><a href="black_and_white.html">BLACK AND WHITE</a> <span>Turns color into grey, with a weight for each channel.</span></li>
+<li><a href="invert.html">INVERT</a> <span>Turns the image into its negative.</span></li>
+<li><a href="gradient_map.html">GRADIENT MAP</a> <span>Colors the image by its brightness, from the shadow color to the highlight color.</span></li>
+<li><a href="lut.html">LUT</a> <span>Changes colors as a lookup table in a .cube file says, 1D or 3D, such as a film look.</span></li>
+<li><a href="background_extract.html">BACKGROUND EXTRACT</a> <span>Fits a smooth sky to dark places in the image and takes it off.</span></li>
+<li><a href="background_neutral.html">BACKGROUND NEUTRAL</a> <span>Makes the sky grey by shifting the channels to one level.</span></li>
+<li><a href="vignette.html">VIGNETTE</a> <span>Darkens or brightens the edges, also to correct a lens.</span></li>
+<li><a href="lens_profile.html">LENS PROFILE</a> <span>Corrects barrel and pincushion distortion with the numbers of a lens profile (k1, k2), counted from the middle to the corner.</span></li>
+<li><a href="chromatic_aberration.html">CHROMATIC ABERRATION</a> <span>Moves red and blue towards or away from the middle, so that colored fringes at the edges meet.</span></li>
+<li><a href="retouch.html">RETOUCH</a> <span>Covers spots, such as dust, a satellite trail or a hot pixel, with pixels from another place.</span></li>
+<li><a href="bit_depth.html">BIT DEPTH</a> <span>Converts to 8, 16 or 32 bits, to write deep images to files of fewer bits.</span></li>
+<li><a href="threshold.html">THRESHOLD</a> <span>Leaves only a few steps of brightness.</span></li>
+<li><a href="relight.html">RELIGHT</a> <span>Lights the image from a direction, over the surface of a normal map (from <a href="normal_map.html">NORMAL MAP</a>).</span></li>
+</ul>
+</body>
+</html>

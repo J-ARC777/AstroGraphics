@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>COSMETIC CORRECTION · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-noise.html">NOISE</a></nav>
+<h1>COSMETIC CORRECTION</h1>
+<p>Replaces hot and cold pixels with the middle of their eight neighbors, and leaves every other pixel as it is, unlike <a href="median.html">MEDIAN</a>. A pixel counts as hot when it is brighter than that middle by more than hot times the noise, and cold likewise. 0 turns either off. It measures the noise by itself.</p>
+<dl>
+<dt>Console name</dt><dd><code>cosmetic_correction</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>hot pixels cold dead defect outlier clean</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>hot</code></td><td>0.0 to 30.0, default 8.0</td></tr>
+<tr><td><code>cold</code></td><td>0.0 to 30.0, default 8.0</td></tr>
+</table>
+<nav class="steps"><a href="banding_reduction.html">← BANDING REDUCTION</a><a class="next" href="noise_reduction.html">NOISE REDUCTION →</a></nav>
+</body>
+</html>

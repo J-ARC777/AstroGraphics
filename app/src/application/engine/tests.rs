@@ -346,7 +346,7 @@ fn a_reference_comes_with_every_image() {
     let d = open(&f);
     for (i, fresh) in [(0, true), (1, false)] {
         let d = with(&d, &[set(1, 0, Value::Float(i as f32 + 0.5))]);
-        e.view(Arc::new(d), 4, Some(1), None, fresh);
+        e.view(Arc::new(d), 4, Some(1), None, None, fresh);
         let mut images = 0;
         loop {
             match next(&e, Duration::from_secs(20)) {
@@ -555,7 +555,7 @@ fn what_is_in_sight_comes_first_and_sharp() {
     let d = busy(&f);
     let want = bits(&render(&engine(2 << 30), &d, 5).unwrap());
     let e = engine(2 << 30);
-    e.view(Arc::new(with(&d, &[set(1, 0, Value::Float(0.5))])), 5, None, None, true);
+    e.view(Arc::new(with(&d, &[set(1, 0, Value::Float(0.5))])), 5, None, None, None, true);
     let Msg::Image { part: None, .. } = next(&e, LONG) else { panic!("the first image is always whole") };
     let read = |img: &Arc<Img>| {
         let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
@@ -564,7 +564,7 @@ fn what_is_in_sight_comes_first_and_sharp() {
     e.look(Look { part: [0.5, 0.25, 0.75, 0.5], zoom: 1.0 });
     for (stops, same) in [(0.9, false), (0.7, true)] {
         let doc = with(&d, &[set(1, 0, Value::Float(stops))]);
-        e.view(Arc::new(doc.clone()), 5, Some(3), None, false);
+        e.view(Arc::new(doc.clone()), 5, Some(3), None, None, false);
         let Msg::Image { img, part: Some(part), reference: Some(r), .. } = next(&e, LONG) else { panic!("no part") };
         assert_eq!((img.reduced, r.reduced), (0, 0), "one to one shows real pixels");
         assert!(part[0] <= 0.5 && part[1] <= 0.25 && part[2] >= 0.75 && part[3] >= 0.5, "{part:?}");
@@ -573,6 +573,9 @@ fn what_is_in_sight_comes_first_and_sharp() {
         if same {
             same_part(&got, &img, &want, Area { at: [1500, 500], to: [2250, 1000] });
         }
+        // The histogram is that of the whole image, not of the part.
+        let Msg::Scope { histogram, .. } = next(&e, LONG) else { panic!("a histogram must follow") };
+        assert!(histogram.bins.iter().sum::<u32>() > 300_000);
         let Msg::Image { img, part: None, .. } = next(&e, LONG) else { panic!("the whole image must follow") };
         assert_eq!(bits(&read(&img)) == want, same);
         let Msg::Summary { .. } = next(&e, LONG) else { panic!("statistics come last") };
@@ -664,18 +667,18 @@ fn a_drag_keeps_updating_and_ends_on_the_last_value() {
     let (f, img) = image("drag", [3000, 2000], 3);
     let e = engine(1 << 30);
     let d = open(&f);
-    e.view(Arc::new(d.clone()), 1, None, None, true);
+    e.view(Arc::new(d.clone()), 1, None, None, None, true);
     let Msg::Image { img: first, summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
     assert_eq!((first.reduced, first.size), (0, [3000, 2000]));
     let max = img.data[0].iter().copied().fold(0.0, f32::max);
     assert_eq!(s.stats[0].max, max, "the maximum counts every pixel");
-    assert!((s.stats[0].median - 0.7).abs() < 0.01 && s.histogram.iter().sum::<u32>() > 500_000);
+    assert!((s.stats[0].median - 0.7).abs() < 0.01 && s.histogram.bins.iter().sum::<u32>() > 500_000);
 
     // 125 moves a second. A preview must show for most of them, although each one interrupts the cook.
     let (mut previews, mut answered) = (0, 0);
     for i in 1..=100 {
         let doc = with(&d, &[set(1, 0, Value::Float(i as f32 * 0.01))]);
-        e.view(Arc::new(doc), 1, None, Some(Instant::now()), false);
+        e.view(Arc::new(doc), 1, None, None, Some(Instant::now()), false);
         std::thread::sleep(Duration::from_millis(8));
         while let Some(m) = e.poll() {
             if let Msg::Image { img, at, .. } = m {
@@ -709,18 +712,18 @@ fn cancel_and_newer_requests_interrupt_a_slow_cook() {
         d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0 }, set(i, 0, Value::Float(99.0))]);
     }
     let d = Arc::new(d);
-    e.view(d.clone(), 0, None, None, true);
+    e.view(d.clone(), 0, None, None, None, true);
     let Msg::Image { .. } = next(&e, LONG) else { panic!("expected the source") };
 
-    e.view(d.clone(), 10, None, None, true);
+    e.view(d.clone(), 10, None, None, None, true);
     std::thread::sleep(Duration::from_millis(150));
     assert!(e.poll().is_none(), "the cook was meant to be slow");
     let start = Instant::now();
-    e.view(d.clone(), 0, None, None, true);
+    e.view(d.clone(), 0, None, None, None, true);
     let Msg::Image { .. } = next(&e, LONG) else { panic!("expected the source again") };
     let newer = start.elapsed();
 
-    e.view(d.clone(), 10, None, None, true);
+    e.view(d.clone(), 10, None, None, None, true);
     std::thread::sleep(Duration::from_millis(150));
     let start = Instant::now();
     e.cancel();
@@ -753,6 +756,52 @@ fn exports_are_identical_and_never_overwrite_a_source() {
     let Msg::Failed { node: 5, text, export: true } = next(&e, LONG) else { panic!("expected a refusal") };
     assert!(text.contains("no folder"), "{text}");
     assert_eq!(std::fs::read(&f.0).unwrap(), before);
+}
+
+#[test]
+fn a_sequence_is_exported_image_by_image() {
+    let folder = std::env::temp_dir().join(format!("astrographics-{}-frames", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut files = vec![];
+    for i in 1..=4 {
+        let (f, _) = image(&format!("frame-{i}"), [40 + i, 30], 1);
+        files.push(folder.join(format!("l_{i}.tif")));
+        std::fs::copy(&f.0, files.last().unwrap()).unwrap();
+    }
+    std::fs::write(&files[1], "not an image").unwrap();
+    let e = engine(1 << 30);
+    let start =
+        with(&Doc::starter(), &[Edit::Sequence(files[0].clone(), None), set(5, 0, Value::Path(folder.join("out")))]);
+    let ids = |d: &Doc| crate::application::graph::doc::sequences(&d.flat().0, 5);
+    let id = ids(&start).unwrap()[0];
+    let turns = || files.iter().map(|f| vec![(id, f.clone())]).collect::<Vec<_>>();
+    // Each image is what a Read File node with it gives, and the one that cannot be read stops nothing.
+    e.export_all(Arc::new(start.flat().0), 5, turns(), 7);
+    let Msg::Skipped { file, .. } = next(&e, LONG) else { panic!("expected a file that cannot be read") };
+    assert_eq!(file, files[1]);
+    let Msg::Swept { node: 5, key: 7, written: 3, count: 4, stopped: false, .. } = next(&e, LONG) else {
+        panic!("expected the end")
+    };
+    assert!(e.status().sweep.is_none() && e.status().queue.is_empty());
+    for i in [0, 2, 3] {
+        let one = with(&Doc::starter(), &[set(0, 0, Value::Path(files[i].clone()))]);
+        let want = render(&e, &one, 5).unwrap();
+        let got = image_io::read(&folder.join("out").join(format!("l_{}_edit.tif", i + 1)), &|_| Ok(())).unwrap();
+        assert!(got.size == want.size && got.data == want.data, "image {i}");
+    }
+    // A name of one's own gets numbers.
+    let named = with(&start, &[set(5, 1, Value::Expr("m42.fits".into()))]);
+    e.export_all(Arc::new(named.flat().0), 5, turns()[2..].to_vec(), 7);
+    let Msg::Swept { written: 2, .. } = next(&e, LONG) else { panic!("expected the end") };
+    assert!(folder.join("out/m42_001.fits").exists() && folder.join("out/m42_002.fits").exists());
+    // Finished pixels of one image have no place in the others.
+    let frozen = with(&start, &[Edit::Freeze(1)]);
+    assert!(ids(&frozen).unwrap_err().contains("one image"));
+    let starless = with(&start, &[Edit::Insert { kind: Kind::StarNet, after: 1 }]);
+    assert!(ids(&starless).unwrap_err().contains("one image at a time"));
+    let id = starless.last_added().unwrap();
+    assert_eq!(ids(&with(&starless, &[Edit::Bypass(id)])).unwrap().len(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -903,7 +952,7 @@ fn stars_become_points_and_a_mask() {
         &open(&f),
         &[Edit::Insert { kind: Kind::Stars, after: 0 }, Edit::Insert { kind: Kind::StarMask, after: 6 }],
     );
-    e.view(Arc::new(d.clone()), 6, None, None, true);
+    e.view(Arc::new(d.clone()), 6, None, None, None, true);
     let Msg::Image { img, stars: Some(stars), .. } = next(&e, LONG) else { panic!("expected stars") };
     assert_eq!((img.full, img.channels, stars.list.len()), (size, 3, 60), "the image itself, with its stars");
     for (x, y) in &places {
@@ -1062,7 +1111,7 @@ fn graph_cost() {
         // Until the first picture, or until the full one.
         let ask = |d: &Doc, fresh: bool, all: bool| -> f32 {
             let t = Instant::now();
-            e.view(Arc::new(d.clone()), last, None, None, fresh);
+            e.view(Arc::new(d.clone()), last, None, None, None, fresh);
             let id = e.mail.latest.load(SeqCst);
             loop {
                 match next(&e, LONG) {
@@ -1076,7 +1125,7 @@ fn graph_cost() {
                 }
             }
         };
-        e.view(Arc::new(d.clone()), 0, None, None, true);
+        e.view(Arc::new(d.clone()), 0, None, None, None, true);
         while !matches!(next(&e, LONG), Msg::Image { .. }) {}
         println!("{count} nodes: first cook {:.0} ms", ask(&d, true, true));
         let last_exposure = (count as u32 - 2) / 10 * 10 + 1;
@@ -1223,7 +1272,9 @@ fn neutral_new_nodes_change_no_bit() {
         assert!(render(&e, &d, id).unwrap().data == grey.data, "{}", kind.name());
     }
     // And with the mix at 0, nothing changes anything.
-    for k in KINDS.into_iter().filter(|k| k.has_strip() && !matches!(k, Kind::LumInsert | Kind::StarNet)) {
+    for k in
+        KINDS.into_iter().filter(|k| k.has_strip() && !matches!(k, Kind::LumInsert | Kind::StarNet | Kind::Relight))
+    {
         let (mut d, id) = only(&f, k, &[]);
         d.node_mut(id).unwrap().mix = 0.0;
         assert!(render(&e, &d, id).unwrap().data == img.data, "{}", k.name());
@@ -1436,7 +1487,7 @@ fn the_channels_are_as_foretold() {
         let (f, _) = image(&format!("foretold{channels}"), [64, 48], channels);
         let file = |_: &Path| Some(image_io::info(&f.0).unwrap().channels);
         let skip =
-            |k: &Kind| matches!(k, Kind::StarNet | Kind::Write | Kind::Read | Kind::Input | Kind::Output | Kind::Group);
+            |k: &Kind| k.reads() || matches!(k, Kind::StarNet | Kind::Write | Kind::Input | Kind::Output | Kind::Group);
         for kind in KINDS.into_iter().filter(|k| !skip(k) && k.spec().output.is_some_and(|o| o != Ty::Points)) {
             let (mut d, id) = only(&f, kind, &[]);
             let sockets = d.nodes[&id].sockets();
@@ -1469,7 +1520,7 @@ fn parts_of_every_node_are_the_same_as_in_the_whole() {
     // Those that need one image and nothing else.
     let alone = |k: &Kind| {
         let s = k.spec();
-        let more = matches!(k, Kind::StarNet | Kind::Write | Kind::Combine | Kind::LumInsert);
+        let more = matches!(k, Kind::StarNet | Kind::Write | Kind::Combine | Kind::LumInsert | Kind::Relight);
         s.inputs.first() == Some(&Ty::Image) && s.output != Some(Ty::Points) && !more
     };
     for kind in KINDS.into_iter().filter(alone) {
@@ -1526,16 +1577,130 @@ fn the_properties_get_a_histogram_and_a_picture() {
     let d = Arc::new(d);
     // An image asked for at the same time must not lose it.
     e.plot(d.clone(), id, 7);
-    e.view(d.clone(), id, None, None, true);
+    e.view(d.clone(), id, None, None, None, true);
     let plot = loop {
         if let Msg::Plot { key: 7, plot } = next(&e, LONG) {
             break plot;
         }
     };
     assert_eq!((plot.size, plot.picture.resolution()), ([300, 100], [300, 100]));
-    for (c, bins) in plot.bins.iter().enumerate() {
-        let full = (img.data[c][200] * 4096.0) as usize;
-        assert!(bins[full] == 225 * 100 && bins.iter().sum::<u32>() == 225 * 100, "values below 0 are left out");
+    for (c, tones) in plot.tones.iter().enumerate() {
+        let columns = tones.columns(&|v| v, 1.0, 64);
+        let full = (img.data[c][200] * 64.0) as usize;
+        let [here, all] = [columns[full], columns.iter().sum()];
+        assert!(
+            [here, all].iter().all(|n| (n - 225.0 * 100.0).abs() < 1.0),
+            "values below 0 are left out: {here} {all}"
+        );
+    }
+}
+
+#[test]
+fn the_result_in_the_properties_is_what_the_node_makes() {
+    let (f, _) = image("result", [400, 300], 3);
+    let e = engine(1 << 30);
+    // The properties work out the result of a node from this. It must be what the node really makes.
+    let (n, levels) = only(
+        &f,
+        Kind::Levels,
+        &[("black", F(0.1)), ("gamma", F(1.7)), ("red_white", F(0.8)), ("blue_out_white", F(0.9))],
+    );
+    let read = n.nodes[&levels].inputs[0].unwrap();
+    let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    let plot = k.plot(&n, read).unwrap();
+    let made = render(&e, &n, levels).unwrap();
+    for (c, (white, high)) in [(0.8, 1.0), (1.0, 1.0), (1.0, 0.9)].into_iter().enumerate() {
+        let curve = |v: f32| {
+            let v = (v - 0.1) / 0.9;
+            v.signum() * v.abs().powf(1.0 / 1.7) / white * high
+        };
+        let guess = plot.tones[c].columns(&curve, 1.0, 64);
+        let mut real = [0.0f32; 64];
+        for v in made.data[c].iter().filter(|v| (0.0..1.0).contains(*v)) {
+            real[(v * 64.0) as usize] += 1.0;
+        }
+        // One value per column of the image: a step of the histogram may fall on the other side of an edge.
+        let off = |i: usize| (guess[..i].iter().sum::<f32>() - real[..i].iter().sum::<f32>()).abs();
+        assert!((1..64).all(|i| off(i) <= 200.0), "channel {c}: {guess:?} {real:?}");
+        let mut all = made.data[c].clone();
+        let middle = crate::application::math::median(&mut all);
+        assert!((plot.tones[c].middle(&curve).unwrap() - middle).abs() < 0.01, "{middle}");
+    }
+}
+
+#[test]
+fn the_histogram_of_a_stretch_that_keeps_colors_is_what_it_makes() {
+    use crate::application::ui::plots::Live;
+    use crate::nodes::stretch::{asinh::asinh, ghs::Ghs};
+    let (f, _) = image("live", [400, 300], 3);
+    let e = engine(1 << 30);
+    let ghs = Ghs::new(2.0, 1.0, 0.3, 0.0, 1.0);
+    let bent = |v: f32| ghs.at(v as f64) as f32;
+    let arc = |v: f32| asinh(3.0, ((v - 0.05) / 0.95) as f64) as f32;
+    let of = [("stretch", F(2.0)), ("focus", F(1.0)), ("symmetry", F(0.3)), ("color", Value::Choice(1))];
+    for (kind, set, live) in [
+        (Kind::Ghs, &of[..], Live::Ratio(&bent, 0.0)),
+        (Kind::Asinh, &[("stretch", F(3.0)), ("black", F(0.05))][..], Live::Ratio(&arc, 0.05)),
+    ] {
+        for mix in [1.0, 0.4] {
+            let (d, id) = only(&f, kind, set);
+            let d = with(&d, &[Edit::Mix { id, value: mix }]);
+            let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+            let plot = k.plot(&d, d.nodes[&id].inputs[0].unwrap()).unwrap();
+            let (columns, middles) = live.columns(&plot.tones, &plot.some, mix, 1.0, 32);
+            let made = render(&e, &d, id).unwrap();
+            for (c, all) in made.data.iter().enumerate() {
+                let sum = columns[c].iter().sum::<f32>();
+                let inside = all.iter().filter(|v| (0.0..1.0).contains(*v)).count() as f32 / all.len() as f32;
+                assert!((sum / plot.some.len() as f32 - inside).abs() < 0.03, "{} channel {c}", kind.name());
+                for i in 1..32 {
+                    let guess = columns[c][..i].iter().sum::<f32>() / plot.some.len() as f32;
+                    let edge = i as f32 / 32.0;
+                    let real = all.iter().filter(|v| (0.0..edge).contains(*v)).count() as f32 / all.len() as f32;
+                    assert!((guess - real).abs() < 0.03, "{} channel {c} at {edge}: {guess}, {real}", kind.name());
+                }
+                let middle = crate::application::math::median(&mut all.clone());
+                assert!((middles[c].unwrap() - middle).abs() < 0.03, "{} channel {c}: {middle}", kind.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_scope_follows_a_drag() {
+    let (f, _) = image("scope", [3000, 2000], 3);
+    let e = engine(1 << 30);
+    let d = open(&f);
+    let share = |h: &[u32]| h[..128].iter().sum::<u32>() as f32 / h.iter().sum::<u32>() as f32;
+    e.view(Arc::new(d.clone()), 1, None, None, None, true);
+    let Msg::Image { summary: Some(_), .. } = next(&e, LONG) else { panic!("expected an image") };
+    let mut scopes = 0;
+    for i in 1..=100 {
+        let doc = with(&d, &[set(1, 0, Value::Float(i as f32 * -0.03))]);
+        e.view(Arc::new(doc), 1, None, None, None, false);
+        std::thread::sleep(Duration::from_millis(10));
+        while let Some(m) = e.poll() {
+            scopes += matches!(m, Msg::Scope { .. }) as u32;
+        }
+    }
+    println!("{scopes} histograms in a second");
+    assert!(scopes >= 4, "{scopes}");
+    // The last one of a drag comes before the whole image, and says the same.
+    let mut early = None;
+    let whole = loop {
+        match next(&e, LONG) {
+            Msg::Scope { histogram, .. } => early = Some(histogram),
+            Msg::Summary { summary, .. } => break summary.histogram,
+            _ => {}
+        }
+    };
+    if let Some(early) = early {
+        assert!(
+            (share(&early.bins) - share(&whole.bins)).abs() < 0.03,
+            "{} and {}",
+            share(&early.bins),
+            share(&whole.bins)
+        );
     }
 }
 
@@ -1860,6 +2025,48 @@ fn a_bypass_above_levels_gives_the_pixels_of_a_graph_without_that_node() {
 }
 
 #[test]
+fn bypass_and_back_makes_nothing_again() {
+    let (f, _) = image("bypass-hdr", [1500, 1000], 3);
+    let (mut d, hdr) = only(&f, Kind::Hdr, &[]);
+    let read = d.nodes[&hdr].inputs[0].unwrap();
+    let after = d.add(Kind::Exposure, Default::default());
+    d.node_mut(after).unwrap().inputs[0] = Some(hdr);
+    d.node_mut(after).unwrap().params[0] = F(0.5);
+    let off = with(&d, &[Edit::Bypass(hdr)]);
+    let whole = |e: &Engine, d: &Doc, id| {
+        e.view(Arc::new(d.clone()), id, None, None, None, false);
+        loop {
+            match next(e, LONG) {
+                Msg::Summary { .. } => return,
+                Msg::Failed { text, .. } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    };
+    let work = |e: &Engine, id| {
+        let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+        k.cook_part(&d, id, Area::ALL).unwrap();
+        k.flush(0).unwrap();
+        k.work
+    };
+    // Room for five images of this size.
+    let e = engine(5 * 1500 * 1000 * 16);
+    whole(&e, &d, hdr);
+    let key = Keys::new(&stat).key(&d, hdr);
+    let cost = e.shared.cache.lock().unwrap().map[&key].cost;
+    assert!(cost >= DEAR, "{cost} ms");
+    // Much else happens while it is off.
+    whole(&e, &off, read);
+    for i in 0..12 {
+        whole(&e, &with(&off, &[set(after, 0, F(i as f32 * 0.1))]), after);
+    }
+    assert!(e.shared.cache.lock().unwrap().pinned.contains(&key));
+    assert_eq!(work(&e, hdr), 0.0, "the result is still there");
+    whole(&e, &d, after);
+    assert_eq!(work(&e, after), 0.0);
+}
+
+#[test]
 fn the_color_mode_keeps_the_brightness_below_it() {
     let (f, below) = image("color-below", [64, 40], 3);
     let (g, _) = image("color-above", [64, 40], 3);
@@ -1888,4 +2095,219 @@ fn the_color_mode_keeps_the_brightness_below_it() {
         other = other.max((out.data[0][i] - below.data[0][i]).abs());
     }
     assert!(other > 0.01, "the color is another one");
+}
+
+#[test]
+fn a_mask_comes_along_with_the_image_it_lies_over() {
+    let (f, _) = image("cover", [300, 200], 3);
+    let mut d = Doc::default();
+    let read = d.add(Kind::Read, egui::pos2(0.0, 0.0));
+    let mask = d.add(Kind::Luma, egui::pos2(300.0, 0.0));
+    let small = d.add(Kind::Crop, egui::pos2(300.0, 300.0));
+    let empty = d.add(Kind::Read, egui::pos2(0.0, 300.0));
+    d.node_mut(read).unwrap().params[0] = Value::Path(f.0.clone());
+    d.node_mut(mask).unwrap().inputs[0] = Some(read);
+    d.node_mut(small).unwrap().inputs[0] = Some(read);
+    let left = d.nodes[&small].kind.spec().params.iter().position(|p| p.name == "left").unwrap();
+    d.node_mut(small).unwrap().params[left] = Value::Float(0.2);
+    let (d, e) = (Arc::new(d), engine(1 << 30));
+    let seen = |over| {
+        e.view(d.clone(), read, None, Some(over), None, true);
+        let Msg::Image { img, mask, summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
+        assert_eq!((img.full, s.small.size, s.small.channels.len()), ([300, 200], [300, 200], 3));
+        mask.map(|m| (m.full, m.channels))
+    };
+    assert_eq!(seen(mask), Some(([300, 200], 1)));
+    // One of another size, or none because of an error. The image shows all the same.
+    assert_eq!(seen(small), None);
+    assert_eq!(seen(empty), None);
+}
+
+/// Normal Map makes normals from brightness, and Relight lights the image by them.
+#[test]
+fn normals_and_light_go_together() {
+    let e = engine(1 << 30);
+    let (w, h) = (40u32, 30u32);
+    let mid = (15 * w + 20) as usize;
+    // Rises to the right in the middle, level elsewhere.
+    let (f, img) = painted("relief", [w, h], 3, |_, x, _| 0.3 + 0.01 * (x.clamp(10, 30) as f32 - 10.0));
+    let normals = |d: &mut Doc, from: NodeId| {
+        let n = d.add(Kind::NormalMap, Default::default());
+        let node = d.node_mut(n).unwrap();
+        (node.inputs[0], node.params[1]) = (Some(from), F(0.0));
+        n
+    };
+    let (mut d, map) = only(&f, Kind::NormalMap, &[("scale", F(0.0))]);
+    let got = render(&e, &d, map).unwrap();
+    assert_eq!(got.data.len(), 3);
+    // A level place faces straight out; the slope faces away from its high side, to the left.
+    assert_eq!([got.data[0][0], got.data[1][0], got.data[2][0]], [0.5, 0.5, 1.0]);
+    assert!(got.data[0][mid] < 0.5 && (got.data[1][mid] - 0.5).abs() < 1e-6, "{}", got.data[0][mid]);
+
+    let light = |d: &mut Doc, azimuth: f32, elevation: f32| {
+        let r = d.add(Kind::Relight, Default::default());
+        let n = normals(d, 0);
+        let node = d.node_mut(r).unwrap();
+        (node.inputs[0], node.inputs[2]) = (Some(0), Some(n));
+        (node.params[0], node.params[1]) = (F(azimuth), F(elevation));
+        r
+    };
+    // From straight above, the level parts keep their brightness and the slope gets a little darker.
+    let above = light(&mut d, 0.0, 90.0);
+    let out = render(&e, &d, above).unwrap();
+    let level = [0, (w - 1) as usize, mid + 15];
+    assert!(level.iter().all(|i| (0..3).all(|c| (out.data[c][*i] - img.data[c][*i]).abs() < 1e-5)));
+    assert!(out.data[0][mid] < img.data[0][mid] && out.data[0][mid] > img.data[0][mid] * 0.95);
+    let left = light(&mut d, 270.0, 30.0);
+    let out = render(&e, &d, left).unwrap();
+    assert!((out.data[0][0] - img.data[0][0]).abs() < 1e-5, "level stays");
+    assert!(out.data[0][mid] > img.data[0][mid] * 1.05, "the slope faces the light: {}", out.data[0][mid]);
+    let right = light(&mut d, 90.0, 30.0);
+    assert!(render(&e, &d, right).unwrap().data[0][mid] < img.data[0][mid] * 0.95, "and turns from this one");
+}
+
+/// Gradient Map changes smoothly as a hue moves, also where the hues come to face each other.
+#[test]
+fn the_gradient_map_never_jumps() {
+    let e = engine(1 << 30);
+    let (f, _) = painted("duotone", [4, 4], 3, |_, _, _| 0.3);
+    let color = |light: f32| {
+        let (d, id) = only(&f, Kind::GradientMap, &[("shadow_hue", F(235.0)), ("light_hue", F(light))]);
+        let out = render(&e, &d, id).unwrap();
+        [0, 1, 2].map(|c| out.data[c][5])
+    };
+    let mut last = color(30.0);
+    for step in 31..=80 {
+        let now = color(step as f32);
+        let moved = (0..3).map(|c| (now[c] - last[c]).abs()).fold(0.0, f32::max);
+        assert!(moved < 0.01, "{moved} at {step}");
+        last = now;
+    }
+}
+
+/// Resample comes down to one pixel, Area makes means, and Pixelate makes flat blocks.
+#[test]
+fn blocks_are_means_and_flat() {
+    let e = engine(1 << 30);
+    let (f, img) = painted("blocks", [32, 24], 3, |c, x, y| ((x * 7 + y * 13 + c as u32 * 5) % 17) as f32 / 17.0);
+    let (d, id) = only(&f, Kind::Resample, &[("scale", F(0.001))]);
+    assert_eq!(render(&e, &d, id).unwrap().size, [1, 1]);
+    let (d, id) = only(&f, Kind::Resample, &[("scale", F(0.25)), ("sampling", C(4))]);
+    let small = render(&e, &d, id).unwrap();
+    assert_eq!(small.size, [8, 6]);
+    let mean = |c: usize, x0: u32, y0: u32| {
+        let all: f32 = (0..4)
+            .flat_map(|y| (0..4).map(move |x| (x0 + x, y0 + y)))
+            .map(|(x, y)| img.data[c][(y * 32 + x) as usize])
+            .sum();
+        all / 16.0
+    };
+    assert!((small.data[1][8 + 3] - mean(1, 12, 4)).abs() < 1e-5, "{} {}", small.data[1][11], mean(1, 12, 4));
+    let (d, id) = only(&f, Kind::Pixelate, &[("size", F(8.0))]);
+    let out = render(&e, &d, id).unwrap();
+    for plane in &out.data {
+        for y in 0..24u32 {
+            for x in 0..32u32 {
+                let corner = plane[((y / 8 * 8) * 32 + x / 8 * 8) as usize];
+                assert!((plane[(y * 32 + x) as usize] - corner).abs() < 1e-6, "flat at {x} {y}");
+            }
+        }
+    }
+}
+
+/// Selective Color changes only its group; Unpurple only the fringe around a bright spot.
+#[test]
+fn selective_color_and_unpurple_stay_in_their_place() {
+    let e = engine(1 << 30);
+    // Left half red, right half grey.
+    let (f, _) = painted("groups", [16, 8], 3, |c, x, _| if x < 8 { [0.8, 0.1, 0.1][c] } else { 0.5 });
+    let (d, id) = only(&f, Kind::SelectiveColor, &[("reds_cyan", F(0.5))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[0][2] < 0.6, "red loses red: {}", out.data[0][2]);
+    assert!((out.data[0][12] - 0.5).abs() < 0.03, "grey keeps it: {}", out.data[0][12]);
+    // A bright spot with a purple ring, and a purple area far away.
+    let (f, _) = painted("fringe", [64, 32], 3, |c, x, y| {
+        let r = ((x as f32 - 12.0).powi(2) + (y as f32 - 16.0).powi(2)).sqrt();
+        if r < 1.5 {
+            1.0
+        } else if r < 4.0 || x > 48 {
+            [0.3, 0.1, 0.4][c]
+        } else {
+            0.05
+        }
+    });
+    let (d, id) = only(&f, Kind::Unpurple, &[]);
+    let out = render(&e, &d, id).unwrap();
+    let at = |x: u32, y: u32, c: usize| out.data[c][(y * 64 + x) as usize];
+    assert!(at(15, 16, 2) < 0.25, "the fringe loses blue: {}", at(15, 16, 2));
+    assert!((at(56, 16, 2) - 0.4).abs() < 1e-4, "far away stays: {}", at(56, 16, 2));
+}
+
+/// Cosmetic Correction fixes the hot pixel only, Transform moves, Constant fills, Star Reduction leaves large
+/// shapes, and Banding Reduction smooths steps.
+#[test]
+fn the_new_single_image_nodes_do_their_work() {
+    let e = engine(1 << 30);
+    let base = |x: u32, y: u32| 0.2 + 0.01 * ((x * 3 + y * 5) % 7) as f32;
+    let (f, img) = painted("hot", [32, 32], 3, |_, x, y| if (x, y) == (10, 12) { 1.0 } else { base(x, y) });
+    let (d, id) = only(&f, Kind::Cosmetic, &[]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[0][12 * 32 + 10] < 0.3, "hot pixel: {}", out.data[0][12 * 32 + 10]);
+    let changed = (0..32 * 32).filter(|i| (out.data[1][*i] - img.data[1][*i]).abs() > 1e-6).count();
+    assert_eq!(changed, 1, "only the hot pixel changes");
+
+    let (d, id) = only(&f, Kind::Transform, &[("x", F(0.25))]);
+    let out = render(&e, &d, id).unwrap();
+    assert_eq!(out.size, [32, 32]);
+    assert_eq!(out.data[0][12 * 32 + 18], 1.0, "moved by a quarter of the width");
+
+    let (d, id) = only(&f, Kind::Constant, &[("red", F(0.1)), ("green", F(0.2)), ("blue", F(0.3))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[2].iter().all(|v| (v - 0.3).abs() < 1e-6));
+
+    // A star on the left and a large bright square on the right.
+    let (f, _) = painted("stars", [64, 32], 3, |_, x, y| {
+        let r = ((x as f32 - 12.0).powi(2) + (y as f32 - 16.0).powi(2)).sqrt();
+        if r < 2.5 {
+            0.9
+        } else if (40..60).contains(&x) && (6..26).contains(&y) {
+            0.6
+        } else {
+            0.1
+        }
+    });
+    let (d, id) = only(&f, Kind::StarReduction, &[("amount", F(1.0))]);
+    let out = render(&e, &d, id).unwrap();
+    assert!(out.data[0][16 * 64 + 14] < 0.5, "the star's edge goes: {}", out.data[0][16 * 64 + 14]);
+    assert!((out.data[0][16 * 64 + 50] - 0.6).abs() < 1e-5, "the square stays");
+
+    // Steps of 1/255 across.
+    let (f, img) = painted("steps", [64, 16], 3, |_, x, _| 0.3 + (x / 8) as f32 / 255.0);
+    let (d, id) = only(&f, Kind::Banding, &[("dither", F(0.0))]);
+    let out = render(&e, &d, id).unwrap();
+    let jump = |p: &Vec<f32>| (1..64).map(|x| (p[8 * 64 + x] - p[8 * 64 + x - 1]).abs()).fold(0.0f32, f32::max);
+    assert!(jump(&out.data[0]) < jump(&img.data[0]) * 0.5, "{} {}", jump(&out.data[0]), jump(&img.data[0]));
+}
+
+/// Calibrate takes the dark off and divides by the flat at its level; open inputs change nothing.
+#[test]
+fn calibrate_takes_dark_and_flat() {
+    let e = engine(1 << 30);
+    let (f, _) = painted("light", [16, 8], 3, |_, x, _| 0.3 + 0.01 * x as f32);
+    let (mut d, cal) = only(&f, Kind::Calibrate, &[]);
+    assert!((render(&e, &d, cal).unwrap().data[0][5] - 0.35).abs() < 1e-6, "nothing connected");
+    let add = |d: &mut Doc, kind: Kind, params: &[(usize, Value)]| {
+        let n = d.add(kind, Default::default());
+        let node = d.node_mut(n).unwrap();
+        node.inputs[0] = Some(0);
+        params.iter().for_each(|(i, v)| node.params[*i] = v.clone());
+        n
+    };
+    let dark = add(&mut d, Kind::Constant, &[(0, F(0.05)), (1, F(0.05)), (2, F(0.05))]);
+    let flat = add(&mut d, Kind::Constant, &[(0, F(0.25)), (1, F(0.25)), (2, F(0.25))]);
+    let node = d.node_mut(cal).unwrap();
+    (node.inputs[2], node.inputs[3]) = (Some(dark), Some(flat));
+    let out = render(&e, &d, cal).unwrap();
+    // (0.35 - 0.05) / 0.25 * 0.5
+    assert!((out.data[1][5] - 0.6).abs() < 1e-5, "{}", out.data[1][5]);
 }

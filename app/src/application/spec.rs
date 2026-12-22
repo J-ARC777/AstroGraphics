@@ -7,6 +7,7 @@ use egui::{TextureHandle, Ui};
 use crate::application::engine::stars::Stars;
 use crate::application::graph::doc::{Node, plain};
 use crate::application::io::image_io::Planes;
+use crate::application::math::Tones;
 use crate::application::params::{Param, ParamKind};
 use crate::nodes::{KINDS, Kind, SPECS};
 
@@ -31,8 +32,19 @@ pub enum Ty {
 }
 
 /// Categories in the menus and the search dialog.
-pub const GROUPS: [&str; 10] =
-    ["BUFFER / IO", "ADJUST", "FILTER", "NOISE", "STRETCH", "CHANNEL", "MASK", "ANALYSIS", "DATA", "SUBGRAPHS"];
+pub const GROUPS: [&str; 11] = [
+    "BUFFER / IO",
+    "ADJUST",
+    "GEOMETRY",
+    "FILTER",
+    "NOISE",
+    "STRETCH",
+    "CHANNEL",
+    "MASK",
+    "ANALYSIS",
+    "DATA",
+    "SUBGRAPHS",
+];
 
 pub struct Spec {
     pub name: &'static str,
@@ -136,6 +148,10 @@ pub enum Work {
     Write,
     Input,
     Output,
+    /// Passes its input on, whatever that is.
+    Dot,
+    /// Only something to look at in the graph.
+    Frame,
     Group,
     Math,
     StarNet(Pixel),
@@ -269,9 +285,19 @@ impl Chain {
     }
 }
 
-pub const SAMPLING: &[&str] = &["Lanczos", "Bicubic", "Bilinear", "Nearest"];
+pub const SAMPLING: &[&str] = &["Lanczos", "Bicubic", "Bilinear", "Nearest", "Area"];
+/// The place of Nearest in [`SAMPLING`].
+pub const NEAREST: usize = 3;
 
 /// Where the pixels of an image come from: `at = m * p + t`, in pixels of the full images.
+/// The longest side of an image that the GPU can hold, from the device once it is there.
+pub static GPU_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16384);
+
+/// The same, as a number.
+pub fn gpu_limit() -> u32 {
+    GPU_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Warp {
     pub size: [u32; 2],
     pub m: [[f32; 2]; 2],
@@ -288,6 +314,7 @@ impl Warp {
             0 => 3.0 * widen,
             1 => 2.0 * widen,
             2 => widen,
+            4 => 0.5 * widen,
             _ => 0.0,
         }
     }
@@ -305,8 +332,10 @@ pub struct Panel {
 
 /// What the node gets as its input.
 pub struct Behind {
-    /// For each channel, even steps from 0 to 1.
-    pub bins: Vec<Vec<u32>>,
+    /// For each channel, to see what a curve makes of it.
+    pub tones: Vec<Tones>,
+    /// Some pixels of a color image.
+    pub some: Vec<[f32; 3]>,
     pub picture: TextureHandle,
     /// The whole image, in pixels.
     pub size: [u32; 2],
@@ -348,6 +377,11 @@ impl Kind {
         self.spec().params
     }
 
+    /// Its image comes from a file.
+    pub fn reads(self) -> bool {
+        matches!(self.spec().work, Work::Read)
+    }
+
     /// The result has another size, or its pixels are in other places.
     pub fn moves_pixels(self) -> bool {
         matches!(self.spec().work, Work::Geometry(_))
@@ -365,11 +399,12 @@ impl Kind {
         matches!(self.spec().inputs, [Ty::Image, Ty::Mask, ..])
     }
 
-    /// Can show its effect inside a region, over its own input.
+    /// Can show its effect inside a region, over its own input. A mask made from an image shows over that image.
     pub fn previews(self) -> bool {
-        // A region over the input makes no sense where the pixels moved.
+        // A region over the input makes no sense where the pixels moved, or where the input is no picture.
+        let pictures = matches!(self.spec().inputs.first(), Some(Ty::Image | Ty::Mask));
         let masks = self.spec().inputs.first() == Some(&Ty::Mask);
-        (self.class() == Class::Live || masks) && !self.moves_pixels()
+        (self.class() == Class::Live || self.class() == Class::Mask && pictures || masks) && !self.moves_pixels()
     }
 }
 

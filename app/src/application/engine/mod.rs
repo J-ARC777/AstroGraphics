@@ -13,6 +13,15 @@ mod gpu;
 pub mod kernels;
 pub mod starnet;
 pub mod stars;
+/// The key that a bypassed node has when it is on.
+fn turned_on(doc: &Doc, id: NodeId) -> u64 {
+    let mut on = doc.clone();
+    if let Ok(n) = on.node_mut(id) {
+        n.bypass = false;
+    }
+    Keys::new(&stat).key(&on, id)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -29,7 +38,8 @@ use crate::application::graph::doc::{Depths, Doc, Frozen, Keys, Kind, Node, Node
 use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Planes, Stats};
 use crate::application::math::{Mtf, median};
-use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, SAMPLING, Ty, Warp, Work};
+use crate::application::sequence::numbered;
+use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, Ty, Warp, Work};
 
 use cache::*;
 pub use cache::{Area, Img};
@@ -40,6 +50,8 @@ use gpu::*;
 const PREVIEW_SIZE: u32 = 2048; // longest side of the preview cook
 /// Pause between a preview and the full cook, so a drag spends its GPU time on previews.
 const SETTLE: Duration = Duration::from_millis(60);
+/// Least time between two histograms while dragging. One that takes long waits longer, as it takes time from the drag.
+const SCOPE: Duration = Duration::from_millis(50);
 /// Texel reads per GPU submission. Keeps each one to a few milliseconds on integrated graphics.
 const BATCH: f32 = 25e6;
 /// Texel reads per millisecond, roughly. Only to compare what results cost to make again.
@@ -163,17 +175,34 @@ pub struct Cooked {
     pub shared: bool,
 }
 
+/// All channels together.
+#[derive(Clone)]
+pub struct Histogram {
+    /// They go from 0 to `top`.
+    pub bins: Vec<u32>,
+    /// The largest value, but at least 1.
+    pub top: f32,
+}
+
 #[derive(Clone)]
 pub struct Summary {
     pub stats: Vec<Stats>,
-    /// 256 bins from 0 to the data maximum (at least 1), all channels together.
-    pub histogram: Vec<u32>,
+    pub histogram: Histogram,
+    pub small: Arc<Small>,
+}
+
+/// Some pixels of an image, in rows and columns, for the scopes.
+pub struct Small {
+    pub size: [usize; 2],
+    pub channels: Vec<Vec<f32>>,
 }
 
 /// What the properties of a node show about its input. Made from a small copy.
 pub struct Plot {
-    /// For each channel, 4096 steps from 0 to 1.
-    pub bins: Vec<Vec<u32>>,
+    /// How the values of each channel are spread.
+    pub tones: Vec<crate::application::math::Tones>,
+    /// Some pixels of a color image.
+    pub some: Vec<[f32; 3]>,
     /// Bright enough to see, whatever the data is.
     pub picture: egui::ColorImage,
     /// The whole image.
@@ -189,6 +218,8 @@ pub enum Msg {
         img: Arc<Img>,
         /// The image to compare with, at the same size.
         reference: Option<Arc<Img>>,
+        /// The mask to lay over the image, at the same size.
+        mask: Option<Arc<Img>>,
         /// The part that is done, if not all of it: left, top, right and bottom as fractions.
         part: Option<[f32; 4]>,
         /// Of a Star Detect node.
@@ -201,12 +232,34 @@ pub enum Msg {
         id: u64,
         summary: Summary,
     },
+    /// The histogram of a preview, until that of the whole image comes.
+    Scope {
+        id: u64,
+        histogram: Histogram,
+        small: Arc<Small>,
+    },
     Failed {
         node: NodeId,
         text: String,
         export: bool,
     },
     Cancelled(&'static str),
+    /// One image of a sequence that could not be exported. The others go on.
+    Skipped {
+        file: PathBuf,
+        text: String,
+    },
+    /// The end of an export of a sequence.
+    Swept {
+        node: NodeId,
+        /// What was asked for with it.
+        key: u64,
+        folder: PathBuf,
+        written: usize,
+        count: usize,
+        stopped: bool,
+        seconds: f32,
+    },
     /// The answer to [`Engine::plot`], with the key that was asked for.
     Plot {
         key: u64,
@@ -256,6 +309,8 @@ pub struct Status {
     pub jobs: [Option<Job>; 2],
     /// Exports and StarNet runs that are not done, the running one included.
     pub queue: Vec<NodeId>,
+    /// An export of a sequence: the Write node, the images that are done, and all.
+    pub sweep: Option<(NodeId, usize, usize)>,
     /// Each node's last full cook.
     pub cooked: HashMap<NodeId, Cooked>,
     /// What nodes have to say about their last cook.
@@ -267,9 +322,17 @@ struct Request {
     target: NodeId,
     /// A node to compare the target with.
     reference: Option<NodeId>,
+    /// A mask to lay over the target.
+    mask: Option<NodeId>,
     at: Option<Instant>,
     /// Nothing comparable is on screen: skip the preview and send statistics with the image.
     fresh: bool,
+}
+
+impl Request {
+    fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        [Some(self.target), self.reference, self.mask].into_iter().flatten()
+    }
 }
 
 /// Graph, node, key, and whether the data is linear.
@@ -293,6 +356,8 @@ struct Mailbox {
 /// What the thread for long jobs does.
 enum Task {
     Export,
+    /// Exports for each image of the sequences: the file of every Read Sequence node. The number comes back.
+    All(Vec<Turn>, u64),
     StarNet(Tool),
     /// Puts the pixels of a baked node into a file in this folder.
     Bake(Frozen, PathBuf),
@@ -301,7 +366,7 @@ enum Task {
 impl Task {
     fn name(&self) -> &'static str {
         match self {
-            Task::Export => "export",
+            Task::Export | Task::All(..) => "export",
             Task::StarNet(_) => "StarNet",
             Task::Bake(..) => "bake",
         }
@@ -320,6 +385,9 @@ fn new_file(folder: &Path, what: &str, key: u64) -> PathBuf {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     image_io::free(&folder.join(format!("{what}-{key:016x}-{now}.tif")))
 }
+
+/// The files that Read Sequence nodes read for one image of the export.
+pub type Turn = Vec<(NodeId, PathBuf)>;
 
 struct ExportJob {
     doc: Arc<Doc>,
@@ -346,6 +414,8 @@ struct Worker {
     woke: Mutex<Instant>,
     /// The graph of the last request, to see which nodes are being edited, and those nodes.
     edited: Mutex<(Option<Arc<Doc>>, Vec<NodeId>)>,
+    /// When the next histogram of a preview is due.
+    scope: Mutex<Instant>,
 }
 
 impl Worker {
@@ -359,7 +429,11 @@ impl Worker {
         if let Some(ms) = ms {
             s.cooked.insert(node, ms);
         }
-        if let Some(progress) = progress {
+        if let Some(mut progress) = progress {
+            let (mut node, mut verb) = (node, verb);
+            if let Some((to, done, count)) = s.sweep.filter(|_| slot == 1) {
+                (node, verb, progress) = (to, "export", done as f32 / count.max(1) as f32);
+            }
             let started = s.jobs[slot].as_ref().map_or_else(Instant::now, |j| j.started);
             s.jobs[slot] = Some(Job { node, verb, progress, started });
         }
@@ -468,12 +542,17 @@ impl Worker {
         let inputs = edited.iter().flat_map(|(d, _, n)| n.inputs.iter().flatten().map(move |i| (*d, *i)));
         let inputs: Vec<u64> = inputs.map(|(d, i)| k.keys.key(d, i)).collect();
         let edited: Vec<u64> = edited.iter().map(|(d, i, _)| k.keys.key(d, *i)).collect();
+        // What a bypassed node makes when it is on. Turning it on again should not take the time once more.
+        let off = req.doc.nodes.iter().filter(|(_, n)| n.bypass).map(|(id, _)| *id);
+        let off: Vec<u64> = off.map(|id| turned_on(&req.doc, id)).collect();
         let pin = |level: u32| {
             let mut c = self.shared.cache.lock().unwrap();
             c.pinned = inputs.iter().flat_map(|key| [*key, at_level(*key, level)]).collect();
-            c.viewed = [Some(req.target), req.reference].into_iter().flatten().collect();
-            c.viewed
-                .extend([req.target].into_iter().chain(req.reference).filter_map(|i| Some(resolve(&req.doc, i)?.1)));
+            let dear = |key: &&u64| c.map.get(key).is_some_and(|e| e.cost >= DEAR);
+            let dear: Vec<u64> = off.iter().filter(dear).copied().collect();
+            c.pinned.extend(dear);
+            c.viewed = req.nodes().collect();
+            c.viewed.extend(req.nodes().filter_map(|i| Some(resolve(&req.doc, i)?.1)));
             c.get(full_key).is_some_and(|i| i.has(Area::ALL))
         };
         let cached = pin(0);
@@ -485,27 +564,48 @@ impl Worker {
             if !k.timed {
                 k.moving = edited.into_iter().map(|key| (key, true)).collect();
             }
-            let (img, reference) = k.pair(req, area)?;
+            let (img, [reference, mask]) = k.pair(req, area)?;
             let stars = k.overlay(req)?;
             let part = (area != Area::ALL).then(|| {
                 let of = |v: u32, i: usize| v as f32 / img.size[i] as f32;
                 [of(area.at[0], 0), of(area.at[1], 1), of(area.to[0], 0), of(area.to[1], 1)]
             });
-            self.post(Msg::Image { id, img, reference, part, stars, at: at.take(), summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, mask, part, stars, at: at.take(), summary: None });
             if !k.timed {
+                let scope = |k: &mut Cooker| -> Cook<()> {
+                    let started = Instant::now();
+                    let whole = if part.is_none() {
+                        img.clone()
+                    } else {
+                        k.level = small_level(full);
+                        k.cook_part(&req.doc, req.target, Area::ALL)?
+                    };
+                    let (histogram, small) = k.histogram(&whole)?;
+                    self.post(Msg::Scope { id, histogram, small });
+                    *self.scope.lock().unwrap() = Instant::now() + SCOPE.max(started.elapsed() * 8);
+                    Ok(())
+                };
+                let due = Instant::now() >= *self.scope.lock().unwrap();
+                if due {
+                    scope(&mut k)?;
+                }
                 let waiting = mail.waiting.lock().unwrap();
-                let _ = mail.wake.wait_timeout_while(waiting, SETTLE, |_| !newer()).unwrap();
+                drop(mail.wake.wait_timeout_while(waiting, SETTLE, |_| !newer()).unwrap());
+                // The last move of a drag, before the whole image takes its time.
+                if !due && !newer() {
+                    scope(&mut k)?;
+                }
             }
         }
         let mut k = cooker(&newer);
-        let (img, reference) = k.pair(req, Area::ALL)?;
+        let (img, [reference, mask]) = k.pair(req, Area::ALL)?;
         let stars = k.overlay(req)?;
         let part = None;
         if req.fresh {
             let summary = Some(k.stats(&img)?);
-            self.post(Msg::Image { id, img, reference, part, stars, at, summary });
+            self.post(Msg::Image { id, img, reference, mask, part, stars, at, summary });
         } else {
-            self.post(Msg::Image { id, img: img.clone(), reference, part, stars, at, summary: None });
+            self.post(Msg::Image { id, img: img.clone(), reference, mask, part, stars, at, summary: None });
             let s = k.stats(&img)?;
             self.post(Msg::Summary { id, summary: s });
         }
@@ -532,7 +632,8 @@ impl Worker {
                     cut,
                     seconds: seconds(),
                 }),
-                Task::Export => (self.export(&job, &stop)).map(|(key, path)| Msg::Exported {
+                Task::All(turns, key) => Ok(self.sweep(&job, turns, *key, &stop)),
+                Task::Export => (self.export(&job, None, &stop)).map(|(key, path)| Msg::Exported {
                     node: job.node,
                     key,
                     path,
@@ -547,6 +648,41 @@ impl Worker {
                 Err(Fail::Node(node, text)) => Msg::Failed { node, text, export: true },
             });
         }
+    }
+
+    /// Exports the graph for one image after the other.
+    fn sweep(&self, job: &ExportJob, turns: &[Turn], key: u64, stop: &dyn Fn() -> bool) -> Msg {
+        let started = Instant::now();
+        let count = turns.len();
+        let made = |turn: &Turn| target(&job.doc.with_files(turn), job.node);
+        // Names after the images are different. Others get numbers.
+        let alike = matches!(turns, [a, b, ..] if made(a) == made(b));
+        let (mut written, mut stopped) = (0, false);
+        for (i, turn) in turns.iter().enumerate() {
+            self.status.lock().unwrap().sweep = Some((job.node, i, count));
+            let doc = Arc::new(job.doc.with_files(turn));
+            let one = ExportJob { doc, node: job.node, task: Task::Export };
+            match self.export(&one, alike.then_some((i + 1, count)), stop) {
+                Ok(_) => written += 1,
+                Err(Fail::Cancelled) => {
+                    stopped = true;
+                    break;
+                }
+                Err(Fail::Node(_, text)) => {
+                    let file = turn.first().map(|t| t.1.clone()).unwrap_or_default();
+                    self.post(Msg::Skipped { file, text });
+                    // Then it is not about the images.
+                    if written == 0 && i == 2 {
+                        stopped = count > 3;
+                        break;
+                    }
+                }
+            }
+        }
+        self.status.lock().unwrap().sweep = None;
+        let folder = made(&vec![]).and_then(|p| Some(p.parent()?.to_path_buf())).unwrap_or_default();
+        let seconds = started.elapsed().as_secs_f32();
+        Msg::Swept { node: job.node, key, folder, written, count, stopped, seconds }
     }
 
     /// Runs StarNet on the node's input. Returns the key of what it worked on, and the file it made.
@@ -610,13 +746,15 @@ impl Worker {
         }
     }
 
-    fn export(&self, job: &ExportJob, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf)> {
+    /// `number` is the place of the image and the number of images, for names that would all be the same.
+    fn export(&self, job: &ExportJob, number: Option<(usize, usize)>, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf)> {
         if stop() {
             return Err(Fail::Cancelled);
         }
         let fail = |text: &str| Err(Fail::Node(job.node, text.into()));
         let Some(node) = job.doc.nodes.get(&job.node) else { return fail("that node no longer exists") };
         let Some(path) = target(&job.doc, job.node) else { return fail("no folder chosen") };
+        let path = number.map_or(path.clone(), |(i, count)| numbered(&path, i, count));
         let report = |n, p, _ms| self.report(1, "cook", n, p, None);
         let load = |_: &Path| stop();
         let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &report);
@@ -646,6 +784,8 @@ impl Engine {
     /// `budget` is the cache size in bytes.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget: u64, wake: Wake, gate: Arc<Gate>) -> Self {
         let cache = Mutex::new(Cache { budget, ..Default::default() });
+        let limit = device.limits().max_texture_dimension_2d;
+        crate::application::spec::GPU_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
         let gpu = Gpu::new(device, queue, gate);
         let shared = Arc::new(Shared {
             gpu,
@@ -665,6 +805,7 @@ impl Engine {
             wake: wake.clone(),
             woke: Mutex::new(Instant::now()),
             edited: Default::default(),
+            scope: Mutex::new(Instant::now()),
         };
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             // Cooking walks the graph recursively, so allow for long chains.
@@ -684,13 +825,14 @@ impl Engine {
         doc: Arc<Doc>,
         target: NodeId,
         reference: Option<NodeId>,
+        mask: Option<NodeId>,
         at: Option<Instant>,
         fresh: bool,
     ) -> u64 {
         let mut w = self.mail.waiting.lock().unwrap();
         // Time from the oldest input not shown yet, and stay fresh if the replaced request was.
         let (old_at, old_fresh) = w.take().map_or((None, false), |r| (r.at, r.fresh));
-        *w = Some(Request { doc, target, reference, at: old_at.or(at), fresh: fresh || old_fresh });
+        *w = Some(Request { doc, target, reference, mask, at: old_at.or(at), fresh: fresh || old_fresh });
         let id = self.mail.latest.fetch_add(1, SeqCst) + 1;
         self.mail.wake.notify_all();
         id
@@ -720,6 +862,11 @@ impl Engine {
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
         self.queue(ExportJob { doc, node, task: Task::Export });
+    }
+
+    /// Exports a node once for each of these. The answer is [`Msg::Swept`], with this key.
+    pub fn export_all(&self, doc: Arc<Doc>, node: NodeId, turns: Vec<Turn>, key: u64) {
+        self.queue(ExportJob { doc, node, task: Task::All(turns, key) });
     }
 
     /// Runs StarNet on a node's input. The answer is [`Msg::Ran`].

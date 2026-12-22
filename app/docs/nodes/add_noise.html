@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADD NOISE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-noise.html">NOISE</a></nav>
+<h1>ADD NOISE</h1>
+<p>Adds grain. The same seed gives the same grain.</p>
+<dl>
+<dt>Console name</dt><dd><code>add_noise</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>grain film dither</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>amount</code></td><td>0.0000 to 0.2500, default 0.0200</td></tr>
+<tr><td><code>shape</code></td><td>Gaussian / Uniform; default gaussian</td></tr>
+<tr><td><code>color</code></td><td>Mono / Color; default mono</td></tr>
+<tr><td><code>seed</code></td><td>0 to 999, default 1</td></tr>
+</table>
+<nav class="steps"><a href="median.html">← MEDIAN</a></nav>
+</body>
+</html>

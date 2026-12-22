@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use egui::{pos2, vec2};
 
-use crate::application::graph::doc::{Doc, Frozen, Keys, Kind, Node, NodeId, accepts, origin};
+use crate::application::graph::doc::{DOWN, Doc, Frozen, Keys, Kind, Node, NodeId, accepts, origin};
 use crate::application::spec::Ty;
 
 /// An input socket of an inner node.
@@ -53,7 +53,8 @@ impl Group {
 
     /// Number of operations, those in inner subgraphs included.
     pub fn ops(&self) -> usize {
-        let real = self.doc.nodes.values().filter(|n| !matches!(n.kind, Kind::Input | Kind::Output));
+        let real =
+            self.doc.nodes.values().filter(|n| !matches!(n.kind, Kind::Input | Kind::Output | Kind::Dot | Kind::Frame));
         real.map(|n| n.group.as_ref().map_or(1, |g| g.ops())).sum()
     }
 
@@ -323,6 +324,7 @@ impl Doc {
         for id in order {
             let mut n = Node::clone(&self.nodes[&id]);
             n.binds.retain(|b| inside.contains(&b.from));
+            n.routes.retain(|_, r| inside.contains(&r.0));
             for (i, from) in n.inputs.iter_mut().enumerate() {
                 let Some(f) = from.filter(|f| !inside.contains(f)) else { continue };
                 *from = None;
@@ -343,7 +345,8 @@ impl Doc {
         n.inputs[0] = Some(out);
         n.follow(ty);
         let group = Group { doc: Arc::new(inner), out: end, fixed: false };
-        let new = self.add(Kind::Group, pos);
+        let center = middle(inside.iter().map(|i| &*self.nodes[i]));
+        let new = self.add(Kind::Group, center.unwrap_or(pos));
         let n = self.node_mut(new)?;
         n.group = Some(Arc::new(group));
         n.inputs = from.into_iter().map(Some).collect();
@@ -398,7 +401,9 @@ impl Doc {
             self.nodes.iter().filter(|(i, _)| **i != id).map(|(_, n)| n.name.clone()).collect();
         let clash: HashSet<NodeId> =
             contents().filter(|(_, n)| !taken.insert(n.name.clone())).map(|(i, _)| *i).collect();
-        let shift = shell.pos - g.doc.nodes[&g.end()].pos;
+        // Back around the place of the subgraph, which was put in the middle of them.
+        let up = if shell.small { vec2(0.0, DOWN) } else { vec2(0.0, 0.0) };
+        let shift = middle(contents().map(|(_, n)| &**n)).map_or(up, |m| shell.pos - up - m);
         let new: HashMap<NodeId, NodeId> = contents().map(|(i, n)| (*i, self.add(n.kind, n.pos + shift))).collect();
         // What an Input node passed on now comes straight from outside.
         let source = |i: NodeId| match doors.iter().position(|d| *d == i) {
@@ -409,6 +414,7 @@ impl Doc {
             let mut n = Node::clone(n);
             n.inputs.iter_mut().for_each(|f| *f = f.and_then(source));
             n.binds.iter_mut().for_each(|b| b.from = new[&b.from]);
+            n.routes.retain(|_, r| new.get(&r.0).map(|f| r.0 = *f).is_some());
             if clash.contains(i) {
                 let free = (1..).map(|k| format!("{} {k}", n.kind.name())).find(|s| !taken.contains(s));
                 n.name = free.unwrap();
@@ -474,6 +480,16 @@ impl Doc {
         }
         out
     }
+}
+
+/// Where a node must be to lie in the middle of others, on the grid. Frames only surround them.
+fn middle<'a>(nodes: impl Iterator<Item = &'a Node>) -> Option<egui::Pos2> {
+    let all: Vec<&Node> = nodes.collect();
+    let some: Vec<&&Node> = all.iter().filter(|n| n.kind != Kind::Frame || all.len() == 1).collect();
+    let sum = some.iter().fold(vec2(0.0, 0.0), |s, n| s + n.pos.to_vec2() + n.size() * 0.5);
+    let at = sum / some.len() as f32 - vec2(150.0, 54.0);
+    let grid = |v: f32| (v / 36.0).round() * 36.0;
+    at.is_finite().then(|| egui::pos2(grid(at.x), grid(at.y)))
 }
 
 impl Doc {
@@ -762,6 +778,30 @@ mod tests {
         for (path, kind, why) in [(vec![a], Kind::Write, "main graph"), (vec![], Kind::Input, "only a subgraph")] {
             let e = Edit::Add { kind, pos: pos2(0.0, 0.0) };
             assert!(h.run_at(&mut d, &path, e).err().unwrap().contains(why));
+        }
+    }
+
+    #[test]
+    fn a_subgraph_lies_in_the_middle_of_its_nodes() {
+        let before = Doc::starter();
+        for (small, by) in [(false, 0.0), (true, 0.0), (false, 72.0)] {
+            let mut d = before.clone();
+            run(&mut d, Edit::Merge { ids: vec![2, 3], bake: false });
+            let id = d.last_added().unwrap();
+            let mid = (before.nodes[&2].pos + before.nodes[&3].pos.to_vec2()) * 0.5;
+            assert!((d.nodes[&id].pos - mid).abs().max_elem() <= 18.0, "{:?} {mid:?}", d.nodes[&id].pos);
+            if small {
+                run(&mut d, Edit::Small { ids: vec![id], on: true });
+            }
+            if by != 0.0 {
+                run(&mut d, Edit::Shift { ids: vec![id], by: vec2(by, by) });
+            }
+            run(&mut d, Edit::Unpack(id));
+            for old in [2, 3] {
+                let n = &before.nodes[&old];
+                let new = d.nodes.values().find(|m| m.name == n.name).unwrap();
+                assert_eq!(new.pos, n.pos + vec2(by, by), "small {small}");
+            }
         }
     }
 }

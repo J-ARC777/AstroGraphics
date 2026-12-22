@@ -71,10 +71,6 @@ impl Canvas {
         }
     }
 
-    pub fn dot(&self, c: Pos2, radius: f32, color: Color32) {
-        self.painter.circle_filled(self.to_screen * c, (radius * self.zoom()).max(1.5), color);
-    }
-
     /// A 10-unit role or socket glyph.
     pub fn glyph(&self, g: Glyph, at: Pos2, color: Color32) {
         let r = Rect::from_center_size(at, Vec2::splat(10.0));

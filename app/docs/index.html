@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nodes · AstroGraphics</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1>AstroGraphics</h1>
+<p>Every node, by group. These pages are made from the node definitions in <code>src/nodes</code>; a test fails when they fall behind them, and <code>cargo test --release --target-dir target/check write_docs -- --ignored</code> writes them again.</p>
+<p><a href="cli.html">Console commands</a> · <a href="develop.html">Making your own nodes</a> · <a href="licenses.html">Licenses</a></p>
+<input id="find" type="search" placeholder="Find a node" hidden>
+<section>
+<h2><a href="nodes/group-buffer-io.html">BUFFER / IO</a></h2>
+<ul class="nodes">
+<li data-words="read file open load import file debayer bayer cfa raw demosaic"><a href="nodes/read_file.html">READ FILE</a> <span>Loads a TIFF, FITS, PNG or JPG image.</span></li>
+<li data-words="read sequence open load import files folder frames batch series lights subs"><a href="nodes/read_sequence.html">READ SEQUENCE</a> <span>Loads the images of a folder one at a time.</span></li>
+<li data-words="input subgraph in"><a href="nodes/input.html">INPUT</a> <span>Inside a subgraph: brings in an image, mask or stars from outside.</span></li>
+<li data-words="output subgraph out result null"><a href="nodes/output.html">OUTPUT</a> <span>Inside a subgraph: what is wired to it comes out of the subgraph.</span></li>
+<li data-words="write save export output file"><a href="nodes/write.html">WRITE</a> <span>Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT.</span></li>
+<li data-words="switch select choose alternative version utility"><a href="nodes/switch.html">SWITCH</a> <span>Passes on one of its four inputs.</span></li>
+<li data-words="dot wire route reroute elbow point"><a href="nodes/dot.html">DOT</a> <span>A point that a wire goes through.</span></li>
+<li data-words="frame backdrop group box comment note color title"><a href="nodes/frame.html">FRAME</a> <span>A titled frame around nodes.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-adjust.html">ADJUST</a></h2>
+<ul class="nodes">
+<li data-words="exposure gain brightness levels"><a href="nodes/exposure.html">EXPOSURE</a> <span>Brightens or darkens in stops, shifts the black level, and sets gamma.</span></li>
+<li data-words="curves contrast tone levels"><a href="nodes/curves.html">CURVES</a> <span>Maps values through smooth curves: one for all channels, then one for each.</span></li>
+<li data-words="pixel math expression formula combine channels mask"><a href="nodes/pixel_math.html">PIXEL MATH</a> <span>Computes each pixel from a formula that can read up to three images.</span></li>
+<li data-words="levels histogram gamma contrast channel cast"><a href="nodes/levels.html">LEVELS</a> <span>Sets black, white and middle brightness, and the range to put out, for all channels and for each.</span></li>
+<li data-words="shadows highlights recover fill light tone"><a href="nodes/shadows_highlights.html">SHADOWS HIGHLIGHTS</a> <span>Lifts shadows and holds back highlights, and keeps local contrast.</span></li>
+<li data-words="local contrast clarity texture detail"><a href="nodes/local_contrast.html">LOCAL CONTRAST</a> <span>Strengthens or softens structures of about this size.</span></li>
+<li data-words="clahe local histogram equalization equalize contrast adaptive"><a href="nodes/clahe.html">CLAHE</a> <span>Spreads out the brightness of each part of the image by itself, with a limit on how much contrast it adds (contrast limited adaptive histogram equalization).</span></li>
+<li data-words="hdr multiscale dynamic range compress tone mapping core high dynamic"><a href="nodes/hdr_multiscale.html">HDR MULTISCALE</a> <span>Brings bright areas larger than the radius down, such as the core of a nebula, and keeps the detail in them.</span></li>
+<li data-words="dehaze haze veil fog glow clarity contrast"><a href="nodes/dehaze.html">DEHAZE</a> <span>Takes off a veil of light: what even the darkest places nearby have.</span></li>
+<li data-words="white balance temperature tint color cast"><a href="nodes/white_balance.html">WHITE BALANCE</a> <span>Makes the image warmer or cooler, and corrects green or magenta casts.</span></li>
+<li data-words="saturation vibrance color vivid"><a href="nodes/saturation.html">SATURATION</a> <span>Makes colors stronger or weaker.</span></li>
+<li data-words="hsl hue saturation lightness color selective region red green blue"><a href="nodes/hsl.html">HSL</a> <span>Changes hue, saturation and lightness, of all colors or of one group of them.</span></li>
+<li data-words="hue curves selective color hsl"><a href="nodes/hue_curves.html">HUE CURVES</a> <span>Changes hue, saturation and lightness of single colors with curves over the hue.</span></li>
+<li data-words="color balance lift gamma gain wheels grade"><a href="nodes/color_balance.html">COLOR BALANCE</a> <span>Colors shadows, midtones and highlights with one wheel each.</span></li>
+<li data-words="scnr remove green cast unpurple magenta noise"><a href="nodes/scnr.html">SCNR</a> <span>Subtractive Chromatic Noise Reduction: removes a green or magenta cast.</span></li>
+<li data-words="selective color cmyk color range print correct"><a href="nodes/selective_color.html">SELECTIVE COLOR</a> <span>Adds or takes away cyan, magenta, yellow and black in one group of colors at a time: reds to magentas, and whites, neutrals and blacks.</span></li>
+<li data-words="unpurple fringe halo chromatic aberration purple blue stars lens"><a href="nodes/unpurple.html">UNPURPLE</a> <span>Takes the purple or blue halos off bright stars, which lenses make.</span></li>
+<li data-words="calibrate dark flat bias master preprocess light frame"><a href="nodes/calibrate.html">CALIBRATE</a> <span>Takes a master dark off a light frame and divides it by a master flat, for one image; stacking is not part of it.</span></li>
+<li data-words="black and white monochrome grey desaturate"><a href="nodes/black_and_white.html">BLACK AND WHITE</a> <span>Turns color into grey, with a weight for each channel.</span></li>
+<li data-words="invert negative"><a href="nodes/invert.html">INVERT</a> <span>Turns the image into its negative.</span></li>
+<li data-words="gradient map tone split toning colorize duotone false color"><a href="nodes/gradient_map.html">GRADIENT MAP</a> <span>Colors the image by its brightness, from the shadow color to the highlight color.</span></li>
+<li data-words="lut cube lookup table look film grade color"><a href="nodes/lut.html">LUT</a> <span>Changes colors as a lookup table in a .cube file says, 1D or 3D, such as a film look.</span></li>
+<li data-words="background extract gradient removal light pollution dbe abe flatten"><a href="nodes/background_extract.html">BACKGROUND EXTRACT</a> <span>Fits a smooth sky to dark places in the image and takes it off.</span></li>
+<li data-words="background neutral neutralize color cast"><a href="nodes/background_neutral.html">BACKGROUND NEUTRAL</a> <span>Makes the sky grey by shifting the channels to one level.</span></li>
+<li data-words="vignette falloff edges finish"><a href="nodes/vignette.html">VIGNETTE</a> <span>Darkens or brightens the edges, also to correct a lens.</span></li>
+<li data-words="lens profile distortion barrel pincushion lens correction geometry"><a href="nodes/lens_profile.html">LENS PROFILE</a> <span>Corrects barrel and pincushion distortion with the numbers of a lens profile (k1, k2), counted from the middle to the corner.</span></li>
+<li data-words="chromatic aberration fringe lateral color lens correction purple"><a href="nodes/chromatic_aberration.html">CHROMATIC ABERRATION</a> <span>Moves red and blue towards or away from the middle, so that colored fringes at the edges meet.</span></li>
+<li data-words="retouch clone heal stamp spot dust satellite trail remove repair"><a href="nodes/retouch.html">RETOUCH</a> <span>Covers spots, such as dust, a satellite trail or a hot pixel, with pixels from another place.</span></li>
+<li data-words="bit depth convert quantize dither 8 16 32"><a href="nodes/bit_depth.html">BIT DEPTH</a> <span>Converts to 8, 16 or 32 bits, to write deep images to files of fewer bits.</span></li>
+<li data-words="threshold posterize quantize binarize steps dither"><a href="nodes/threshold.html">THRESHOLD</a> <span>Leaves only a few steps of brightness.</span></li>
+<li data-words="relight light shading relief bump normal lamp direction specular"><a href="nodes/relight.html">RELIGHT</a> <span>Lights the image from a direction, over the surface of a normal map (from NORMAL MAP).</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-geometry.html">GEOMETRY</a></h2>
+<ul class="nodes">
+<li data-words="transform geometry move translate offset shift scale zoom rotate turn position"><a href="nodes/transform.html">TRANSFORM</a> <span>Moves, scales and turns the image on a canvas of its own size, around its center.</span></li>
+<li data-words="crop geometry frame trim aspect ratio square"><a href="nodes/crop.html">CROP</a> <span>Cuts the image to a rectangle, of any shape or with a ratio of width to height.</span></li>
+<li data-words="rotate geometry flip mirror straighten turn"><a href="nodes/rotate.html">ROTATE</a> <span>Turns and flips the image.</span></li>
+<li data-words="resample geometry resize scale bin"><a href="nodes/resample.html">RESAMPLE</a> <span>Makes the image larger or smaller, down to a few pixels.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-filter.html">FILTER</a></h2>
+<ul class="nodes">
+<li data-words="star reduction stars smaller shrink reduce minimize morphological"><a href="nodes/star_reduction.html">STAR REDUCTION</a> <span>Makes stars smaller or fainter.</span></li>
+<li data-words="gauss blur gaussian smooth soften"><a href="nodes/gauss_blur.html">GAUSS BLUR</a> <span>Smooths the image with a bell-shaped kernel.</span></li>
+<li data-words="starnet starless stars remove ai"><a href="nodes/starnet.html">STARNET</a> <span>Supports StarNet++ CLI Integration: removes stars with StarNet++ (StarNet2), run as a separate command-line program when you press RUN.</span></li>
+<li data-words="box blur smooth"><a href="nodes/box_blur.html">BOX BLUR</a> <span>Averages a square around each pixel.</span></li>
+<li data-words="motion blur directional smear"><a href="nodes/motion_blur.html">MOTION BLUR</a> <span>Averages along a line.</span></li>
+<li data-words="radial blur zoom spin rotate circular"><a href="nodes/radial_blur.html">RADIAL BLUR</a> <span>Blurs towards a center (zoom), in percent of the distance, or around it (spin), in degrees.</span></li>
+<li data-words="lens blur bokeh defocus disc depth"><a href="nodes/lens_blur.html">LENS BLUR</a> <span>Blurs with a disc, as a lens out of focus does.</span></li>
+<li data-words="surface blur bilateral smooth edge"><a href="nodes/surface_blur.html">SURFACE BLUR</a> <span>Smooths areas and leaves edges alone.</span></li>
+<li data-words="minimum erode morphology star reduction"><a href="nodes/minimum.html">MINIMUM</a> <span>Takes the darkest value nearby.</span></li>
+<li data-words="maximum dilate morphology"><a href="nodes/maximum.html">MAXIMUM</a> <span>Takes the brightest value nearby.</span></li>
+<li data-words="unsharp mask sharpen detail"><a href="nodes/unsharp_mask.html">UNSHARP MASK</a> <span>Sharpens by adding the difference from a blurred copy.</span></li>
+<li data-words="high pass detail overlay"><a href="nodes/high_pass.html">HIGH PASS</a> <span>Keeps only structures smaller than the radius, around middle grey.</span></li>
+<li data-words="wavelet sharpen atrous multiscale layers detail"><a href="nodes/wavelet_sharpen.html">WAVELET SHARPEN</a> <span>Strengthens or weakens detail of each size by itself.</span></li>
+<li data-words="deconvolution sharpen restore psf"><a href="nodes/deconvolution.html">DECONVOLUTION</a> <span>Reverses the blur of air and optics, for linear data (Richardson-Lucy).</span></li>
+<li data-words="glow bloom orton halation soft"><a href="nodes/glow.html">GLOW</a> <span>Lets bright parts shine into their surroundings.</span></li>
+<li data-words="convolve kernel custom matrix filter emboss edge"><a href="nodes/convolve.html">CONVOLVE</a> <span>Adds up the pixels around each one with weights that you type: rows apart by ; (up to 15 × 15).</span></li>
+<li data-words="normal map bump emboss relief height surface shading light"><a href="nodes/normal_map.html">NORMAL MAP</a> <span>Takes brightness as height and makes the normals of that surface, x y z as red green blue (0.5 is level).</span></li>
+<li data-words="pixelate mosaic blocks minecraft pixel art retro posterize"><a href="nodes/pixelate.html">PIXELATE</a> <span>Makes the image out of square blocks of a size, each the mean of its pixels, and keeps its size.</span></li>
+<li data-words="synthetic stars stars replace round reduce moffat recompose star layer"><a href="nodes/synthetic_stars.html">SYNTHETIC STARS</a> <span>Draws a round star (Moffat profile) with the light of each star that Star Detect found, as a mono layer.</span></li>
+<li data-words="diffraction spikes rays vanes newtonian stars flare"><a href="nodes/diffraction_spikes.html">DIFFRACTION SPIKES</a> <span>Draws rays from the brightest stars that Star Detect found, as a mono layer.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-noise.html">NOISE</a></h2>
+<ul class="nodes">
+<li data-words="banding reduction posterize steps gradient dither smooth deband"><a href="nodes/banding_reduction.html">BANDING REDUCTION</a> <span>Smooths the steps of a gradient, such as a sky after a strong stretch of 8 or 16 bit data, and adds a little dither so that they do not come back.</span></li>
+<li data-words="cosmetic correction hot pixels cold dead defect outlier clean"><a href="nodes/cosmetic_correction.html">COSMETIC CORRECTION</a> <span>Replaces hot and cold pixels with the middle of their eight neighbors, and leaves every other pixel as it is, unlike MEDIAN.</span></li>
+<li data-words="noise reduction denoise wavelet smooth luminance chroma"><a href="nodes/noise_reduction.html">NOISE REDUCTION</a> <span>Takes off noise on each scale.</span></li>
+<li data-words="median despeckle cosmetic"><a href="nodes/median.html">MEDIAN</a> <span>Takes the middle value nearby.</span></li>
+<li data-words="add noise grain film dither"><a href="nodes/add_noise.html">ADD NOISE</a> <span>Adds grain.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-stretch.html">STRETCH</a></h2>
+<ul class="nodes">
+<li data-words="masked stretch linear stretch nonlinear stars protect auto"><a href="nodes/masked_stretch.html">MASKED STRETCH</a> <span>Stretches linear data in many small steps.</span></li>
+<li data-words="mtf stretch histogram transfer levels midtones linear"><a href="nodes/mtf_stretch.html">MTF STRETCH</a> <span>Brightens faint data with a midtones curve between a black and a white point.</span></li>
+<li data-words="ghs stretch generalized hyperbolic linear contrast"><a href="nodes/ghs_stretch.html">GHS STRETCH</a> <span>Adds contrast around one brightness and protects the shadows and highlights.</span></li>
+<li data-words="asinh stretch arcsinh linear color"><a href="nodes/asinh_stretch.html">ASINH STRETCH</a> <span>Brightens faint data strongly and keeps star colors.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-channel.html">CHANNEL</a></h2>
+<ul class="nodes">
+<li data-words="constant solid fill color plate flat value"><a href="nodes/constant.html">CONSTANT</a> <span>One color everywhere, at the size of its input, as a plate to blend over or a mask of one value.</span></li>
+<li data-words="layer merge layer blend merge composite screen add multiply layers"><a href="nodes/layer_merge.html">LAYER MERGE</a> <span>Stacks layers on a base image: B lies over A, C over both.</span></li>
+<li data-words="channel extract extract split separate channel to mask"><a href="nodes/channel_extract.html">CHANNEL EXTRACT</a> <span>One channel comes out as a mono image, which can be a mask.</span></li>
+<li data-words="rgb to luminance luma grey gray average mono convert maximum"><a href="nodes/rgb_to_luminance.html">RGB TO LUMINANCE</a> <span>Makes a mono image from the brightness of a color image, with the weights you choose.</span></li>
+<li data-words="channel bind combine rgb merge channels narrowband sho hoo"><a href="nodes/channel_bind.html">CHANNEL BIND</a> <span>Makes a color image from three mono images: red, green, blue.</span></li>
+<li data-words="swizzle swap shuffle reorder channels rgb bgr"><a href="nodes/swizzle.html">SWIZZLE</a> <span>Chooses for red, green and blue which channel each one takes.</span></li>
+<li data-words="channel mixer matrix weights"><a href="nodes/channel_mixer.html">CHANNEL MIXER</a> <span>Makes each channel from a mix of all three.</span></li>
+<li data-words="luminance insert lrgb combine"><a href="nodes/luminance_insert.html">LUMINANCE INSERT</a> <span>Gives the first image the brightness of the second and keeps its colors.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-mask.html">MASK</a></h2>
+<ul class="nodes">
+<li data-words="luminance mask lum range luma luminosity threshold highlights shadows"><a href="nodes/luminance_mask.html">LUMINANCE MASK</a> <span>Selects a range of brightness.</span></li>
+<li data-words="star mask points"><a href="nodes/star_mask.html">STAR MASK</a> <span>Draws a soft disc on every star that Star Detect found.</span></li>
+<li data-words="combine mask mask merge combine screen product union"><a href="nodes/combine_mask.html">COMBINE MASK</a> <span>Adds, intersects or subtracts two masks.</span></li>
+<li data-words="mask refine blur invert dilate erode levels"><a href="nodes/mask_refine.html">MASK REFINE</a> <span>Grows or shrinks, feathers, tightens and inverts a mask.</span></li>
+<li data-words="linear gradient graduated ramp"><a href="nodes/linear_gradient.html">LINEAR GRADIENT</a> <span>A mask that fades from one point to another.</span></li>
+<li data-words="radial gradient ellipse circle vignette"><a href="nodes/radial_gradient.html">RADIAL GRADIENT</a> <span>An oval mask with a soft edge.</span></li>
+<li data-words="color range hue select"><a href="nodes/color_range.html">COLOR RANGE</a> <span>Selects pixels by their hue.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-analysis.html">ANALYSIS</a></h2>
+<ul class="nodes">
+<li data-words="star detect points fwhm find"><a href="nodes/star_detect.html">STAR DETECT</a> <span>Finds stars and measures their size and brightness.</span></li>
+</ul>
+</section>
+<section>
+<h2><a href="nodes/group-data.html">DATA</a></h2>
+<ul class="nodes">
+<li data-words="float number value decimal slider"><a href="nodes/float.html">FLOAT</a> <span>A number that drives parameters of other nodes.</span></li>
+<li data-words="int number integer count whole"><a href="nodes/int.html">INT</a> <span>A whole number.</span></li>
+<li data-words="bool switch toggle boolean on off"><a href="nodes/bool.html">BOOL</a> <span>On or off, for switches.</span></li>
+<li data-words="color rgb swatch picker tint"><a href="nodes/color.html">COLOR</a> <span>A color.</span></li>
+<li data-words="enum choice option menu mode list"><a href="nodes/enum.html">ENUM</a> <span>An option by its name, for every choice that has one of that name.</span></li>
+<li data-words="vector number xyz triple position"><a href="nodes/vector.html">VECTOR</a> <span>Three numbers.</span></li>
+<li data-words="curve spline points tone"><a href="nodes/curve.html">CURVE</a> <span>A curve that several nodes can share.</span></li>
+<li data-words="path file folder name location"><a href="nodes/path.html">PATH</a> <span>A file for Read File, or a folder for Write.</span></li>
+</ul>
+</section>
+<script>
+const find = document.getElementById('find');
+find.hidden = false;
+find.addEventListener('input', () => {
+  const q = find.value.toLowerCase().trim();
+  for (const li of document.querySelectorAll('li[data-words]')) {
+    li.hidden = q !== '' && !li.dataset.words.includes(q);
+  }
+  for (const s of document.querySelectorAll('section')) {
+    s.hidden = !s.querySelector('li:not([hidden])');
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DECONVOLUTION · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
+<h1>DECONVOLUTION</h1>
+<p>Reverses the blur of air and optics, for linear data (Richardson-Lucy).</p>
+<dl>
+<dt>Console name</dt><dd><code>deconvolution</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>sharpen restore psf</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>fwhm</code></td><td>1.00 to 12.00, default 3.00</td></tr>
+<tr><td><code>iterations</code></td><td>1 to 50, default 10</td></tr>
+<tr><td><code>protect</code></td><td>0.0 to 10.0, default 2.0</td></tr>
+<tr><td><code>deringing</code></td><td>0.00 to 1.00, default 1.00</td></tr>
+</table>
+<nav class="steps"><a href="wavelet_sharpen.html">← WAVELET SHARPEN</a><a class="next" href="glow.html">GLOW →</a></nav>
+</body>
+</html>

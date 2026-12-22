@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LENS PROFILE · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>LENS PROFILE</h1>
+<p>Corrects barrel and pincushion distortion with the numbers of a lens profile (k1, k2), counted from the middle to the corner. Zoom fills the edges.</p>
+<dl>
+<dt>Console name</dt><dd><code>lens_profile</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>distortion barrel pincushion lens correction geometry</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>k1 … k2</code></td><td>-0.500 to 0.500, default 0.000</td></tr>
+<tr><td><code>zoom</code></td><td>0.500 to 1.500, default 1.000</td></tr>
+</table>
+<nav class="steps"><a href="vignette.html">← VIGNETTE</a><a class="next" href="chromatic_aberration.html">CHROMATIC ABERRATION →</a></nav>
+</body>
+</html>

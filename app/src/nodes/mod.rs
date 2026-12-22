@@ -2,10 +2,13 @@
 pub mod prelude;
 
 pub mod io {
+    pub mod dot;
+    pub mod frame;
     pub mod group;
     pub mod input;
     pub mod output;
     pub mod read;
+    pub mod sequence;
     pub mod switch;
     pub mod write;
 }
@@ -13,10 +16,10 @@ pub mod adjust {
     pub mod background;
     pub mod bit_depth;
     pub mod black_white;
+    pub mod calibrate;
     pub mod chromatic;
     pub mod clahe;
     pub mod color_balance;
-    pub mod crop;
     pub mod curves;
     pub mod dehaze;
     pub mod exposure;
@@ -31,15 +34,22 @@ pub mod adjust {
     pub mod lut;
     pub mod math;
     pub mod neutralize;
-    pub mod resample;
+    pub mod relight;
     pub mod retouch;
-    pub mod rotate;
     pub mod saturation;
     pub mod scnr;
+    pub mod selective_color;
     pub mod shadows_highlights;
     pub mod threshold;
+    pub mod unpurple;
     pub mod vignette;
     pub mod white_balance;
+}
+pub mod geometry {
+    pub mod crop;
+    pub mod resample;
+    pub mod rotate;
+    pub mod transform;
 }
 pub mod filter {
     pub mod blur;
@@ -52,8 +62,11 @@ pub mod filter {
     pub mod maximum;
     pub mod minimum;
     pub mod motion_blur;
+    pub mod normal_map;
+    pub mod pixelate;
     pub mod radial_blur;
     pub mod spikes;
+    pub mod star_reduction;
     pub mod starnet;
     pub mod surface_blur;
     pub mod synthetic_stars;
@@ -62,17 +75,21 @@ pub mod filter {
 }
 pub mod noise {
     pub mod add_noise;
+    pub mod banding;
+    pub mod cosmetic;
     pub mod denoise;
     pub mod median;
 }
 pub mod stretch {
     pub mod asinh;
     pub mod ghs;
+    pub mod masked_stretch;
     pub mod mtf;
 }
 pub mod channel {
     pub mod blend;
     pub mod combine;
+    pub mod constant;
     pub mod extract;
     pub mod lum_insert;
     pub mod mixer;
@@ -125,10 +142,13 @@ macro_rules! nodes {
 // The order here is the order in the menus.
 nodes! {
     Read = io::read,
+    Sequence = io::sequence,
     Input = io::input,
     Output = io::output,
     Write = io::write,
     Switch = io::switch,
+    Dot = io::dot,
+    Frame = io::frame,
     Exposure = adjust::exposure,
     Curves = adjust::curves,
     Math = adjust::math,
@@ -144,6 +164,15 @@ nodes! {
     HueCurves = adjust::hue_curves,
     ColorBalance = adjust::color_balance,
     Scnr = adjust::scnr,
+    SelectiveColor = adjust::selective_color,
+    Unpurple = adjust::unpurple,
+    Calibrate = adjust::calibrate,
+    Transform = geometry::transform,
+    StarReduction = filter::star_reduction,
+    Banding = noise::banding,
+    Cosmetic = noise::cosmetic,
+    MaskedStretch = stretch::masked_stretch,
+    Constant = channel::constant,
     BlackWhite = adjust::black_white,
     Invert = adjust::invert,
     GradientMap = adjust::gradient_map,
@@ -151,14 +180,15 @@ nodes! {
     Background = adjust::background,
     Neutralize = adjust::neutralize,
     Vignette = adjust::vignette,
-    Crop = adjust::crop,
-    Rotate = adjust::rotate,
-    Resample = adjust::resample,
+    Crop = geometry::crop,
+    Rotate = geometry::rotate,
+    Resample = geometry::resample,
     LensProfile = adjust::lens,
     Chromatic = adjust::chromatic,
     Retouch = adjust::retouch,
     BitDepth = adjust::bit_depth,
     Threshold = adjust::threshold,
+    Relight = adjust::relight,
     Blur = filter::blur,
     StarNet = filter::starnet,
     BoxBlur = filter::box_blur,
@@ -174,6 +204,8 @@ nodes! {
     Deconvolve = filter::deconvolve,
     Glow = filter::glow,
     Convolve = filter::convolve,
+    NormalMap = filter::normal_map,
+    Pixelate = filter::pixelate,
     SyntheticStars = filter::synthetic_stars,
     Spikes = filter::spikes,
     Denoise = noise::denoise,

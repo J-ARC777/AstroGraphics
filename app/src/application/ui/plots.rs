@@ -2,7 +2,8 @@
 //! The panels of nodes are made of these. Like sliders they return new values and change nothing.
 use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use crate::application::math::{curve_at, hue_at, slopes};
+use crate::application::graph::doc::Node;
+use crate::application::math::{Tones, curve_at, hue_at, luminance, median, slopes};
 use crate::application::params::MAX_POINTS;
 use crate::application::spec::Behind;
 use crate::application::ui::theme::*;
@@ -12,6 +13,21 @@ fn surface(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
     let (r, resp) = ui.allocate_exact_size(size, Sense::hover());
     let resp = ui.interact(r.expand(6.0), resp.id.with("surface"), Sense::click_and_drag());
     (r, resp)
+}
+
+/// Where a quarter, half and three quarters of full brightness are in a histogram that shows 0 to `wide`, drawn before
+/// its bars. Up to `taken` points from the left another text stands.
+pub fn marks(p: &Painter, r: Rect, wide: f32, taken: f32) {
+    for (value, name) in [(0.25, "25"), (0.5, "50"), (0.75, "75")] {
+        // At an edge there would only be a second border.
+        if value < wide {
+            let x = r.left() + r.width() * value / wide;
+            p.vline(x, r.y_range(), Stroke::new(1.0, CHIP));
+            if r.width() * 0.25 / wide > 30.0 && r.height() > 40.0 && x - r.left() > taken {
+                p.text(pos2(x + 3.0, r.top() + 2.0), Align2::LEFT_TOP, name, regular(10.0), QUIET);
+            }
+        }
+    }
 }
 
 /// A plot area: 0 to 1 upwards, and 0 to `wide` across.
@@ -34,18 +50,37 @@ impl Area {
         p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         Self { r, resp, p, clip, wide, color: TEXT }
     }
-    /// For a curve over brightness: with the histogram of the input, and buttons that spread out the dark end.
-    /// `channel` is 0 for all of them, or 1 to 3.
-    pub fn tone(ui: &mut Ui, behind: Option<&Behind>, channel: usize) -> Self {
-        Self::tone_of(ui, behind, channel, 0.6)
+    /// Only to look at, in a place that is there already.
+    pub fn within(ui: &Ui, r: Rect) -> Self {
+        let resp = ui.interact(r, ui.scope_id().with("scope"), Sense::hover());
+        let clip = ui.clip_rect();
+        let p = ui.painter().with_clip_rect(r.intersect(clip));
+        p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        Self { r, resp, p, clip, wide: 1.0, color: TEXT }
     }
-    fn tone_of(ui: &mut Ui, behind: Option<&Behind>, channel: usize, tall: f32) -> Self {
+    /// For a curve over brightness, with buttons that spread out the dark end. Shows the histogram of what the node
+    /// makes, and a line for that of its input, as the handles lie at values of the input.
+    /// `channel` is 0 for all of them, or 1 to 3.
+    pub fn tone(ui: &mut Ui, n: &Node, behind: Option<&Behind>, channel: usize, live: Live) -> Self {
+        Self::tone_of(ui, n, behind, channel, live, 0.6)
+    }
+    fn tone_of(ui: &mut Ui, n: &Node, behind: Option<&Behind>, channel: usize, live: Live, tall: f32) -> Self {
         let wide = zoom(ui);
-        let a = Self { color: color_of(channel), ..Self::new(ui, tall, wide) };
-        if let Some(b) = behind {
-            a.histogram(&b.bins, channel);
+        // The numbers come first: a handle of the plot reaches a little below it.
+        let count = (ui.available_width() / 2.0).round().max(1.0) as usize;
+        let now =
+            behind.filter(|b| !b.tones.is_empty()).map(|b| (b, live.columns(&b.tones, &b.some, n.mix, wide, count)));
+        // The row is there before the numbers are, so that nothing below it moves.
+        if !matches!(live, Live::Part(_)) {
+            let middles = now.as_ref().map_or(&[None; 3][..], |n| &n.1.1);
+            medians(ui, middles, n.inputs.get(1).is_some_and(|i| i.is_some()));
         }
-        a.grid();
+        let a = Self { color: color_of(channel), ..Self::new(ui, tall, wide) };
+        a.tones();
+        if let Some((b, (columns, _))) = &now {
+            a.bars(columns, channel);
+            a.outline(&b.tones, channel, count);
+        }
         a
     }
     /// An upright line.
@@ -98,38 +133,53 @@ impl Area {
             self.p.hline(self.r.x_range(), self.r.top() + self.r.height() * f, Stroke::new(1.0, CHIP));
         }
     }
-    /// Logarithmic height: linear astro data has nearly every pixel at the dark end.
-    fn histogram(&self, bins: &[Vec<u32>], channel: usize) {
-        // One column for each pixel of the screen.
-        let px = 1.0 / self.p.pixels_per_point();
-        let columns = (self.r.width() / px).round().max(1.0) as usize;
-        let log = |v: u32| (v as f32 + 1.0).ln();
-        // The channel being edited comes last, over the others.
-        let mut order: Vec<usize> = (0..bins.len()).collect();
-        order.sort_by_key(|c| c + 1 == channel);
-        for c in order {
-            let all = &bins[c];
-            let seen = ((all.len() as f32 * self.wide) as usize).clamp(1, all.len());
-            let top = log(all[..seen].iter().copied().max().unwrap_or(0)).max(1.0);
-            let color = if bins.len() < 3 {
-                BORDER
-            } else {
-                CHANNELS[c % 3].gamma_multiply(if channel == 0 {
-                    0.3
-                } else if c + 1 == channel {
-                    0.55
-                } else {
-                    0.12
-                })
-            };
-            for x in 0..columns {
-                let [a, b] = [x, x + 1].map(|x| x * seen / columns);
-                let v = all[a..b.max(a + 1).min(all.len())].iter().copied().max().unwrap_or(0);
-                let left = self.r.left() + x as f32 * px;
-                let up = self.r.bottom() - self.r.height() * 0.95 * log(v) / top;
-                self.p.rect_filled(Rect::from_min_max(pos2(left, up), pos2(left + px, self.r.bottom())), 0.0, color);
-            }
+    /// The grid of a histogram: its upright lines are at values.
+    pub fn tones(&self) {
+        for f in [0.25, 0.5, 0.75] {
+            self.p.hline(self.r.x_range(), self.r.top() + self.r.height() * f, Stroke::new(1.0, CHIP));
         }
+        // The readout stands at the left while the mouse is over the plot.
+        marks(&self.p, self.r, self.wide, if self.resp.hovered() { 130.0 } else { 0.0 });
+    }
+    /// Logarithmic height: linear astro data has nearly every pixel at the dark end. The columns are two points
+    /// wide: steps in the data would show as gaps in narrower ones.
+    pub fn bars(&self, all: &[Vec<f32>], channel: usize) {
+        // One height for all channels, so that they compare.
+        let log = |v: f32| (v + 1.0).ln();
+        let top = log(all.iter().flatten().copied().fold(0.0, f32::max)).max(1.0);
+        let sum = [0, 1, 2].map(|k| CHANNELS.iter().map(|c| c[k] as f32).sum::<f32>());
+        let least = sum.into_iter().fold(f32::MAX, f32::min);
+        for (c, columns) in all.iter().enumerate() {
+            let ink = if all.len() >= 3 { CHANNELS[c] } else { QUIET };
+            // The colors add up like light, to grey where all three are. The channel being edited stands out.
+            let strong = match channel {
+                0 => 0.33,
+                k if k == c + 1 => 0.55,
+                _ => 0.14,
+            };
+            // So that the three together have no tint.
+            let even = |k: usize| (ink[k] as f32 * strong * if all.len() >= 3 { least / sum[k] } else { 1.0 }) as u8;
+            let fill = Color32::from_rgb_additive(even(0), even(1), even(2));
+            let mut mesh = Mesh::default();
+            for (i, v) in columns.iter().enumerate() {
+                let [left, right] =
+                    [i, i + 1].map(|i| self.r.left() + self.r.width() * i as f32 / columns.len() as f32);
+                let up = self.r.bottom() - self.r.height() * 0.95 * log(*v) / top;
+                mesh.add_colored_rect(Rect::from_min_max(pos2(left, up), pos2(right, self.r.bottom())), fill);
+            }
+            self.p.add(mesh);
+        }
+    }
+    fn outline(&self, tones: &[Tones], channel: usize, count: usize) {
+        let shown = tones.iter().take(3).enumerate().filter(|(c, _)| channel == 0 || c + 1 == channel);
+        let all: Vec<Vec<f32>> = shown.map(|(_, t)| t.columns(&|v| v, self.wide, count)).collect();
+        let most = |i: usize| (all.iter().map(|c| c[i]).fold(0.0, f32::max) + 1.0).ln();
+        let top = (0..count).map(most).fold(1.0, f32::max);
+        let at = |i: usize| {
+            let x = self.r.left() + self.r.width() * (i as f32 + 0.5) / count as f32;
+            pos2(x, self.r.bottom() - self.r.height() * 0.95 * most(i) / top)
+        };
+        self.p.line((0..count).map(at).collect(), Stroke::new(1.0, QUIET.gamma_multiply(0.6)));
     }
     pub fn curve(&self, f: &dyn Fn(f32) -> f32) {
         self.draw(f, Stroke::new(1.5, self.color));
@@ -200,14 +250,15 @@ pub fn channel(ui: &Ui) -> usize {
 pub fn channels(ui: &mut Ui, changed: [bool; 4], behind: Option<&Behind>) -> usize {
     let [picked, used] = ["channel picked", "channel in use"].map(egui::Id::unique);
     let mut now = ui.data(|d| d.get_temp::<usize>(picked)).unwrap_or(0);
-    if behind.is_some_and(|b| b.bins.len() < 3) {
+    if behind.is_some_and(|b| b.tones.len() < 3) {
         now = 0;
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 8.0;
+            ui.spacing_mut().button_padding.x = 6.0;
             for (c, name) in ["RGB", "RED", "GREEN", "BLUE"].into_iter().enumerate() {
-                let mark = if changed[c] { "*" } else { "" };
+                // A mark that comes while one drags must not move the buttons.
+                let mark = if changed[c] { "*" } else { " " };
                 if toggle(ui, now == c, &format!("{name}{mark}")).clicked() {
                     now = c;
                 }
@@ -254,6 +305,7 @@ fn zoom(ui: &mut Ui) -> f32 {
     let key = ui.scope_id().with("plot zoom");
     let mut z = ui.data(|d| d.get_temp::<u32>(key)).unwrap_or(1);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0; // fits the narrowest panel
         ui.label(quiet("DARK END")).on_hover_text("Spreads out the dark end of the plot, where linear data is.");
         for step in [1, 4, 16, 64] {
             if toggle(ui, z == step, &format!("{step}×")).clicked() {
@@ -263,6 +315,79 @@ fn zoom(ui: &mut Ui) -> f32 {
     });
     ui.data_mut(|d| d.insert_temp(key, z));
     1.0 / z as f32
+}
+
+/// What a node does to its input, for a histogram that follows a drag at once.
+pub enum Live<'a> {
+    /// Each channel by itself: 1 to 3, or 0 of a mono image.
+    Each(&'a dyn Fn(usize, f32) -> f32),
+    /// The same for every value, but one factor for all three channels, from the luminance.
+    Ratio(&'a dyn Fn(f32) -> f32, f32),
+    /// Takes a part of the values, from 0 to 1, and leaves them where they are.
+    Part(&'a dyn Fn(f32) -> f32),
+}
+
+/// Values of a function that takes long, to look up. Close together around 0, as in `Tones`.
+pub fn table(f: &dyn Fn(f32) -> f32) -> impl Fn(f32) -> f32 + use<> {
+    const STEPS: f32 = 512.0;
+    let all: Vec<f32> = (0..=3 * STEPS as i32).map(|i| f((i as f32 / STEPS - 1.0).powi(3))).collect();
+    move |v| {
+        let t = ((v.cbrt() + 1.0) * STEPS).clamp(0.0, 3.0 * STEPS - 1.0);
+        let (i, part) = (t as usize, t.fract());
+        all[i] + (all[i + 1] - all[i]) * part
+    }
+}
+
+/// How many values lie in each column, for every channel, and the middle value of each.
+type Columns = (Vec<Vec<f32>>, Vec<Option<f32>>);
+
+impl Live<'_> {
+    pub fn columns(&self, given: &[Tones], some: &[[f32; 3]], mix: f32, wide: f32, count: usize) -> Columns {
+        let color = given.len() >= 3;
+        let tones = || given.iter().take(3).enumerate();
+        match self {
+            Live::Each(f) => {
+                let f = |c: usize, v: f32| v + (f(if color { c + 1 } else { 0 }, v) - v) * mix;
+                let columns = tones().map(|(c, t)| t.columns(&|v| f(c, v), wide, count)).collect();
+                (columns, tones().map(|(c, t)| t.middle(&|v| f(c, v))).collect())
+            }
+            Live::Ratio(f, black) if color => {
+                let f = table(f);
+                let of = |v: &[f32; 3]| {
+                    let l = luminance(*v);
+                    let gain = if l - black > 1e-9 { Some(f(l) / (l - black)) } else { None };
+                    v.map(|v| v + (gain.map_or_else(|| f(v), |g| (v - black) * g) - v) * mix)
+                };
+                let mut all = [const { vec![] }; 3];
+                some.iter().map(of).for_each(|v| (0..3).for_each(|c| all[c].push(v[c])));
+                let same = |v: f32| v;
+                let columns = all.iter().map(|v| Tones::of(v).columns(&same, wide, count)).collect();
+                (columns, all.iter_mut().map(|v| Some(median(v)).filter(|m| m.is_finite())).collect())
+            }
+            Live::Ratio(f, _) => {
+                let f = table(f);
+                Live::Each(&|_, v| f(v)).columns(given, some, mix, wide, count)
+            }
+            Live::Part(f) => {
+                let part = |(i, n): (usize, f32)| n * f((i as f32 + 0.5) / count as f32 * wide);
+                let all =
+                    tones().map(|(_, t)| t.columns(&|v| v, wide, count).into_iter().enumerate().map(part).collect());
+                (all.collect(), vec![])
+            }
+        }
+    }
+}
+
+/// The middle value of each channel of the result, in numbers.
+fn medians(ui: &mut Ui, middles: &[Option<f32>], masked: bool) {
+    ui.horizontal_wrapped(|ui| {
+        let tip = "The middle value of each channel, after this node. The same numbers mean no color cast.";
+        ui.label(small(if masked { "MEDIAN (NO MASK)" } else { "MEDIAN" })).on_hover_text(tip);
+        for (c, m) in middles.iter().enumerate() {
+            let m = m.map_or("–".into(), |m| format!("{m:.4}"));
+            ui.label(small(format!("{m:>7}")).color(if middles.len() >= 3 { CHANNELS[c] } else { TEXT }));
+        }
+    });
 }
 
 /// The least distance of two handles that must not pass each other.
@@ -283,12 +408,14 @@ pub fn snap(v: f32) -> f32 {
 /// The other curves of the node lie behind it, faint.
 pub fn curve(
     ui: &mut Ui,
+    n: &Node,
     points: &[[f32; 2]],
     channel: usize,
     others: &[(&[[f32; 2]], usize)],
     behind: Option<&Behind>,
+    live: Live,
 ) -> Option<Vec<[f32; 2]>> {
-    let a = Area::tone_of(ui, behind, channel, 0.8);
+    let a = Area::tone_of(ui, n, behind, channel, live, 0.8);
     let m = slopes(points);
     let f = |x: f32| curve_at(points, &m, x);
     a.p.line(vec![a.at([0.0, 0.0]), a.at([1.0, 1.0])], Stroke::new(1.0, BORDER));
@@ -417,8 +544,12 @@ impl Picture {
 
     pub fn oval(&self, c: [f32; 2], half: [f32; 2]) {
         let on = |i: i32| Vec2::angled(i as f32 / 64.0 * std::f32::consts::TAU);
-        let points = (0..=64).map(|i| self.at([c[0] + on(i).x * half[0], c[1] + on(i).y * half[1]]));
-        let points: Vec<Pos2> = points.collect();
+        self.outline((0..=64).map(|i| [c[0] + on(i).x * half[0], c[1] + on(i).y * half[1]]));
+    }
+
+    /// A line through places of the image, closed by the caller.
+    pub fn outline(&self, places: impl Iterator<Item = [f32; 2]>) {
+        let points: Vec<Pos2> = places.map(|q| self.at(q)).collect();
         // Dark below the line, so that it shows on a bright image.
         self.p.line(points.clone(), Stroke::new(3.5, BG.gamma_multiply(0.6)));
         self.p.line(points, Self::LINE);

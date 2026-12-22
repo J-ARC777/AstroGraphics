@@ -21,6 +21,57 @@ pub struct Planes {
     pub depth: &'static str,
 }
 
+/// Patterns of raw color sensors, by the colors of the first two rows' first two pixels.
+pub const BAYER: &[&str] = &["Off", "RGGB", "BGGR", "GRBG", "GBRG"];
+
+/// Colors from a raw one-channel sensor image: each pixel's missing colors are the mean of its neighbors that
+/// have them (bilinear). Other images stay as they are.
+pub fn debayer(p: Planes, pattern: usize) -> Planes {
+    if pattern == 0 || p.data.len() != 1 {
+        return p;
+    }
+    let order: [usize; 4] = match pattern {
+        1 => [0, 1, 1, 2],
+        2 => [2, 1, 1, 0],
+        3 => [1, 0, 2, 1],
+        _ => [1, 2, 0, 1],
+    };
+    let [w, h] = p.size.map(|v| v as usize);
+    let src = &p.data[0];
+    let mut out = vec![vec![0.0f32; w * h]; 3];
+    let rows = |y0: usize, planes: &mut [&mut [f32]; 3]| {
+        for (dy, y) in (y0..(y0 + planes[0].len() / w)).enumerate() {
+            for x in 0..w {
+                let mut sum = [0.0f32; 3];
+                let mut n = [0u32; 3];
+                for yy in y.saturating_sub(1)..(y + 2).min(h) {
+                    for xx in x.saturating_sub(1)..(x + 2).min(w) {
+                        let c = order[(yy % 2) * 2 + xx % 2];
+                        sum[c] += src[yy * w + xx];
+                        n[c] += 1;
+                    }
+                }
+                let own = order[(y % 2) * 2 + x % 2];
+                for c in 0..3 {
+                    // A pixel keeps its own color as it is.
+                    let v = if c == own { src[y * w + x] } else { sum[c] / n[c].max(1) as f32 };
+                    planes[c][dy * w + x] = v;
+                }
+            }
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let band = h.div_ceil(threads).max(1) * w;
+    let [r, g, b] = &mut out[..] else { unreachable!("three planes") };
+    std::thread::scope(|s| {
+        for (i, ((r, g), b)) in r.chunks_mut(band).zip(g.chunks_mut(band)).zip(b.chunks_mut(band)).enumerate() {
+            let rows = &rows;
+            s.spawn(move || rows(i * band / w, &mut [r, g, b]));
+        }
+    });
+    Planes { size: p.size, data: out, depth: p.depth }
+}
+
 /// What the header of a file says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Info {
@@ -410,13 +461,9 @@ pub fn free(path: &Path) -> PathBuf {
     std::iter::once(path.to_path_buf()).chain(more).find(|p| !p.exists()).unwrap()
 }
 
+/// The images beside a file, for the filmstrip.
 pub fn list_folder(path: &Path) -> Vec<PathBuf> {
-    let Some(dir) = path.parent() else { return vec![] };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect())
-        .unwrap_or_default();
-    v.sort();
+    let mut v = path.parent().map(crate::application::sequence::images).unwrap_or_default();
     v.truncate(5000);
     v
 }
@@ -977,5 +1024,26 @@ mod tests {
                 assert!(next.to_string_lossy().ends_with(&format!("_2.{ext}")) && free(&path) == path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bayer_tests {
+    use super::*;
+
+    /// A grey scene through an RGGB sensor with colors of their own comes out in those colors everywhere.
+    #[test]
+    fn debayer_gives_each_pixel_all_three() {
+        let [w, h] = [9usize, 7];
+        let color = [0.6f32, 0.3, 0.1];
+        let order = [0, 1, 1, 2];
+        let raw = (0..w * h).map(|i| color[order[(i / w % 2) * 2 + i % w % 2]]).collect();
+        let out = debayer(Planes { size: [w as u32, h as u32], data: vec![raw], depth: "16" }, 1);
+        assert_eq!(out.data.len(), 3);
+        for (c, plane) in out.data.iter().enumerate() {
+            assert!(plane.iter().all(|v| (v - color[c]).abs() < 1e-6), "channel {c}");
+        }
+        let same = debayer(Planes { size: [2, 2], data: vec![vec![0.5; 4]; 3], depth: "8" }, 1);
+        assert_eq!(same.data.len(), 3);
     }
 }

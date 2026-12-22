@@ -134,9 +134,12 @@ fn pixel(v: vec3f, p: vec2u) -> vec3f {
 ";
 
 fn panel(ui: &mut Ui, n: &Node, behind: Option<&Behind>) -> Vec<(usize, f32)> {
-    let a = Area::tone(ui, behind, 0);
     let g = of(n);
     let f = |x: f32| g.at(x as f64) as f32;
+    let quick = table(&f);
+    let each = |_: usize, v: f32| quick(v);
+    let live = if n.choice(5) == 1 { Live::Ratio(&f, 0.0) } else { Live::Each(&each) };
+    let a = Area::tone(ui, n, behind, 0, live);
     a.curve(&f);
     a.readout(&f);
     // The limits sit in the corners that the curve leaves free.
