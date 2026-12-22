@@ -125,7 +125,7 @@ These do what the menu item or key of the same name does, often on the selected 
 | Viewer | `preview_selected` `zoom_in` `zoom_out` `fit` `actual` `compare` `compare_halves` `aoi` `step_back` `step_forward` `next_channel` `previous_channel` `pin` `mask_overlay` |
 | Layout | `full_image` `full_graph` `fit_graph` `image_layout` `graph_layout` `filmstrip` `properties` `console` `scopes` `reset_layout` `pop_viewer` `pop_graph` `pop_properties` `pop_filmstrip` `pop_console` `pop_scopes` |
 | Interface | `preferences` `larger_interface` `smaller_interface` `usual_interface` |
-| Help | `help` `syntax` `keyboard_shortcuts` |
+| Help | `help` `syntax` `node_reference` `keyboard_shortcuts` |
 
 `template` makes the selected node the A/B reference. `cook` and `bake` both bake the selection.
 

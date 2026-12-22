@@ -83,7 +83,7 @@ pub fn values(p: &Param) -> String {
 }
 
 /// The parameters worth listing: of numbered ones such as x1 … x6 only the first, named `x1 … x6`.
-fn listed(params: &[Param]) -> Vec<(String, &Param)> {
+pub fn listed(params: &[Param]) -> Vec<(String, &Param)> {
     let split = |n: &str| {
         let base = n.trim_end_matches(|c: char| c.is_ascii_digit());
         (base.len(), n[base.len()..].parse::<usize>().ok())
@@ -139,26 +139,49 @@ pub fn tip(kind: Kind) -> String {
     if s.only_color {
         out += "\nWorks on colors only.";
     }
-    if !s.params.is_empty() {
+    // A quick look: a few parameters, and the reference has the rest.
+    const FEW: usize = 6;
+    let params = listed(s.params);
+    if !params.is_empty() {
         out += "\n";
-        for (name, p) in listed(s.params) {
+        for (name, p) in params.iter().take(FEW) {
             out += &format!("\n{name}: {}", values(p));
+        }
+        if params.len() > FEW {
+            out += &format!("\n… and {} more", params.len() - FEW);
         }
     }
     out
 }
 
-/// A small round "?" that shows the help of a node while the mouse rests on it.
+/// Where a click on a "?" leaves its node until the app opens the reference.
+fn asking() -> egui::Id {
+    egui::Id::unique("node reference asked")
+}
+
+/// The node whose "?" was clicked since the last look, if any.
+pub fn asked(ctx: &egui::Context) -> Option<Kind> {
+    ctx.data_mut(|d| d.remove_temp::<Option<Kind>>(asking())).flatten()
+}
+
+/// A small round "?" that shows the help of a node while the mouse rests on it. A click opens the reference.
 pub fn mark(ui: &mut egui::Ui, kind: Kind) -> egui::Response {
     use crate::application::ui::theme::{BORDER, QUIET, TEXT, regular};
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(asking(), Some(kind)));
+    }
+    if resp.hovered() {
+        ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let ink = if resp.hovered() { TEXT } else { QUIET };
     ui.painter().circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.0, if resp.hovered() { TEXT } else { BORDER }));
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "?", regular(11.0), ink);
     resp.on_hover_ui(|ui| {
         ui.set_max_width(380.0);
         ui.label(egui::RichText::new(kind.name()).font(crate::application::ui::theme::semibold(13.0)));
-        ui.label(tip(kind));
+        ui.add(egui::Label::new(tip(kind)).wrap());
+        ui.label(egui::RichText::new("Click: the node reference").color(QUIET));
     })
 }
 

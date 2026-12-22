@@ -6,7 +6,8 @@ A node-based image editor for TIFF, FITS, PNG and JPG, at milestone M6, which is
 swapping and framing nodes so far. M5 brought the nodes for single images, with controls to grab in their properties. It cooks on the GPU, with A/B and AOI previews, subgraphs, a command line and project files.
 
 Every node, with its inputs, outputs and parameter ranges, is in [docs/nodes](docs/nodes/README.md), and the console
-commands are in [docs/cli.md](docs/cli.md). In the app, rest the mouse on the ? next to a node's name.
+commands are in [docs/cli.md](docs/cli.md). In the app, the ? next to a node's name shows a short help, and a click on it opens the NODE
+REFERENCE window at that node (also Help > Node reference, or `node_reference` in the console).
 
 | Group | Nodes |
 | --- | --- |

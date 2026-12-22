@@ -84,6 +84,8 @@ pub enum Cmd {
     /// Opens a copy of a panel as a window of its own, or closes it. A place in `POPS`.
     Pop(usize),
     Help,
+    /// The window with every node's help.
+    NodeReference,
     Syntax,
     Merge,
     Subgraph,
@@ -189,6 +191,7 @@ pub const NAMES: &[(&str, Cmd)] = &[
     ("usual_interface", Cmd::Scale(0)),
     ("help", Cmd::Help),
     ("syntax", Cmd::Syntax),
+    ("node_reference", Cmd::NodeReference),
     ("keyboard_shortcuts", Cmd::Keys),
     ("merge_selection", Cmd::Merge),
     ("make_subgraph", Cmd::Subgraph),
@@ -255,7 +258,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
         c("Scopes", "F6", Cmd::Scopes), SEP, c("Image on full window", "F", Cmd::FullImage), c("Graph on full window", "G", Cmd::FullGraph), SEP,
         c("Viewer window", "", Cmd::Pop(0)), c("Graph window", "", Cmd::Pop(1)), c("Properties window", "", Cmd::Pop(2)), c("Filmstrip window", "", Cmd::Pop(3)), c("Console window", "", Cmd::Pop(4)), c("Scopes window", "", Cmd::Pop(5)), SEP, c("Larger interface", "Ctrl++", Cmd::Scale(1)), c("Smaller interface", "Ctrl+-", Cmd::Scale(-1)),
         c("Reset Zoom", "Ctrl+0", Cmd::Scale(0)), SEP, c("Image layout", "Shift+1", Cmd::Layout(false)), c("Graph layout", "Shift+2", Cmd::Layout(true)), c("Reset layout", "", Cmd::ResetLayout)]),
-    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), i("Node reference", ""), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
+    ("Help", &[c("Command reference", "", Cmd::Help), c("Keyboard shortcuts…", "F12", Cmd::Keys), c("Node reference", "", Cmd::NodeReference), c("Expression syntax", "", Cmd::Syntax), SEP, i("About", "")]),
 ];
 
 const fn k(m: Modifiers, key: Key, cmd: Cmd) -> (Modifiers, Key, Cmd) {

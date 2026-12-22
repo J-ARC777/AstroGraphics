@@ -43,6 +43,7 @@ mod keys_window;
 mod panels;
 mod prefs;
 mod recipes;
+mod reference;
 mod script;
 mod sequences;
 mod sizes;
@@ -152,6 +153,7 @@ pub struct App {
     clip: clipboard::Clip,
     /// The keyboard shortcuts window.
     keys: keys_window::KeysWindow,
+    node_help: reference::Reference,
     /// Goes on once the project is saved.
     after_save: Option<Leave>,
     quitting: bool,
@@ -378,6 +380,7 @@ impl App {
             prefs: false,
             clip: Default::default(),
             keys: Default::default(),
+            node_help: Default::default(),
             sizes: if graph_first { Sizes::graph_first() } else { Sizes::default() },
             history: History::default(),
             status: Status::default(),
@@ -806,6 +809,10 @@ impl App {
             Cmd::Help => cli::help().into_iter().for_each(|l| self.log(l, QUIET)),
             Cmd::Syntax => expr::syntax().into_iter().for_each(|l| self.log(l, QUIET)),
             Cmd::Keys => self.keys.open ^= true,
+            Cmd::NodeReference => match self.graph.selected.and_then(|i| self.level.nodes.get(&i)) {
+                Some(n) if !self.node_help.open && n.kind != Kind::Group => self.node_help.show(n.kind),
+                _ => self.node_help.open ^= true,
+            },
             Cmd::Open => self.pick_file(ctx, Pick::Open(None)),
             Cmd::ImportSequence => self.pick_file(ctx, Pick::Sequence),
             Cmd::Image(by) => self.step_image(ctx, by as i64),
@@ -1968,6 +1975,7 @@ impl eframe::App for App {
         self.windows(&ctx);
         self.prefs_window(&ctx);
         self.keys_window(&ctx);
+        self.reference_window(&ctx);
         self.rename_field(&ctx);
         self.carry(&ctx);
         if self.search_in == ViewportId::ROOT {
