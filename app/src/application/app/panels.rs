@@ -626,11 +626,13 @@ impl App {
             ui.label(quiet(format!("{colors} · {} · {} × {}", f.depth, f.size[0], f.size[1])));
             if node.choice(1) == 0 {
                 ui.label(quiet(match f.linear() {
+                    _ if image_io::is_raw(node.path()) => "Linear, with the camera's white balance",
                     Some(true) => "Looks linear: it is nearly black",
                     Some(false) => "Looks normalized: it is bright enough",
                     None => "Cannot tell whether it is linear",
                 }));
             }
+            self.about_image(ui, id, node.path());
         }
         if node.kind == Kind::Write {
             let Some(path) = target(&self.live.flat, id) else {
@@ -648,6 +650,28 @@ impl App {
             let is = if linear { "linear" } else { "stretched" };
             ui.label(small(format!("The image seems to be {is}. Set input to match.")).color(WARN));
         }
+    }
+
+    /// The metadata of a file, folded away.
+    fn about_image(&self, ui: &mut Ui, id: NodeId, path: &std::path::Path) {
+        let said = self.said.get(path).map_or(&[][..], |s| &s[..]);
+        if said.is_empty() {
+            ui.label(quiet("No metadata"));
+            return;
+        }
+        let title = quiet(format!("METADATA · {}", said.len()));
+        egui::CollapsingHeader::new(title).id_salt(("metadata", id)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for (name, value) in said {
+                    ui.horizontal(|ui| {
+                        ui.label(small(format!("{name:<9}")).color(QUIET));
+                        ui.add(egui::Label::new(small(value)).truncate()).on_hover_text(value);
+                    });
+                }
+            });
+        });
     }
 
     /// Whether the image of a node is linear, if somebody said so or it can be guessed.

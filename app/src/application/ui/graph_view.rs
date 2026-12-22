@@ -181,9 +181,21 @@ impl Node {
     fn slot(&self) -> Pos2 {
         self.pos + if self.small { vec2(24.0, 0.0) } else { vec2(0.0, 34.0) }
     }
-    /// The part that shows whole: all of a small node, and what is below the flags of another one.
+    /// The switches for view (0) and bypass (1): across the top, or at the right end of a small node.
+    fn flag(&self, k: usize) -> Rect {
+        if self.small {
+            let at = pos2(self.rect().right() - 62.0 + 25.0 * k as f32, self.rect().center().y - 9.0);
+            Rect::from_min_size(at, vec2(23.0, 18.0))
+        } else {
+            Rect::from_min_size(self.pos + vec2(W / 2.0 * k as f32, 0.0), vec2(W / 2.0, FLAG_H))
+        }
+    }
+    fn flag_at(&self, p: Pos2) -> Option<usize> {
+        (0..2).find(|k| self.shape == Shape::Node && !self.is_data() && self.flag(*k).contains(p))
+    }
+    /// The part without switches.
     fn body(&self, p: Pos2) -> bool {
-        self.small || p.y >= self.pos.y + FLAG_H
+        if self.small { self.flag_at(p).is_none() } else { p.y >= self.pos.y + FLAG_H }
     }
     fn is_data(&self) -> bool {
         self.class == Class::Data
@@ -1095,9 +1107,10 @@ impl Graph {
                 _ => self.select(hit),
             }
             self.picked = hit.is_some() && !more;
-            let flags = |n: &&Node| n.shape == Shape::Node && !n.is_data() && !n.body(p);
-            if let Some(n) = self.node_at(p).filter(|n| !more && flags(n)) {
-                match flag_at(p.x - n.pos.x) {
+            if let Some(n) = self.node_at(p).filter(|_| !more)
+                && let Some(k) = n.flag_at(p)
+            {
+                match k {
                     0 => self.flagged = Some(n.id),
                     _ => edits.push(Edit::Bypass(n.id)),
                 }
@@ -1533,8 +1546,25 @@ impl Graph {
             let (size, y) = if readable { (15.0, r.center().y) } else { (26.0, r.center().y + 1.0) };
             let left = pos2(r.left() + 14.0, y);
             c.glyph(g, left + vec2(5.0, 0.0), if n.bypass { WIRE } else { color });
-            let room = c.within(r.shrink2(vec2(14.0, 0.0)));
-            room.text(left + vec2(18.0, 0.0), Align2::LEFT_CENTER, &n.name, semibold(size), ink);
+            let end = if n.is_data() { r.right() - 14.0 } else { n.flag(0).left() - 6.0 };
+            // Roboto Mono is 0.6 of its size wide.
+            let fits = ((end - left.x - 18.0) / (size * 0.6) + 0.05).floor().max(1.0) as usize;
+            let mut name = n.name.clone();
+            if name.chars().count() > fits {
+                name = name.chars().take(fits - 1).collect::<String>().trim_end().to_owned() + "…";
+            }
+            c.text(left + vec2(18.0, 0.0), Align2::LEFT_CENTER, &name, semibold(size), ink);
+            for (k, (label, on)) in [("V", viewed), ("B", n.bypass)].into_iter().enumerate().filter(|_| !n.is_data()) {
+                let cell = n.flag(k);
+                if on {
+                    c.fill(cell, [2.0; 4], if k == 1 { BUFFER } else { TEXT });
+                }
+                c.frame(cell.shrink(0.5), [2.0; 4], 1.0, if on { fill } else { BORDER_STRONG });
+                if readable {
+                    let color = if on { BG } else { QUIET };
+                    c.text(cell.center(), Align2::CENTER_CENTER, label, semibold(13.0), color);
+                }
+            }
         } else if readable {
             let bar = r.top() + FLAG_H;
             if n.is_data() {
@@ -1544,7 +1574,7 @@ impl Graph {
             // The flags look the same on every node: light is on, dark is off.
             let flags = [("V", viewed), ("B", n.bypass)];
             for (k, (label, on)) in flags.into_iter().enumerate().filter(|_| !n.is_data()) {
-                let cell = Rect::from_min_size(r.min + vec2(W / 2.0 * k as f32, 0.0), vec2(W / 2.0, FLAG_H));
+                let cell = n.flag(k);
                 if on {
                     let radii = [if k == 0 { 5.0 } else { 0.0 }, if k == 1 { 5.0 } else { 0.0 }, 0.0, 0.0];
                     c.fill(cell.shrink(1.0), radii, if k == 1 { BUFFER } else { TEXT });
@@ -1886,11 +1916,6 @@ pub fn kinds_menu(ui: &mut Ui) -> Option<Kind> {
     pick
 }
 
-/// Which flag button a click landed on: view or bypass.
-fn flag_at(x: f32) -> usize {
-    ((x / W * 2.0) as usize).min(1)
-}
-
 /// The nearest dot of the grid, unless the node moves freely.
 fn snap(p: Pos2, free: bool) -> Pos2 {
     if free { p } else { pos2((p.x / GRID).round() * GRID, (p.y / GRID).round() * GRID) }
@@ -2061,6 +2086,21 @@ mod tests {
                 g.wires[i].turns.clear();
             }
         }
+    }
+
+    #[test]
+    fn a_small_node_has_its_switches_at_the_right_end() {
+        let mut n = Graph::demo().nodes.swap_remove(3);
+        assert_eq!(n.flag_at(n.pos + vec2(10.0, 10.0)), Some(0));
+        assert_eq!(n.flag_at(n.pos + vec2(W - 10.0, 10.0)), Some(1));
+        (n.small, n.size) = (true, vec2(160.0, 34.0));
+        let [v, b] = [0, 1].map(|k| n.flag(k));
+        assert!(n.rect().contains_rect(v) && n.rect().contains_rect(b) && !v.intersects(b));
+        assert!(b.right() <= n.out().x - 10.0, "the output stays free");
+        assert_eq!((n.flag_at(v.center()), n.flag_at(b.center())), (Some(0), Some(1)));
+        assert!(!n.body(b.center()) && n.body(n.pos + vec2(40.0, 17.0)));
+        n.class = Class::Data;
+        assert!(n.body(b.center()), "data nodes have none");
     }
 
     #[test]

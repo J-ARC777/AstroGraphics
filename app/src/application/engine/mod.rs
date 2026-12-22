@@ -34,9 +34,10 @@ use std::time::{Duration, Instant};
 use eframe::wgpu::{self, util::DeviceExt as _};
 
 use crate::application::engine::stars::Stars;
-use crate::application::graph::doc::{Depths, Doc, Frozen, Keys, Kind, Node, NodeId, loads, resolve, target};
+use crate::application::graph::doc::{Depths, Doc, Frozen, Keys, Kind, Node, NodeId, heritage, loads, resolve, target};
 use crate::application::graph::expr::Program;
-use crate::application::io::image_io::{self, Planes, Stats};
+use crate::application::io::image_io::{self, Format, Planes, Save, Stats};
+use crate::application::io::{color, meta};
 use crate::application::math::{Mtf, median};
 use crate::application::sequence::numbered;
 use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, Ty, Warp, Work};
@@ -758,7 +759,7 @@ impl Worker {
         let report = |n, p, _ms| self.report(1, "cook", n, p, None);
         let load = |_: &Path| stop();
         let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &report);
-        let planes = k.render(&job.doc, job.node)?;
+        let mut planes = k.render(&job.doc, job.node)?;
         let save = |f| {
             self.report(1, "write", job.node, Some(f), None);
             if stop() { Err("cancelled".into()) } else { Ok(()) }
@@ -772,7 +773,25 @@ impl Worker {
         let path = image_io::free(&path);
         let file = |p: &Path| image_io::info(p).ok().map(|i| i.depth);
         let depth = node.depth(Depths::new(&file).of(&job.doc, job.node));
-        match image_io::write(&path, &planes, depth, &save) {
+        let (from, moved) = heritage(&job.doc, job.node);
+        let format = node.format(&path);
+        let meta = from.as_deref().and_then(|f| meta::read(f).for_export(node.choice(8), moved));
+        // A profile is for pictures. FITS holds measured values.
+        let profile = if format == Format::Fits { color::PROFILES.len() - 1 } else { node.choice(7) };
+        let icc = color::to_file(&mut planes, profile);
+        // Only where every pixel is still the one it was.
+        let alpha = from.filter(|_| format == Format::Png && node.choice(6) == 1 && !moved);
+        let alpha = alpha.and_then(|f| image_io::alpha(&f as &Path)).filter(|a| a.0 == planes.size).map(|a| a.1);
+        let how = Save {
+            depth,
+            compression: node.choice(4),
+            quality: node.float(5).round() as u8,
+            alpha,
+            profile: icc,
+            srgb: color::PROFILES[profile] == "sRGB",
+            meta: meta.as_ref(),
+        };
+        match image_io::save(&path, &planes, &how, &save) {
             Ok(()) => Ok((Keys::of(&job.doc, job.node), path)),
             Err(e) if e == "cancelled" => Err(Fail::Cancelled),
             Err(e) => fail(&e),

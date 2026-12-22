@@ -18,7 +18,7 @@ The app does not use generative AI to analyze, create or alter images, masks or 
 
 ## Download and run
 
-AstroGraphics runs on Windows and needs a GPU with Vulkan or DirectX 12. There is no installer: keep `astrographics.exe` and its `docs` folder together, and start the exe. It opens TIFF, FITS, PNG and JPG files.
+AstroGraphics runs on Windows and needs a GPU with Vulkan or DirectX 12. There is no installer: keep `astrographics.exe` and its `docs` folder together, and start the exe. It opens TIFF, FITS, PNG and JPG files, and camera raw as DNG. Proprietary raw formats (CR2, CR3, NEF, ARW, RAF and others) are not supported; convert them to DNG first, for example with the free Adobe DNG Converter.
 
 ## Build from source
 

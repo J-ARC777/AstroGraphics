@@ -200,6 +200,11 @@ impl Area {
             self.p.text(self.r.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, text, regular(13.0), QUIET);
         }
     }
+    /// The value below a click that is not on a handle.
+    pub fn clicked(&self, spots: &[([f32; 2], &str)]) -> Option<f32> {
+        let q = self.resp.interact_pointer_pos().filter(|_| self.resp.clicked_by(egui::PointerButton::Primary))?;
+        spots.iter().all(|s| self.at(s.0).distance(q) >= REACH).then(|| self.value(q)[0])
+    }
     /// Draws handles with their names. Returns the one being dragged and where it goes.
     pub fn handles(&self, ui: &Ui, spots: &[([f32; 2], &str)]) -> Option<(usize, [f32; 2])> {
         let at: Vec<Pos2> = spots.iter().map(|s| self.at(s.0)).collect();

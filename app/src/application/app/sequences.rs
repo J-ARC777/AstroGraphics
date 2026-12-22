@@ -245,7 +245,9 @@ impl App {
             }
             match sequence::images(&path).into_iter().next() {
                 Some(first) => Done::Sequence(first, at),
-                None => Done::Failed(format!("{}: no TIFF, FITS, PNG or JPG images in this folder", path.display())),
+                None => {
+                    Done::Failed(format!("{}: no TIFF, FITS, PNG, JPG or DNG images in this folder", path.display()))
+                }
             }
         });
     }

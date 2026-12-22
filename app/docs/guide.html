@@ -12,6 +12,7 @@
 <p>What each node does is in <a href="index.html">its own page</a>. The keys here are the ones the app comes with; F12 changes them.</p>
 <ul>
 <li><a href="#start">Opening and saving</a></li>
+<li><a href="#colors">Color profiles, metadata and formats</a></li>
 <li><a href="#graph">Adding and wiring nodes</a></li>
 <li><a href="#arrange">Moving, selecting and arranging</a></li>
 <li><a href="#viewing">Viewing the image</a></li>
@@ -39,6 +40,20 @@
 <li>Ctrl+, opens the preferences. File &gt; Open recent has the last ten projects.</li>
 </ul>
 
+<h2 id="colors">Color profiles, metadata and formats</h2>
+<ul>
+<li>The app works with the colors of sRGB. Read File converts an image with another color profile, such as Display P3 or Adobe RGB, as it loads. Colors outside sRGB are kept, as numbers below 0 or above 1. Linear images stay linear. Set profile to Ignore to take the numbers as they are.</li>
+<li>Camera raw opens as DNG. It is developed to linear colors, with the white balance of the camera. DNGs must hold Bayer or monochrome sensor data without a loss, which is what Adobe DNG Converter makes by default. DNGs from Fuji X-Trans cameras, and lossy or already demosaiced ones, do not open.</li>
+<li>Raw formats of camera makers, such as CR2, CR3, NEF, ARW, RAF, ORF and RW2, are not supported. Turn them into DNG first with Adobe DNG Converter, which is free.</li>
+<li>FITS files have no profile, and mono images are not converted.</li>
+<li>METADATA under Read File shows what the file says about the image: camera, lens, exposure and date, or the keywords of a FITS header.</li>
+<li>Write puts the metadata of the image that is nearest above it into the new file, also from FITS to a photo format and back as far as they have the same words. Without location leaves out where the picture was taken. None writes no metadata.</li>
+<li>Write shows the options of the format. <b>format</b> decides over the ending of the name; By name follows the ending.</li>
+<li>TIFF: 32F, 16 or 8 bits, and LZW or Deflate for smaller files without a loss. FITS: also 32-bit integers. PNG: 16 or 8 bits. JPG: quality. DNG only opens; it cannot be written.</li>
+<li>alpha on a PNG keeps the transparent parts of the source file, if nothing on the way moves the pixels.</li>
+<li>The profile of Write is that of the new file. sRGB is right for the web, and Linear sRGB for data that was not stretched.</li>
+</ul>
+
 <h2 id="graph">Adding and wiring nodes</h2>
 <ul>
 <li>Tab over the graph opens the node search, and Tab again closes it. The arrow keys choose a node and its group. After Enter or a click the node follows the mouse until you click; Esc drops it. Shift+Enter also wires it after the selected node. The viewer moves to a new node as soon as it has an image.</li>
@@ -59,7 +74,7 @@
 <li>Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste nodes with the wires between them, also into another project or another window of the app. On the clipboard they are text.</li>
 <li>Ctrl+Z undoes every graph change; a whole drag is one step. F5 bakes the selected nodes. Esc cancels.</li>
 <li>F2, or Rename in a node's menu, gives a node another name. C brings the whole graph into sight.</li>
-<li>Double-click a node to show only its name and sockets, and again to show everything. A subgraph opens instead; its right-click menu makes it small, and does so for all selected nodes too.</li>
+<li>Double-click a node to show only its name, its sockets and small V and B switches, and again to show everything. A subgraph opens instead; its right-click menu makes it small, and does so for all selected nodes too.</li>
 <li>Shift+F puts a frame around the selected nodes and asks for its title. Drag the title to move what is inside, and the corner to change the size. A double-click on the title changes it, and the properties have the color.</li>
 <li>GRID above the graph sets how strong the dots behind the nodes are, from 0 to 100. Nodes snap to the dots when you drag or place them; hold Alt to move them freely.</li>
 <li>Save as recipe, in the Graph menu and the right-click menu, keeps the selected nodes under a name for every project. Recipes are in the node search (Tab), under Nodes &gt; Recipes and in the console. After a node or at the end of a wire they connect themselves. Highlight Mask and Custom SCNR come with the app. Each recipe is a file in the <code>recipes</code> folder beside the settings; Nodes &gt; Recipes &gt; Open recipe folder shows it, to rename, delete or share them.</li>

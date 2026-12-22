@@ -46,6 +46,9 @@ pub const GROUPS: [&str; 11] = [
     "SUBGRAPHS",
 ];
 
+/// Answers whether a parameter shows, or one of its options.
+pub type Offers = fn(&Node, usize, Option<usize>) -> bool;
+
 pub struct Spec {
     pub name: &'static str,
     /// One of [`GROUPS`].
@@ -69,6 +72,11 @@ pub struct Spec {
     /// For nodes that change small things only: how large those are, in pixels of the image. Where that is
     /// less than a pixel on the screen, nothing of the node can show, and the app says so.
     pub detail: Option<fn(&Node) -> f32>,
+    /// Which parameters show, and which options of a choice, when that depends on the others: asked with the
+    /// parameter's place, and then with that of each option too.
+    pub offers: Option<Offers>,
+    /// Called after a parameter got a new value, with its place, to bring others in line with it.
+    pub settle: Option<fn(&mut Node, usize)>,
     /// Turns the parameters of an older project into those of today, as text. With the last version of
     /// project files that needs it.
     pub old: Option<(u32, Older)>,
@@ -90,6 +98,8 @@ pub const OP: Spec = Spec {
     work: Work::Group,
     panel: None,
     detail: None,
+    offers: None,
+    settle: None,
     old: None,
 };
 /// Makes a mask from an image.

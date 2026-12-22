@@ -9,7 +9,7 @@ use egui::{Pos2, Vec2, pos2, vec2};
 use crate::application::graph::data::{Bind, MIX};
 use crate::application::graph::expr::Program;
 use crate::application::graph::merge::Group;
-use crate::application::io::image_io::is_image;
+use crate::application::io::image_io::{Format, is_image};
 pub use crate::application::params::{Param, ParamKind, Value};
 pub use crate::application::spec::GROUPS;
 use crate::application::spec::{Class, Ty, Work};
@@ -18,7 +18,7 @@ pub use crate::nodes::{KINDS, Kind};
 pub type NodeId = u32;
 
 pub const MAX_ROWS: usize = 4;
-pub const DEPTHS: &[&str] = &["As source", "32F", "16", "8"];
+pub const DEPTHS: &[&str] = &["As source", "32F", "16", "8", "32"];
 
 /// Names as commands write them: `GAUSS BLUR 1` is `gauss_blur_1`.
 pub fn plain(name: &str) -> String {
@@ -159,7 +159,15 @@ impl Node {
         match self.kind {
             Kind::Dot => vec2(54.0, 34.0),
             Kind::Frame => vec2(self.float(0), self.float(1)),
-            _ if self.small => vec2(300.0, 34.0 + 16.0 * self.inputs.len().saturating_sub(1) as f32),
+            _ if self.small => {
+                // The name, which has 9 units per character, and the switches unless it is a data node.
+                let rest = if self.is_data() { 48.0 } else { 102.0 };
+                let wide = rest + 9.0 * self.name.chars().count() as f32;
+                vec2(
+                    (wide / 10.0).ceil().clamp(13.0, 27.0) * 10.0,
+                    34.0 + 16.0 * self.inputs.len().saturating_sub(1) as f32,
+                )
+            }
             // Taller only when the sockets need it.
             _ => vec2(300.0, 108.0f32.max(52.0 + 28.0 * self.inputs.len() as f32)),
         }
@@ -217,6 +225,12 @@ impl Node {
     pub fn float(&self, i: usize) -> f32 {
         if let Value::Float(v) = self.params[i] { v } else { 0.0 }
     }
+    /// Brings other parameters in line with those that got new values.
+    fn settle(&mut self, changed: &[usize]) {
+        if let Some(f) = self.kind.spec().settle {
+            changed.iter().for_each(|i| f(self, *i));
+        }
+    }
     pub fn choice(&self, i: usize) -> usize {
         if let Some(Value::Choice(v)) = self.params.get(i) { *v } else { 0 }
     }
@@ -232,6 +246,14 @@ impl Node {
             Some(Value::Choice(c)) => *c,
             _ => 0,
         }
+    }
+    /// Whether a Read File node leaves the numbers of a file with a color profile as they are.
+    pub fn raw_colors(&self) -> bool {
+        self.kind == Kind::Read && self.choice(3) == 1
+    }
+    /// The kind of file that a Write node makes under this name.
+    pub fn format(&self, name: &Path) -> Format {
+        Format::chosen(self.choice(3)).or(Format::of(name)).unwrap_or(Format::Tiff)
     }
     pub fn path(&self) -> &Path {
         if let Some(Value::Path(p)) = self.params.first() { p } else { Path::new("") }
@@ -968,6 +990,7 @@ impl Doc {
                 }
                 n.params[*param] = value.clone();
                 n.keep_limits();
+                n.settle(&[*param]);
                 if n.kind == Kind::Input {
                     self.drop_misfits();
                 }
@@ -1024,6 +1047,13 @@ impl Doc {
                 for (param, v) in values {
                     self.apply(&Edit::Set { id: *id, param: *param, value: Value::Float(*v) })?;
                 }
+                // Together they must not depend on the order in which they are named.
+                let n = self.node_mut(*id)?;
+                values.iter().for_each(|(i, v)| n.params[*i] = Value::Float(*v));
+                n.keep_limits();
+                let mut changed: Vec<usize> = values.iter().map(|v| v.0).collect();
+                changed.sort();
+                n.settle(&changed);
             }
             Edit::Reset { id, params } => {
                 let n = self.node_mut(*id)?;
@@ -1038,6 +1068,7 @@ impl Doc {
                     n.params[*i] = n.param(*i).default();
                 }
                 n.keep_limits();
+                n.settle(if params.is_empty() { &all } else { params });
                 if n.kind == Kind::Input {
                     self.drop_misfits();
                 }
@@ -1562,16 +1593,39 @@ pub fn target(doc: &Doc, id: NodeId) -> Option<PathBuf> {
     let n = doc.nodes.get(&id)?;
     let folder = n.path();
     if folder.as_os_str().is_empty() || is_image(folder) {
-        return Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
+        let fits = |f: PathBuf| if is_image(&f) { f.with_extension(n.format(&f).ending()) } else { f };
+        let given = Some(folder.to_path_buf()).filter(|f| !f.as_os_str().is_empty());
+        let writable = |f: &PathBuf| Format::of(f).is_some();
+        return if n.choice(3) == 0 && given.as_ref().is_none_or(writable) { given } else { given.map(fits) };
     }
     let mut name = match &n.params[1] {
         Value::Expr(s) if !s.trim().is_empty() => s.trim().to_owned(),
         _ => default_name(doc, id),
     };
-    if !is_image(Path::new(&name)) {
-        name += ".tif";
+    let format = n.format(Path::new(&name));
+    if Format::of(Path::new(&name)) != Some(format) {
+        // Another ending of an image gives way, and anything else with a dot is part of the name.
+        if is_image(Path::new(&name)) {
+            name.truncate(name.rfind('.').unwrap_or(name.len()));
+        }
+        name = format!("{name}.{}", format.ending());
     }
     Some(folder.components().collect::<PathBuf>().join(name))
+}
+
+/// The file whose metadata an exported one gets, which is that nearest to the node, and whether something on
+/// the way moves the pixels.
+pub fn heritage(doc: &Doc, id: NodeId) -> (Option<PathBuf>, bool) {
+    let from = sources(doc, id).into_iter().next();
+    let (mut seen, mut todo, mut moved) = (std::collections::HashSet::new(), vec![(doc, id)], false);
+    while let Some((doc, id)) = todo.pop() {
+        let Some((doc, id, n)) = follow(doc, id, false) else { continue };
+        if seen.insert((std::ptr::from_ref(doc), id)) {
+            moved |= matches!(n.kind.spec().work, crate::application::spec::Work::Geometry(_));
+            todo.extend(n.inputs.iter().flatten().map(|i| (doc, *i)));
+        }
+    }
+    (from, moved)
 }
 
 /// What a file is called when nobody names it: `m42_edit` for a graph that reads `m42.fits`.
@@ -1783,6 +1837,7 @@ impl<'a> Keys<'a> {
         let (kind, count) = if n.kind.reads() { (Kind::Read, 1) } else { (n.kind, n.params.len()) };
         kind.hash(&mut h);
         n.bayer().hash(&mut h);
+        n.raw_colors().hash(&mut h);
         for p in &n.params[..count] {
             match p {
                 Value::Float(v) => v.to_bits().hash(&mut h),

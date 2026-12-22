@@ -9,12 +9,12 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-geometry.html">GEOMETRY</a></nav>
 <h1>CROP</h1>
-<p>Cuts the image to a rectangle, of any shape or with a ratio of width to height.</p>
+<p>Cuts the image to a rectangle, of any shape or with a ratio of width to height. Turn swaps the two, for a picture that stands instead of one that lies.</p>
 <dl>
 <dt>Console name</dt><dd><code>crop</code></dd>
 <dt>In</dt><dd>image</dd>
 <dt>Out</dt><dd>image, with the channels of its input</dd>
-<dt>Search words</dt><dd>geometry frame trim aspect ratio square</dd>
+<dt>Search words</dt><dd>geometry frame trim aspect ratio square portrait landscape preset</dd>
 </dl>
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
@@ -23,6 +23,7 @@
 <tr><td><code>right</code></td><td>0.0000 to 1.0000, default 1.0000</td></tr>
 <tr><td><code>bottom</code></td><td>0.0000 to 1.0000, default 1.0000</td></tr>
 <tr><td><code>ratio</code></td><td>Free / Original / 1:1 / 5:4 / 4:3 / 3:2 / 16:9 / 21:9 / 4:5 / 3:4 / 2:3 / 9:16; default free</td></tr>
+<tr><td><code>turn</code></td><td>Off / On; default off</td></tr>
 </table>
 <nav class="steps"><a href="transform.html">← TRANSFORM</a><a class="next" href="rotate.html">ROTATE →</a></nav>
 </body>
