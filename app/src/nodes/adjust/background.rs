@@ -154,19 +154,21 @@ fn background(n: &Node, img: &Planes) -> Sky {
         keep = (0..all).collect(); // black is all there is
     }
     let first = keep.clone();
-    // Against a flat surface, whatever the final one is: one that bends goes up into a large nebula, and then
-    // takes that for sky.
-    for _ in 0..6 {
-        let near = |i: &usize| (places[*i], grey[*i]);
-        let fit = polynomial(&keep.iter().map(near).collect::<Vec<_>>(), 1);
+    let fitting = |keep: &[usize], degree: usize| -> Vec<usize> {
+        let fit = polynomial(&keep.iter().map(|i| (places[*i], grey[*i])).collect::<Vec<_>>(), degree);
         let off: Vec<f64> = (0..all).map(|i| grey[i] - fit(places[i])).collect();
         let (mid, s) = spread(&keep.iter().map(|i| off[*i]).collect::<Vec<_>>());
         let fits = |i: &usize| (-DARKER * s..=limit * s).contains(&(off[*i] - mid));
-        let next: Vec<usize> = first.iter().copied().filter(fits).collect();
-        if next.len() < enough || next == keep {
-            break;
+        first.iter().copied().filter(fits).collect()
+    };
+    // Against a flat surface, whatever the final one is: one that bends goes up into a large nebula, and then
+    // takes that for sky. Then once against one that bends a little, or the edge of an object hides in the
+    // curve of the sky.
+    for degree in [1, 1, 1, 1, 1, 1, 2] {
+        let next = fitting(&keep, degree);
+        if next.len() >= enough {
+            keep = next;
         }
-        keep = next;
     }
     let planes = values.iter().map(|v| {
         let points: Vec<_> = keep.iter().map(|i| (places[*i], v[*i])).collect();
@@ -322,7 +324,7 @@ mod tests {
             for (i, v) in got.planes[0].iter().enumerate() {
                 let g = |k: usize| k as f32 / (GRID - 1) as f32 * 2.0 - 1.0;
                 let want = sky(g(i % GRID), g(i / GRID));
-                assert!((v - want).abs() < 0.009, "model {model} at {i}: {v}, want {want}");
+                assert!((v - want).abs() < 0.008, "model {model} at {i}: {v}, want {want}");
             }
         }
     }
