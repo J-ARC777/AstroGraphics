@@ -1070,21 +1070,21 @@ fn a_bake_is_a_file_that_needs_nothing_else() {
 
 #[test]
 fn starnet_runs_in_the_queue_and_its_result_stays() {
-    use crate::application::engine::starnet::tests::{NAMED, SLOW, stand_in};
+    use crate::application::engine::starnet::tests::{FLOAT, SLOW, stand_in};
     let (f, img) = image("starnet", [80, 60], 3);
     let e = engine(1 << 30);
-    // The offset pushes some values beyond white, which 16 bits cannot hold.
+    // The offset pushes some values beyond white, which StarNet does not take.
     let d = with(&open(&f), &[set(1, 1, Value::Float(0.2)), Edit::Insert { kind: Kind::StarNet, after: 1 }]);
     assert!(render(&e, &d, 6).unwrap_err().contains("has not run"));
-    let (program, dir) = stand_in("starnet2", NAMED);
+    let (program, dir) = stand_in("starnet2", FLOAT);
     let results = program.with_file_name("results");
     let tool = Tool { program, results };
     e.starnet(Arc::new(d.clone()), 6, tool.clone());
     assert_eq!(e.status().queue, [6]);
     let (path, key) = loop {
         match next(&e, LONG) {
-            Msg::Ran { node: 6, path, key, cut, .. } => {
-                assert!(cut > 0, "the test image goes beyond white");
+            Msg::Ran { node: 6, path, key, made, .. } => {
+                assert!(made.cut > 0 && made.coarse.is_none(), "the test image goes beyond white: {made:?}");
                 break (path, key);
             }
             Msg::Failed { text, .. } => panic!("{text}"),

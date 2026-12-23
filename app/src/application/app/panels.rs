@@ -505,7 +505,11 @@ impl App {
                         starnet::show(l.as_os_str());
                     }
                 });
-                ui.label(small("16-BIT ROUND TRIP: 32F → 16 → 32F").color(WARN));
+                if found.is_some_and(|p| !p.float) {
+                    let text = "16-BIT ROUND TRIP: 32F → 16 → 32F. This version of StarNet takes no 32-bit files. \
+                                StarNet2 2.6.2 does.";
+                    ui.add(egui::Label::new(small(text).color(WARN)).wrap());
+                }
                 ui.label(quiet(
                     "StarNet2 removes the stars, as a program of its own under its own license: astrophotography only. \
                      You agree to that by using it. It needs at least 512 x 512 pixels. Mix, mask and output change \

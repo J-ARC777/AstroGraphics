@@ -7,8 +7,8 @@ pub const NODE: Spec = Spec {
     about: "Supports StarNet++ CLI Integration: removes stars with StarNet++ (StarNet2), run as a separate \
             command-line program when you press RUN. StarNet++ is not included: install it from its official site. \
             Installed in its default folder, it is found by itself; otherwise the first RUN asks for starnet2.exe, \
-            and Edit > Preferences > STARNET changes it later. The image goes to StarNet as 16-bit TIFF. StarNet++ \
-            is made by Nikita Misiura; AstroGraphics is not affiliated with or endorsed by StarNet++ or its author, \
+            and Edit > Preferences > STARNET changes it later. The image goes to StarNet and comes back as 32-bit \
+            FITS, or as 16-bit TIFF with versions that take no 32-bit files. StarNet++ is made by Nikita Misiura; AstroGraphics is not affiliated with or endorsed by StarNet++ or its author, \
             and StarNet++ is used under its own license, which comes with it.",
     words: "starless stars remove ai",
     params: &[

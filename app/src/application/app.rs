@@ -584,8 +584,9 @@ impl App {
     /// Reads the headers of files that are new in the graph, on another thread.
     fn look_at_files(&mut self, ctx: &egui::Context) {
         let reads = self.live.seen.nodes.values().filter(|n| n.kind.reads()).map(|n| n.path().to_path_buf());
+        let results = self.live.seen.nodes.values().filter_map(|n| Some(n.result.as_ref()?.path.clone()));
         let new = |p: &PathBuf| !p.as_os_str().is_empty() && !self.files.contains_key(p);
-        for path in reads.filter(new).collect::<std::collections::HashSet<_>>() {
+        for path in reads.chain(results).filter(new).collect::<std::collections::HashSet<_>>() {
             self.files.insert(path.clone(), None);
             self.background(ctx, move || {
                 let info = image_io::info(&path).ok();
@@ -1442,7 +1443,7 @@ impl App {
                 }
                 self.errors.insert(path, (text, export));
             }
-            Msg::Ran { node, path, key, cut, seconds } => {
+            Msg::Ran { node, path, key, made, seconds } => {
                 self.history.end_gesture();
                 let Some(at) = self.live.places.place.get(&node).cloned() else { return };
                 let (id, above) = at.split_last().unwrap();
@@ -1450,6 +1451,10 @@ impl App {
                     self.errors.remove(&at);
                     self.log(format!("starnet done · {seconds:.1} s"), TEXT);
                     self.took.insert(node, seconds);
+                    if let Some(why) = made.coarse {
+                        self.log(format!("warn  the image went through StarNet at 16 bits: {why}"), WARN);
+                    }
+                    let cut = made.cut;
                     if cut > 0 {
                         let text = format!("warn  {cut} values outside 0 to 1 were cut off; stretch the input less");
                         self.log(text, WARN);
@@ -1643,7 +1648,7 @@ impl App {
                     || self.swept.get(&id).is_some_and(|k| *k == sequences::without_images(&self.live.flat, id));
                 state = if current { State::Idle } else { State::Stale };
             }
-            if n.kind == Kind::StarNet && n.result.is_none() {
+            if n.kind == Kind::StarNet && n.result.is_none() && self.starnet.as_ref().is_some_and(|p| !p.float) {
                 state = State::DepthWarn;
             }
             let no_tool = n.kind == Kind::StarNet && self.starnet_sought && self.starnet.is_none();

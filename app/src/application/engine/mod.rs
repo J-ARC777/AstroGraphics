@@ -283,8 +283,7 @@ pub enum Msg {
         node: NodeId,
         path: PathBuf,
         key: u64,
-        /// Values that were outside 0 to 1.
-        cut: usize,
+        made: starnet::Made,
         seconds: f32,
     },
     Exported {
@@ -626,11 +625,11 @@ impl Worker {
                     path,
                     seconds: seconds(),
                 }),
-                Task::StarNet(tool) => self.starnet(&job, tool, &stop).map(|(key, path, cut)| Msg::Ran {
+                Task::StarNet(tool) => self.starnet(&job, tool, &stop).map(|(key, path, made)| Msg::Ran {
                     node: job.node,
                     path,
                     key,
-                    cut,
+                    made,
                     seconds: seconds(),
                 }),
                 Task::All(turns, key) => Ok(self.sweep(&job, turns, *key, &stop)),
@@ -687,7 +686,7 @@ impl Worker {
     }
 
     /// Runs StarNet on the node's input. Returns the key of what it worked on, and the file it made.
-    fn starnet(&self, job: &ExportJob, tool: &Tool, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf, usize)> {
+    fn starnet(&self, job: &ExportJob, tool: &Tool, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf, starnet::Made)> {
         if stop() {
             return Err(Fail::Cancelled);
         }
@@ -710,7 +709,7 @@ impl Worker {
             if stop() { Err("cancelled".into()) } else { Ok(()) }
         };
         match starnet::run(starnet::Job { program: &tool.program, planes, linear, stride, to: &to }, &report) {
-            Ok(cut) => Ok((key, to, cut)),
+            Ok(made) => Ok((key, to, made)),
             Err(_) if stop() => Err(Fail::Cancelled),
             Err(e) => fail(&e),
         }

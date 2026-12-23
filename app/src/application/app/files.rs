@@ -198,7 +198,6 @@ impl App {
         }
         self.errors.remove(path);
         self.log(format!("> starnet {}", crate::application::graph::doc::plain(&name)), TEXT);
-        self.log(format!("warn  {name} works at 16 bits: 32F → 16 → 32F"), WARN);
         let tool = Tool { program, results: self.settings.results.clone() };
         self.engine.starnet(self.live.seen.clone(), flat, tool);
         self.status = self.engine.status();
@@ -215,7 +214,7 @@ impl App {
         match self.settings.set_starnet(program.clone()) {
             Ok(()) => {
                 self.log("StarNet program set".into(), TEXT);
-                self.starnet = Some(starnet::Program { path: program, version: None, license: None });
+                self.starnet = Some(starnet::Program { path: program, version: None, float: true, license: None });
                 let ctx = self.ctx.clone();
                 self.seek_starnet(&ctx);
             }
