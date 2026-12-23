@@ -946,7 +946,7 @@ fn stars_become_points_and_a_mask() {
             data[y as usize * 3000 + x as usize] += 0.5 * (-d / 18.0).exp();
         }
     }
-    let f = File(std::env::temp_dir().join(format!("node-editor-{}-stars.tif", std::process::id())));
+    let f = File(std::env::temp_dir().join(format!("node-editor-{}-star-grid.tif", std::process::id())));
     let planes = Planes { size, data: vec![data.clone(), data.clone(), data], depth: "32F" };
     image_io::write(&f.0, &planes, "32F", &|_| Ok(())).unwrap();
     let e = engine(2 << 30);
@@ -955,7 +955,11 @@ fn stars_become_points_and_a_mask() {
         &[Edit::Insert { kind: Kind::Stars, after: 0 }, Edit::Insert { kind: Kind::StarMask, after: 6 }],
     );
     e.view(Arc::new(d.clone()), 6, None, None, None, true);
-    let Msg::Image { img, stars: Some(stars), .. } = next(&e, LONG) else { panic!("expected stars") };
+    let (img, stars) = match next(&e, LONG) {
+        Msg::Image { img, stars: Some(stars), .. } => (img, stars),
+        Msg::Failed { text, .. } => panic!("expected stars, but {text}"),
+        _ => panic!("expected stars"),
+    };
     assert_eq!((img.full, img.channels, stars.list.len()), (size, 3, 60), "the image itself, with its stars");
     for (x, y) in &places {
         assert!(stars.list.iter().any(|s| (s.x - x).hypot(s.y - y) < 0.3 && (s.fwhm / 7.06 - 1.0).abs() < 0.1));
