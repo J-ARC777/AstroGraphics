@@ -105,6 +105,11 @@ impl Stretch {
         }
     }
 
+    /// How far LO and HI go for an image with these numbers. 1 is the white of one that was stretched.
+    pub fn top(&self, stats: &[Stats]) -> f32 {
+        if self.normalized { 1.0 } else { stats.iter().fold(1.0, |a, s| s.max.max(a)) }
+    }
+
     /// What LO and HI start with.
     pub fn defaults(&self) -> [f32; 2] {
         if self.stats.is_empty() {
@@ -112,8 +117,7 @@ impl Stretch {
         }
         let all = average(&self.stats);
         let lo = if self.auto() { black_point(&all) } else { 0.0 };
-        // In an image that was stretched, 1 is the white that somebody chose.
-        [lo, if self.normalized { 1.0 } else { all.max.max(1.0) }]
+        [lo, self.top(&self.stats)]
     }
 
     /// Shows values from 0 to 1 as they are, which is right for the result of [`Self::as_node`].
@@ -910,7 +914,7 @@ mod tests {
         for (normalized, hi) in [(true, 1.0), (false, 2.5)] {
             s.normalized = normalized;
             s.reset(&[Stats { median: 0.2, madn: 0.1, max: 2.5 }]);
-            assert_eq!([s.lo, s.hi], [0.0, hi]);
+            assert_eq!([s.lo, s.hi, s.top(&s.stats)], [0.0, hi, hi]);
         }
     }
 

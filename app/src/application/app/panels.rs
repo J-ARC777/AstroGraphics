@@ -779,7 +779,7 @@ impl App {
 
     /// LO and HI. True when one of them changed.
     fn stretch_sliders(&mut self, ui: &mut Ui, wide: f32) -> bool {
-        let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
+        let top = self.summary.as_ref().map_or(1.0, |i| self.stretch.top(&i.stats));
         let mut changed = false;
         let defaults = self.stretch.defaults();
         ui.allocate_ui(vec2(wide, 40.0), |ui| {
