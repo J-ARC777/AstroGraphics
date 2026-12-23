@@ -14,7 +14,7 @@ pub const NODE: Spec = Spec {
         float("length", 5.0, 600.0, 120.0, 0),
         float("width", 0.5, 4.0, 1.0, 2),
         float("strength", 0.0, 2.0, 0.5, 2),
-        float("angle", -90.0, 90.0, 45.0, 1),
+        float("angle", -90.0, 90.0, 0.0, 1),
         choice("rays", &["4", "6", "8", "2"]),
     ],
     work: Work::Drawn(draw),
