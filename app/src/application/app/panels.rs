@@ -762,10 +762,7 @@ impl App {
                 egui::Button::new(if room > 340.0 { "APPLY AS NODE" } else { "APPLY" }),
             );
             if button
-                .on_hover_text(self.with_key(
-                    "Adds a node that does what the view does: MTF Stretch, or Levels when HI is above 1",
-                    Cmd::ApplyView,
-                ))
+                .on_hover_text(self.with_key("Adds an MTF Stretch node that does what the view does", Cmd::ApplyView))
                 .clicked()
             {
                 let ctx = ui.ctx().clone();
@@ -779,7 +776,6 @@ impl App {
 
     /// LO and HI. True when one of them changed.
     fn stretch_sliders(&mut self, ui: &mut Ui, wide: f32) -> bool {
-        let top = self.summary.as_ref().map_or(1.0, |i| self.stretch.top(&i.stats));
         let mut changed = false;
         let defaults = self.stretch.defaults();
         ui.allocate_ui(vec2(wide, 40.0), |ui| {
@@ -789,7 +785,7 @@ impl App {
                 ui.spacing_mut().button_padding = vec2(4.0, 1.0);
                 for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
                     let default = defaults[(name == "HI") as usize];
-                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even, bar: Bar::None };
+                    let range = Slide { min: 0.0, max: 1.0, default, decimals: 4, scale: Scale::Even, bar: Bar::None };
                     let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
                         Some(Change::To(v)) => v,
                         Some(Change::Reset) => default,

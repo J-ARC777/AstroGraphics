@@ -924,17 +924,10 @@ impl Doc {
                 self.apply(&Edit::Connect { from, to: *to, input: *input })?;
             }
             Edit::Stretch { after, mtf } => {
-                let [low, _, high] = *mtf;
-                // MTF has no white point above 1. Levels does the same there by putting out less than 1.
-                let (kind, values) = if high > 1.0 {
-                    (Kind::Levels, vec![(0, low), (4, (1.0 - low) / (high - low))])
-                } else {
-                    (Kind::Mtf, mtf.iter().copied().enumerate().collect())
-                };
-                self.apply(&Edit::Insert { kind, after: *after })?;
+                self.apply(&Edit::Insert { kind: Kind::Mtf, after: *after })?;
                 let id = self.last_added().unwrap();
-                for (param, v) in values {
-                    self.apply(&Edit::Set { id, param, value: Value::Float(v) })?;
+                for (param, v) in mtf.iter().enumerate() {
+                    self.apply(&Edit::Set { id, param, value: Value::Float(*v) })?;
                 }
             }
             Edit::Delete(id) => self.delete(&[*id])?,

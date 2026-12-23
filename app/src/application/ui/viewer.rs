@@ -96,43 +96,17 @@ impl Stretch {
         [self.lo, self.hi] = self.defaults();
     }
 
-    /// Brings HI down to an image that has become darker, unless somebody has set LO or HI by hand.
-    pub fn lower(&mut self, stats: &[Stats]) {
-        let untouched = [self.lo, self.hi] == self.defaults();
-        let new = Self { stats: stats.to_vec(), ..*self };
-        if untouched && new.defaults()[1] < self.hi {
-            self.reset(stats);
-        }
-    }
-
-    /// How far LO and HI go for an image with these numbers. 1 is the white of one that was stretched.
-    pub fn top(&self, stats: &[Stats]) -> f32 {
-        if self.normalized { 1.0 } else { stats.iter().fold(1.0, |a, s| s.max.max(a)) }
-    }
-
-    /// What LO and HI start with.
+    /// What LO and HI start with. They go from 0 to 1 for every image, and what is above 1 shows as white.
     pub fn defaults(&self) -> [f32; 2] {
-        if self.stats.is_empty() {
-            return [0.0, 1.0];
-        }
-        let all = average(&self.stats);
-        let lo = if self.auto() { black_point(&all) } else { 0.0 };
-        [lo, self.top(&self.stats)]
+        let auto = self.auto() && !self.stats.is_empty();
+        [if auto { black_point(&average(&self.stats)).min(1.0) } else { 0.0 }, 1.0]
     }
 
-    /// Shows values from 0 to 1 as they are, which is right for the result of [`Self::as_node`].
-    pub fn plain(&mut self) {
-        (self.lo, self.hi, self.stats) = (0.0, 1.0, vec![]);
-    }
-
-    /// Shadows, midtones and highlights of a node that shows what the view shows now.
-    /// A node has one curve for all channels. Highlights are above 1 only without a curve.
+    /// Shadows, midtones and highlights of an MTF node that shows what the view shows now.
+    /// A node has one curve for all channels.
     pub fn as_node(&self) -> [f32; 3] {
-        // Nobody sees a hundredth, and MTF has the more useful handles.
-        let hi = if self.auto() || self.hi <= 1.01 { self.hi.min(1.0) } else { self.hi };
-        let one = Self { hi, stats: self.stats.clone(), ..*self };
-        let [lo, hi, mid] = one.params();
-        [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
+        let [lo, hi, mid] = self.params();
+        [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0].clamp(0.0, 1.0)]
     }
 
     /// Lower end, upper end and midtones of what the view does to an image, or nothing if it is a mask.
@@ -894,28 +868,17 @@ mod tests {
     }
 
     #[test]
-    fn the_range_comes_down_after_a_bypass_unless_it_was_set_by_hand() {
-        let up_to = |max| [Stats { median: 0.2, madn: 0.1, max }];
-        let mut s = Stretch::start();
-        s.reset(&up_to(4.0));
-        s.lower(&up_to(6.0));
-        assert_eq!(s.hi, 4.0, "a brighter image shows as brighter");
-        s.lower(&up_to(1.0));
-        assert_eq!(s.hi, 1.0);
-        s.reset(&up_to(4.0));
-        s.hi = 3.0;
-        s.lower(&up_to(1.0));
-        assert_eq!(s.hi, 3.0);
-    }
-
-    #[test]
-    fn white_stays_at_1_in_a_stretched_image() {
-        let mut s = Stretch::start();
-        for (normalized, hi) in [(true, 1.0), (false, 2.5)] {
-            s.normalized = normalized;
-            s.reset(&[Stats { median: 0.2, madn: 0.1, max: 2.5 }]);
-            assert_eq!([s.lo, s.hi, s.top(&s.stats)], [0.0, hi, hi]);
+    fn white_is_1_for_every_image() {
+        for (mode, normalized) in [(Mode::Linear, false), (Mode::Linear, true), (Mode::Autostretch, true)] {
+            for max in [0.3, 1.0, 2.5] {
+                let mut s = Stretch { mode, normalized, lo: 0.1, hi: 0.4, ..Stretch::start() };
+                s.reset(&[Stats { median: 0.2, madn: 0.01, max }]);
+                assert_eq!([s.lo, s.hi], [0.0, 1.0]);
+            }
         }
+        let mut s = Stretch { mode: Mode::Autostretch, ..Stretch::start() };
+        s.reset(&[Stats { median: 0.2, madn: 0.01, max: 2.5 }]);
+        assert_eq!([s.lo, s.hi], [0.2 - SHADOW_CLIP * 0.01, 1.0]);
     }
 
     #[test]

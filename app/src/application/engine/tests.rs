@@ -2317,21 +2317,16 @@ fn a_view_stretch_applied_as_a_node_looks_the_same() {
     use crate::application::ui::viewer::{Mode, Stretch};
     let (f, img) = image("apply-view", [64, 48], 3);
     let e = engine(1 << 30);
-    for (mode, lo, hi) in [
-        (Mode::Linear, 0.0, 0.2),
-        (Mode::Linear, 0.1, 0.35),
-        (Mode::Linear, 0.0, 3.0),
-        (Mode::Linear, 0.2, 1.5),
-        (Mode::Autostretch, 0.02, 0.95),
-    ] {
+    for (mode, lo, hi) in [(Mode::Linear, 0.0, 0.2), (Mode::Linear, 0.1, 0.35), (Mode::Autostretch, 0.02, 0.95)] {
         let stats = img.data.iter().map(|p| image_io::stats(p)).collect();
         let mut view = Stretch { mode, lo, hi, stats, ..Stretch::start() };
         let before = view.curve().unwrap();
         let d = with(&open(&f), &[Edit::Stretch { after: 0, mtf: view.as_node() }]);
         let kind = d.nodes[&d.last_added().unwrap()].kind;
-        assert_eq!(kind, if hi > 1.0 { Kind::Levels } else { Kind::Mtf });
+        assert_eq!(kind, Kind::Mtf);
         let got = render(&e, &d, d.last_added().unwrap()).unwrap();
-        (view.mode, _) = (Mode::Linear, view.plain());
+        view.mode = Mode::Linear;
+        view.reset(&got.data.iter().map(|p| image_io::stats(p)).collect::<Vec<_>>());
         let after = view.curve().unwrap();
         for (old, new) in img.data.iter().flatten().zip(got.data.iter().flatten()) {
             let (old, new) = (Stretch::shade(before, *old), Stretch::shade(after, *new));
