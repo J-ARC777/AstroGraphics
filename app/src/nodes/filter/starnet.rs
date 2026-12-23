@@ -13,9 +13,11 @@ pub const NODE: Spec = Spec {
     words: "starless stars remove ai",
     params: &[
         choice("input", &["Stretched", "Linear"]),
-        choice("output", &["Starless", "Stars"]),
+        choice("show", &["Starless", "Stars"])
+            .tip("What the view shows of this node. Both have an output of their own, which does not depend on it."),
         choice("stride", &["256", "128", "64"]),
     ],
+    outputs: Some((1, &["starless", "stars"])),
     work: Work::StarNet(Pixel::of(CODE)),
     ..OP
 };
@@ -24,7 +26,7 @@ pub const NODE: Spec = Spec {
 const CODE: &str = r"
 fn pixel(v: vec3f, p: vec2u) -> vec3f {
     let b = other_image(p);
-    if ($output == 0.0) { return b; }
+    if ($show == 0.0) { return b; }
     return v - b;
 }
 ";

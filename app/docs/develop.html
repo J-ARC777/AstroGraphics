@@ -90,6 +90,7 @@ nodes! {
 <tr><td><code>words</code></td><td>Other words people may search for. Required.</td></tr>
 <tr><td><code>params</code></td><td>The parameters, in order. See below.</td></tr>
 <tr><td><code>inputs</code>, <code>output</code></td><td>Socket types: <code>Ty::Image</code>, <code>Ty::Mask</code>, <code>Ty::Data</code>, <code>Ty::Points</code> (stars).</td></tr>
+<tr><td><code>outputs</code></td><td>For several outputs: the place of a choice among the parameters, and their names, which are its first options. The node only computes what the choice says; the app makes sure that each wire gets its own output.</td></tr>
 <tr><td><code>channels</code></td><td><code>Same</code> as the input (default), <code>One</code>, <code>Three</code>, <code>Most</code>, or <code>Count(f)</code>.</td></tr>
 <tr><td><code>only_color</code></td><td>The node leaves mono images alone, and says so.</td></tr>
 <tr><td><code>rows</code></td><td>The parameters repeat per row, with ADD ROW.</td></tr>

@@ -60,6 +60,9 @@ pub struct Spec {
     pub class: Class,
     pub inputs: &'static [Ty],
     pub output: Option<Ty>,
+    /// For a node with several outputs: their names, and the choice among the parameters whose first options are
+    /// these. That choice says what the view shows; a wire always carries the output that it comes from.
+    pub outputs: Option<(usize, &'static [&'static str])>,
     pub channels: Channels,
     pub params: &'static [Param],
     /// The parameters, an image and a mask input repeat for every row.
@@ -91,6 +94,7 @@ pub const OP: Spec = Spec {
     class: Class::Live,
     inputs: &[Ty::Image, Ty::Mask],
     output: Some(Ty::Image),
+    outputs: None,
     channels: Channels::Same,
     params: &[],
     rows: false,
@@ -352,6 +356,11 @@ pub struct Behind {
 }
 
 impl Kind {
+    /// The names of the outputs, for a kind that has several.
+    pub fn outputs(self) -> &'static [&'static str] {
+        self.spec().outputs.map_or(&[], |o| o.1)
+    }
+
     pub fn spec(self) -> &'static Spec {
         &SPECS[self as usize]
     }

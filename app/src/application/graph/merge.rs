@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use egui::{pos2, vec2};
 
-use crate::application::graph::doc::{DOWN, Doc, Frozen, Keys, Kind, Node, NodeId, accepts, origin};
+use crate::application::graph::doc::{DOWN, Doc, Frozen, Keys, Kind, Node, NodeId, Source, Value, accepts, origin};
 use crate::application::spec::Ty;
 
 /// An input socket of an inner node.
@@ -41,6 +41,12 @@ impl Group {
     pub fn end(&self) -> NodeId {
         let out = self.doc.nodes.get(&self.out).filter(|n| n.kind == Kind::Output);
         out.and_then(|n| n.inputs[0]).unwrap_or(self.out)
+    }
+
+    /// Which output of that node it is.
+    fn end_out(&self) -> usize {
+        let out = self.doc.nodes.get(&self.out).filter(|n| n.kind == Kind::Output);
+        out.map_or(0, |n| n.out_of(0))
     }
 
     pub fn inputs(&self) -> Vec<Ty> {
@@ -74,7 +80,7 @@ impl Group {
             let ty = pick.filter(|p| *p != out).and_then(|p| Some((p, self.doc.nodes.get(&p)?.output()?)));
             if let Some((p, ty)) = ty {
                 let n = Arc::make_mut(&mut self.doc).node_mut(out)?;
-                n.inputs[0] = Some(p);
+                n.wire(0, Some((p, 0)));
                 n.follow(ty);
             }
             (self.out, self.fixed) = (out, false);
@@ -174,8 +180,10 @@ impl Doc {
         if changed {
             g = g.settle(&old, pick)?;
             let was = old.doc.doors();
-            let from = |d: &NodeId| was.iter().position(|w| w == d).and_then(|k| n.inputs[k]);
-            n.inputs = g.doc.doors().iter().map(from).collect();
+            let from = |d: &NodeId| was.iter().position(|w| w == d).and_then(|k| n.source(k));
+            let from: Vec<_> = g.doc.doors().iter().map(from).collect();
+            n.inputs = vec![None; from.len()];
+            from.into_iter().enumerate().for_each(|(k, f)| n.wire(k, f));
         }
         n.group = Some(Arc::new(g));
         self.nodes.insert(*id, Arc::new(n));
@@ -246,8 +254,10 @@ impl Doc {
                 let mut n = Node::clone(n);
                 n.binds.clear(); // the values are in the parameters
                 n.inputs.iter_mut().flatten().for_each(|i| *i = new[i]);
+                n.outs.retain(|_, o| new.get(&o.0).map(|f| o.0 = *f).is_some());
                 if let Some(k) = doors.iter().position(|d| d == i) {
-                    n.inputs = vec![shell.inputs[k]]; // passes it on, see `resolve`
+                    n.inputs = vec![None];
+                    n.wire(0, shell.source(k)); // passes it on, see `resolve`
                 }
                 if n.is_live_group() {
                     todo.push((new[i], join(&path, *i)));
@@ -255,7 +265,59 @@ impl Doc {
                 d.nodes.insert(new[i], Arc::new(n));
             }
         }
+        d.part_outputs(&mut p);
         (d, p)
+    }
+
+    /// Makes every node put out one image. The choice in a node with several outputs says which one the view
+    /// shows. For a wire from another output there is a twin of the node, which only differs in that choice. So
+    /// nothing that works on a flat graph has to know about outputs.
+    fn part_outputs(&mut self, p: &mut Places) {
+        // A frozen node shows what it was, whatever its parameters say now.
+        let shows = |n: &Node, param: usize| {
+            let was = n.frozen.as_ref().and_then(|f| f.doc.nodes.get(&f.id)).filter(|w| w.kind == n.kind);
+            was.map_or(n.choice(param), |w| w.choice(param))
+        };
+        let mut twins: BTreeMap<Source, NodeId> = BTreeMap::new();
+        let mut turned: Vec<(NodeId, usize, NodeId)> = vec![];
+        for (id, n) in &self.nodes {
+            for (from, out, k) in (0..n.inputs.len()).filter_map(|k| n.source(k).map(|(f, o)| (f, o, k))) {
+                let Some(source) = self.nodes.get(&from) else { continue };
+                let Some((param, _)) = source.kind.spec().outputs else { continue };
+                if shows(source, param) == out {
+                    continue;
+                }
+                let twin = *twins.entry((from, out)).or_insert_with(|| {
+                    let mut h = DefaultHasher::new();
+                    (&p.place[&from], "output", out).hash(&mut h);
+                    let first = (h.finish() % INNER as u64) as NodeId;
+                    let number = (0..).map(|k| INNER + (first + k) % INNER).find(|n| !p.place.contains_key(n)).unwrap();
+                    p.place.insert(number, p.place[&from].clone());
+                    number
+                });
+                turned.push((*id, k, twin));
+            }
+        }
+        for (id, k, twin) in turned {
+            Arc::make_mut(self.nodes.get_mut(&id).expect("just seen")).inputs[k] = Some(twin);
+        }
+        for n in self.nodes.values_mut().filter(|n| !n.outs.is_empty()) {
+            Arc::make_mut(n).outs.clear();
+        }
+        // Last, so that their own inputs are right.
+        for ((from, out), twin) in twins {
+            let mut n = Node::clone(&self.nodes[&from]);
+            let Some((param, _)) = n.kind.spec().outputs else { continue };
+            n.params[param] = Value::Choice(out);
+            if let Some(f) = &mut n.frozen {
+                let mut was = Doc::clone(&f.doc);
+                if let Ok(w) = was.node_mut(f.id) {
+                    w.params[param] = Value::Choice(out);
+                }
+                *f = Frozen::new(Arc::new(was), f.id);
+            }
+            self.nodes.insert(twin, Arc::new(n));
+        }
     }
 
     /// What a node at some level puts out now, to keep.
@@ -313,21 +375,25 @@ impl Doc {
             [out] => out,
             _ => chosen.or(ends.first().copied()).ok_or("the selection has no output")?,
         };
-        // One input per outside node. The main chain comes first, then left to right.
+        // A subgraph has one output, so one of that node's goes out: the first that is used outside.
+        let used = fed(out).filter(|(to, _)| !inside.contains(to));
+        let used = used.flat_map(|(_, n)| (0..n.inputs.len()).filter_map(|k| n.source(k)));
+        let part = used.filter(|s| s.0 == out).map(|s| s.1).min().unwrap_or(0);
+        // One input per outside node, or output of one. The main chain comes first, then left to right.
         let mut order: Vec<NodeId> = inside.iter().copied().collect();
         order.sort_by(|a, b| self.nodes[a].pos.x.total_cmp(&self.nodes[b].pos.x));
         let main = self.chain(out).into_iter().take_while(|i| inside.contains(i)).last().unwrap_or(out);
         order.retain(|i| *i != main);
         order.insert(0, main);
-        let mut feeds: Vec<(NodeId, Vec<Socket>)> = vec![];
+        let mut feeds: Vec<(Source, Vec<Socket>)> = vec![];
         let mut inner = BTreeMap::new();
         for id in order {
             let mut n = Node::clone(&self.nodes[&id]);
             n.binds.retain(|b| inside.contains(&b.from));
             n.routes.retain(|_, r| inside.contains(&r.0));
-            for (i, from) in n.inputs.iter_mut().enumerate() {
-                let Some(f) = from.filter(|f| !inside.contains(f)) else { continue };
-                *from = None;
+            for i in 0..n.inputs.len() {
+                let Some(f) = n.source(i).filter(|f| !inside.contains(&f.0)) else { continue };
+                n.wire(i, None);
                 match feeds.iter_mut().find(|(o, _)| *o == f) {
                     Some((_, sockets)) => sockets.push((id, i)),
                     None => feeds.push((f, vec![(id, i)])),
@@ -339,25 +405,33 @@ impl Doc {
         let (from, feeds): (Vec<_>, Vec<_>) = feeds.into_iter().unzip();
         let mut inner = Doc::build(inner, None)?;
         inner.add_doors(&feeds)?;
-        let end = inner.add(Kind::Output, pos + vec2(360.0, 0.0));
-        let ty = inner.nodes[&out].output().ok_or("the selection has no output")?;
-        let n = inner.node_mut(end)?;
-        n.inputs[0] = Some(out);
-        n.follow(ty);
+        let end = inner.add_end((out, part))?;
         let group = Group { doc: Arc::new(inner), out: end, fixed: false };
         let center = middle(inside.iter().map(|i| &*self.nodes[i]));
         let new = self.add(Kind::Group, center.unwrap_or(pos));
         let n = self.node_mut(new)?;
         n.group = Some(Arc::new(group));
-        n.inputs = from.into_iter().map(Some).collect();
+        n.inputs = vec![None; from.len()];
+        from.into_iter().enumerate().for_each(|(k, f)| n.wire(k, Some(f)));
         self.nodes.retain(|i, _| !inside.contains(i));
-        self.rewire(out, Some(new));
-        ends.iter().filter(|e| **e != out).for_each(|e| self.rewire(*e, None));
+        self.rewire(out, Some(part), Some((new, 0)));
+        ends.iter().for_each(|e| self.rewire(*e, None, None));
         self.drop_misfits();
         if self.viewed.is_some_and(|v| inside.contains(&v)) {
             self.viewed = Some(new);
         }
         Ok(new)
+    }
+
+    /// Adds an Output node behind an output.
+    pub fn add_end(&mut self, from: Source) -> Result<NodeId, String> {
+        let n = self.nodes.get(&from.0).ok_or("the selection has no output")?;
+        let (pos, ty) = (n.pos, n.output().ok_or("the selection has no output")?);
+        let end = self.add(Kind::Output, pos + vec2(360.0, 0.0));
+        let n = self.node_mut(end)?;
+        n.wire(0, Some(from));
+        n.follow(ty);
+        Ok(end)
     }
 
     /// Gives each group of open sockets an Input node.
@@ -371,7 +445,7 @@ impl Doc {
             let first = self.nodes[&sockets[0].0].pos;
             let door = self.add(Kind::Input, first + vec2(-360.0, 150.0 * k as f32));
             let n = self.node_mut(door)?;
-            n.params[0] = crate::application::graph::doc::Value::Choice(match ty {
+            n.params[0] = Value::Choice(match ty {
                 Ty::Mask => 1,
                 Ty::Points => 2,
                 _ => 0,
@@ -406,13 +480,15 @@ impl Doc {
         let shift = middle(contents().map(|(_, n)| &**n)).map_or(up, |m| shell.pos - up - m);
         let new: HashMap<NodeId, NodeId> = contents().map(|(i, n)| (*i, self.add(n.kind, n.pos + shift))).collect();
         // What an Input node passed on now comes straight from outside.
-        let source = |i: NodeId| match doors.iter().position(|d| *d == i) {
-            Some(k) => shell.inputs[k],
-            None => new.get(&i).copied(), // an Output node with nothing on it
+        let source = |(i, out): Source| match doors.iter().position(|d| *d == i) {
+            Some(k) => shell.source(k),
+            None => new.get(&i).map(|i| (*i, out)), // an Output node with nothing on it
         };
         for (i, n) in contents() {
             let mut n = Node::clone(n);
-            n.inputs.iter_mut().for_each(|f| *f = f.and_then(source));
+            for k in 0..n.inputs.len() {
+                n.wire(k, n.source(k).and_then(source));
+            }
             n.binds.iter_mut().for_each(|b| b.from = new[&b.from]);
             n.routes.retain(|_, r| new.get(&r.0).map(|f| r.0 = *f).is_some());
             if clash.contains(i) {
@@ -424,18 +500,24 @@ impl Doc {
             self.nodes.insert(new[i], Arc::new(n));
         }
         self.nodes.remove(&id);
-        self.rewire(id, source(g.end()));
+        let end = source((g.end(), g.end_out()));
+        self.rewire(id, None, end);
         if self.viewed == Some(id) {
-            self.viewed = source(g.end());
+            self.viewed = end.map(|e| e.0);
         }
         self.drop_misfits();
         Ok(())
     }
 
-    /// Everything that took pixels from `from` takes them from `to`.
-    fn rewire(&mut self, from: NodeId, to: Option<NodeId>) {
+    /// Everything that took pixels from `from`, or only from one of its outputs, takes them from `to`.
+    fn rewire(&mut self, from: NodeId, out: Option<usize>, to: Option<Source>) {
         for n in self.nodes.values_mut().filter(|n| n.inputs.contains(&Some(from))) {
-            Arc::make_mut(n).inputs.iter_mut().filter(|i| **i == Some(from)).for_each(|i| *i = to);
+            let n = Arc::make_mut(n);
+            for k in 0..n.inputs.len() {
+                if n.source(k).is_some_and(|s| s.0 == from && out.is_none_or(|o| o == s.1)) {
+                    n.wire(k, to);
+                }
+            }
         }
     }
 
@@ -645,7 +727,7 @@ mod tests {
         assert_eq!((g.end(), g.output()), (2, Some(Ty::Image)));
         assert_ne!(key(&d, 5), key(&Doc::starter(), 5));
         // A mask on the Output node makes the subgraph a mask.
-        at(&mut d, &mut h, &[id], Edit::Place { kind: Kind::Luma, pos: pos2(0.0, 0.0), hook: Hook::From(2) });
+        at(&mut d, &mut h, &[id], Edit::Place { kind: Kind::Luma, pos: pos2(0.0, 0.0), hook: Hook::From(2, 0) });
         at(&mut d, &mut h, &[id], Edit::Output(3));
         assert_eq!(d.nodes[&id].output(), Some(Ty::Mask));
         assert!(h.run_at(&mut d, &[id], Edit::Add { kind: Kind::Output, pos: pos2(0.0, 0.0) }).is_err());
@@ -767,11 +849,11 @@ mod tests {
         assert_eq!(d.nodes[&a].inputs, [Some(1)]);
         at(&mut d, &mut h, &[a], Edit::Add { kind: Kind::Input, pos: pos2(0.0, 300.0) });
         assert_eq!(d.nodes[&a].inputs, [Some(1), None]);
-        at(&mut d, &mut h, &[], Edit::Connect { from: 0, to: a, input: 1 });
+        at(&mut d, &mut h, &[], Edit::Connect { from: 0, to: a, input: 1, out: 0 });
         let second = *d.level(&[a]).unwrap().doors().last().unwrap();
         at(&mut d, &mut h, &[a], Edit::Set { id: second, param: 0, value: Value::Choice(2) });
         assert_eq!(d.nodes[&a].inputs, [Some(1), None], "an image does not fit a star input");
-        at(&mut d, &mut h, &[], Edit::Connect { from: 0, to: a, input: 0 });
+        at(&mut d, &mut h, &[], Edit::Connect { from: 0, to: a, input: 0, out: 0 });
         let first = d.level(&[a]).unwrap().doors()[0];
         at(&mut d, &mut h, &[a], Edit::Delete(first));
         assert_eq!(d.nodes[&a].inputs, [None]);
@@ -803,5 +885,167 @@ mod tests {
                 assert_eq!(new.pos, n.pos + vec2(by, by), "small {small}");
             }
         }
+    }
+
+    /// Read File 0, Exposure 1, Background Extract 6, Blend 4 with the corrected image and the background, Write 5.
+    fn two_outputs() -> Doc {
+        let mut d = Doc::starter();
+        run(&mut d, Edit::Insert { kind: Kind::Background, after: 1 });
+        run(&mut d, Edit::Connect { from: 6, to: 4, input: 0, out: 0 });
+        run(&mut d, Edit::Connect { from: 6, to: 4, input: 1, out: 1 });
+        d
+    }
+
+    /// Which output a flat graph takes from the Background Extract nodes in front of an input.
+    fn taken(d: &Doc, id: NodeId, input: usize) -> usize {
+        let (flat, _) = d.flat();
+        let from = flat.nodes[&id].inputs[input].unwrap();
+        let (_, _, n) = origin(&flat, from).unwrap();
+        assert_eq!(n.kind, Kind::Background);
+        n.choice(6)
+    }
+
+    #[test]
+    fn a_wire_carries_its_output_whatever_the_view_shows() {
+        let d = two_outputs();
+        let (flat, places) = d.flat();
+        assert_eq!((taken(&d, 4, 0), taken(&d, 4, 1), flat.nodes.len()), (0, 1, d.nodes.len() + 1));
+        assert!(flat.nodes.values().all(|n| n.outs.is_empty()));
+        assert!(flat.nodes.keys().all(|i| places.place.contains_key(i)));
+        let was = key(&d, 5);
+        for show in [1, 2, 0] {
+            let mut e = d.clone();
+            let _ = History::default().run(&mut e, Edit::Set { id: 6, param: 6, value: Value::Choice(show) });
+            assert_eq!((key(&e, 5), taken(&e, 4, 0), taken(&e, 4, 1)), (was, 0, 1), "shows {show}");
+        }
+        // Another output is another image.
+        let mut e = d.clone();
+        run(&mut e, Edit::Connect { from: 6, to: 4, input: 1, out: 0 });
+        assert_ne!(key(&e, 5), was);
+        // One node behind the other: the background of a background.
+        let mut e = d.clone();
+        run(&mut e, Edit::Add { kind: Kind::Background, pos: pos2(0.0, 900.0) });
+        run(&mut e, Edit::Connect { from: 6, to: 7, input: 0, out: 1 });
+        run(&mut e, Edit::Connect { from: 7, to: 4, input: 1, out: 1 });
+        let (flat, _) = e.flat();
+        let second = flat.nodes[&4].inputs[1].unwrap();
+        let first = flat.nodes[&second].inputs[0].unwrap();
+        assert_eq!([second, first].map(|i| flat.nodes[&i].choice(6)), [1, 1]);
+        // Only some nodes have more than one.
+        assert!(refuse(&d, Edit::Connect { from: 1, to: 4, input: 1, out: 1 }).contains("no such output"));
+        assert!(refuse(&d, Edit::Connect { from: 6, to: 4, input: 1, out: 2 }).contains("no such output"));
+    }
+
+    #[test]
+    fn one_starnet_run_is_enough_for_both_outputs() {
+        let mut d = Doc::starter();
+        run(&mut d, Edit::Insert { kind: Kind::StarNet, after: 1 });
+        run(&mut d, Edit::Connect { from: 6, to: 4, input: 0, out: 0 });
+        run(&mut d, Edit::Connect { from: 6, to: 4, input: 1, out: 1 });
+        run(&mut d, Edit::Result { id: 6, path: "starless.tif".into(), key: None });
+        let (flat, _) = d.flat();
+        let [starless, stars] = [0, 1].map(|k| flat.nodes[&4].inputs[k].unwrap());
+        assert_eq!([starless, stars].map(|i| flat.nodes[&i].choice(1)), [0, 1]);
+        assert_eq!(flat.nodes[&starless].result, flat.nodes[&stars].result);
+        let made = flat.nodes[&stars].result.as_ref().unwrap().key;
+        assert_eq!([starless, stars].map(|i| flat.starnet_key(i)), [made; 2]);
+        assert!(d.stale().is_empty());
+        run(&mut d, expose(2.0));
+        assert_eq!(d.stale().len(), 1, "another image needs another run");
+    }
+
+    #[test]
+    fn a_second_output_survives_every_edit() {
+        let d = two_outputs();
+        let was = key(&d, 5);
+        // Undo and redo.
+        let (mut e, mut h) = (d.clone(), History::default());
+        h.run(&mut e, Edit::Connect { from: 6, to: 4, input: 1, out: 0 }).unwrap();
+        h.undo(&mut e);
+        assert!(e.same_nodes(&d) && key(&e, 5) == was);
+        h.redo(&mut e);
+        assert_eq!(e.nodes[&4].source(1), Some((6, 0)));
+        // A copy of the node it goes to.
+        let mut e = d.clone();
+        run(&mut e, Edit::Duplicate(4));
+        assert_eq!(e.nodes[&e.last_added().unwrap()].source(1), Some((6, 1)));
+        // Copies of both, through the text of the clipboard.
+        let text = crate::application::graph::project::copy(&d, &[6, 4]);
+        let from = Arc::new(crate::application::graph::project::read_copy(&text).unwrap().unwrap());
+        let mut e = d.clone();
+        run(&mut e, Edit::Paste { from, at: pos2(0.0, 900.0), hook: None });
+        let new = e.nodes.iter().find(|(i, n)| **i > 6 && n.kind == Kind::Blend).unwrap().1;
+        let (from, out) = new.source(1).unwrap();
+        assert!(from > 6 && out == 1 && e.nodes[&from].kind == Kind::Background);
+        // A dot in the wire, and away with it.
+        let mut e = d.clone();
+        run(&mut e, Edit::PlaceOn { kind: Kind::Dot, pos: pos2(0.0, 900.0), from: 6, to: 4, input: 1 });
+        let dot = e.last_added().unwrap();
+        assert_eq!((e.nodes[&dot].source(0), e.nodes[&4].source(1)), (Some((6, 1)), Some((dot, 0))));
+        assert_eq!(taken(&e, 4, 1), 1);
+        run(&mut e, Edit::Delete(dot));
+        assert_eq!((e.nodes[&4].source(1), key(&e, 5)), (Some((6, 1)), was));
+        // A new node takes over the first output only.
+        let mut e = d.clone();
+        run(&mut e, Edit::Insert { kind: Kind::Levels, after: 6 });
+        let new = e.last_added().unwrap();
+        assert_eq!((e.nodes[&4].source(0), e.nodes[&4].source(1)), (Some((new, 0)), Some((6, 1))));
+        // Another kind of node has one output.
+        let mut e = d.clone();
+        run(&mut e, Edit::Swap { id: 6, kind: Kind::Levels });
+        assert_eq!((e.nodes[&4].source(1), e.nodes[&4].outs.len()), (Some((6, 0)), 0));
+        // Without the node, both take what it had.
+        let mut e = d.clone();
+        run(&mut e, Edit::Delete(6));
+        assert_eq!((e.nodes[&4].source(0), e.nodes[&4].source(1)), (Some((1, 0)), Some((1, 0))));
+        // Bypassed, both outputs pass the image on.
+        let mut e = d.clone();
+        run(&mut e, Edit::Bypass(6));
+        let (flat, _) = e.flat();
+        for k in 0..2 {
+            assert_eq!(origin(&flat, flat.nodes[&4].inputs[k].unwrap()).unwrap().1, 1);
+        }
+    }
+
+    #[test]
+    fn a_second_output_goes_through_subgraphs() {
+        let d = two_outputs();
+        let was = key(&d, 5);
+        // From outside into a subgraph: one input for each output. From inside, and all of it inside.
+        for (ids, inputs) in [(vec![4], vec![(6, 0), (6, 1)]), (vec![6, 4], vec![(1, 0)])] {
+            for bake in [false, true] {
+                let mut e = d.clone();
+                run(&mut e, Edit::Merge { ids: ids.clone(), bake });
+                let id = e.last_added().unwrap();
+                let shell = &e.nodes[&id];
+                let got: Vec<_> = (0..shell.inputs.len()).filter_map(|k| shell.source(k)).collect();
+                assert_eq!(got, inputs, "{ids:?}");
+                if !bake {
+                    assert_eq!(key(&e, 5), was, "{ids:?} in a subgraph");
+                }
+                if bake {
+                    run(&mut e, Edit::Thaw(id));
+                    assert_eq!(key(&e, 5), was, "{ids:?} live again");
+                }
+                run(&mut e, Edit::Unpack(id));
+                assert_eq!(key(&e, 5), was, "{ids:?} unpacked");
+            }
+        }
+        // Where only the second output is used outside, that is what the subgraph puts out.
+        let mut e = d.clone();
+        run(&mut e, Edit::Connect { from: 1, to: 4, input: 0, out: 0 });
+        let was = key(&e, 5);
+        run(&mut e, Edit::DeleteAll(vec![2, 3]));
+        run(&mut e, Edit::Merge { ids: vec![6], bake: false });
+        let id = e.last_added().unwrap();
+        assert_eq!((key(&e, 5), e.nodes[&4].source(1)), (was, Some((id, 0))));
+        run(&mut e, Edit::Unpack(id));
+        assert_eq!(key(&e, 5), was);
+        // A frozen node keeps both of its outputs.
+        let mut e = d.clone();
+        run(&mut e, Edit::Freeze(6));
+        let frozen = key(&e, 5);
+        run(&mut e, expose(3.0));
+        assert_eq!((taken(&e, 4, 0), taken(&e, 4, 1), key(&e, 5)), (0, 1, frozen));
     }
 }

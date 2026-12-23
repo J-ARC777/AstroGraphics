@@ -13,7 +13,7 @@
 <dl>
 <dt>Console name</dt><dd><code>background_extract</code></dd>
 <dt>In</dt><dd>image, mask (optional, where the node works)</dd>
-<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Out</dt><dd>corrected and background, each an image, with the channels of its input</dd>
 <dt>Search words</dt><dd>gradient removal light pollution dbe abe flatten</dd>
 </dl>
 <table>
@@ -24,7 +24,7 @@
 <tr><td><code>tolerance</code></td><td>0.5 to 5.0, default 2.0<br>How much brighter than the sky a tile may be, in sigma. Lower leaves out more of nebulas and galaxies.</td></tr>
 <tr><td><code>smoothing</code></td><td>0.10 to 1.00, default 0.30<br>How far the surface may miss the samples. Higher is calmer, lower follows every bump.</td></tr>
 <tr><td><code>correction</code></td><td>Subtract / Divide; default subtract<br>Subtract for light pollution and gradients, Divide for a vignette.</td></tr>
-<tr><td><code>show</code></td><td>Corrected / Background / Samples; default corrected<br>The result, the surface that comes off, or the tiles: those left out are red, or bright in a mono image.</td></tr>
+<tr><td><code>show</code></td><td>Corrected / Background / Samples; default corrected<br>What the view shows of this node: the result, the surface that comes off, or the tiles, where those left out are red, or bright in a mono image. The outputs do not depend on it.</td></tr>
 </table>
 <nav class="steps"><a href="lut.html">← LUT</a><a class="next" href="background_neutral.html">BACKGROUND NEUTRAL →</a></nav>
 </body>

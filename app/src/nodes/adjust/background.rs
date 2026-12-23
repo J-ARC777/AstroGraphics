@@ -22,9 +22,11 @@ pub const NODE: Spec = Spec {
         choice("correction", &["Subtract", "Divide"])
             .tip("Subtract for light pollution and gradients, Divide for a vignette."),
         choice("show", &["Corrected", "Background", "Samples"]).tip(
-            "The result, the surface that comes off, or the tiles: those left out are red, or bright in a mono image.",
+            "What the view shows of this node: the result, the surface that comes off, or the tiles, where those left \
+             out are red, or bright in a mono image. The outputs do not depend on it.",
         ),
     ],
+    outputs: Some((6, &["corrected", "background"])),
     offers: Some(|n, param, _| match param {
         1 => n.choice(0) == 0,
         4 => n.choice(0) == 1,

@@ -248,7 +248,7 @@ mod tests {
         h.run(&mut d, Edit::Paste { from: chain.clone(), at, hook: Some(Hook::Into(1, 0)) }).unwrap();
         assert_eq!(d.nodes[&1].inputs[0], d.last_added());
         h.undo(&mut d);
-        h.run(&mut d, Edit::Paste { from: chain, at, hook: Some(Hook::From(0)) }).unwrap();
+        h.run(&mut d, Edit::Paste { from: chain, at, hook: Some(Hook::From(0, 0)) }).unwrap();
         assert_eq!((d.nodes[&1].inputs[0], d.nodes[&(d.last_added().unwrap() - 1)].inputs[0]), (Some(0), Some(0)));
         // One node that fed two of them becomes a dot, so that one wire is enough.
         let mut two = Doc::starter();
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!((both.nodes.len(), both.nodes[&dot].kind), (3, Kind::Dot));
         assert!([2, 3].iter().all(|i| both.nodes[i].inputs[0] == Some(dot)));
         let last = d.last_added().unwrap();
-        h.run(&mut d, Edit::Paste { from: Arc::new(both), at, hook: Some(Hook::From(0)) }).unwrap();
+        h.run(&mut d, Edit::Paste { from: Arc::new(both), at, hook: Some(Hook::From(0, 0)) }).unwrap();
         assert!(d.nodes.iter().any(|(i, n)| *i > last && n.kind == Kind::Dot && n.inputs == [Some(0)]));
         // A list of stars has no place in it.
         let stars = d.add(Kind::Stars, pos2(0.0, 2000.0));

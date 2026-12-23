@@ -1697,6 +1697,7 @@ impl App {
                 bound: n.binds.len(),
                 colors: n.kind.spec().only_color,
                 small: n.small,
+                outs: n.outputs(),
                 letters: n.kind == Kind::Blend,
             }
         };
@@ -1706,7 +1707,7 @@ impl App {
             let from = n.inputs.iter().enumerate().filter_map(|(k, f)| Some((k, *index.get(&(*f)?)?)));
             from.map(move |(input, from)| {
                 let turns = n.routes.get(&input).filter(|r| n.inputs[input] == Some(r.0));
-                Wire { from, to, input, turns: turns.map_or(vec![], |r| r.1.clone()) }
+                Wire { from, to, input, out: n.out_of(input), turns: turns.map_or(vec![], |r| r.1.clone()) }
             })
         });
         let binds = self.level.nodes.iter().flat_map(|(id, n)| n.binds.iter().map(|b| (b.from, *id)));
@@ -2437,7 +2438,7 @@ impl App {
                 if let Some((hook, end)) = loose {
                     self.graph.fit = false; // keep the view still around the cursor
                     let output = match hook {
-                        Hook::From(id) | Hook::After(id) => self.level.nodes.get(&id).and_then(|n| n.output()),
+                        Hook::From(id, _) | Hook::After(id) => self.level.nodes.get(&id).and_then(|n| n.output()),
                         Hook::Into(..) => None,
                     };
                     let pos = Graph::at_end(kind, hook, output, end);
@@ -2455,13 +2456,13 @@ impl App {
     /// Whether an edit would put an image with colors into an input for masks.
     fn colors_a_mask(&self, edit: &Edit) -> bool {
         let (from, socket) = match edit {
-            Edit::Connect { from, to, input } => {
+            Edit::Connect { from, to, input, .. } => {
                 (from, self.level.nodes.get(to).and_then(|n| n.sockets().get(*input).copied()))
             }
             Edit::Insert { kind, after } | Edit::Place { kind, hook: Hook::After(after), .. } => {
                 (after, kind.spec().inputs.first().copied())
             }
-            Edit::Place { kind, hook: Hook::From(from), .. } => {
+            Edit::Place { kind, hook: Hook::From(from, _), .. } => {
                 let out = self.level.nodes.get(from).and_then(|n| n.output());
                 (from, out.and_then(|o| kind.takes(o)).and_then(|i| kind.spec().inputs.get(i).copied()))
             }
@@ -2506,7 +2507,7 @@ impl App {
     fn fits(&self, kind: Kind, hook: Hook) -> bool {
         let node = |id: &NodeId| self.level.nodes.get(id);
         match hook {
-            Hook::From(id) | Hook::After(id) => {
+            Hook::From(id, _) | Hook::After(id) => {
                 let fits = node(&id).and_then(|n| n.output()).and_then(|o| kind.takes(o)).is_some();
                 fits && !self.colors_a_mask(&Edit::Place { kind, pos: egui::Pos2::ZERO, hook })
             }
@@ -2569,6 +2570,7 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         bound: 0,
         colors: false,
         small: false,
+        outs: n.outputs(),
         letters: kind == Kind::Blend,
         name: n.name,
     };

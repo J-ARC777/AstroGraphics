@@ -133,11 +133,11 @@ fn exposure_matches_the_formula_with_mix_and_mask() {
     };
     let mixed = |v: f32, m: f32| v * (1.0 - m) + wet(v) * m;
     close(&render(&e, &d, 1).unwrap(), |c, i| mixed(img.data[c][i], 0.7), 2e-5);
-    let d = with(&d, &[Edit::Connect { from: 6, to: 1, input: 1 }]);
+    let d = with(&d, &[Edit::Connect { from: 6, to: 1, input: 1, out: 0 }]);
     let m = |i: usize| 0.7 * mask.data[0][i].clamp(0.0, 1.0);
     close(&render(&e, &d, 1).unwrap(), |c, i| mixed(img.data[c][i], m(i)), 2e-5);
     // A color image is no mask.
-    let d = with(&d, &[Edit::Connect { from: 0, to: 1, input: 1 }]);
+    let d = with(&d, &[Edit::Connect { from: 0, to: 1, input: 1, out: 0 }]);
     assert!(render(&e, &d, 1).unwrap_err().contains("mono"));
 }
 
@@ -195,7 +195,7 @@ fn every_blend_mode_and_mono_layers_work() {
         &[
             Edit::Add { kind: Kind::Read, pos: Default::default() },
             set(6, 0, Value::Path(g.0.clone())),
-            Edit::Connect { from: 6, to: 4, input: 1 },
+            Edit::Connect { from: 6, to: 4, input: 1, out: 0 },
             set(4, 1, Value::Float(0.35)),
         ],
     );
@@ -222,11 +222,11 @@ fn every_blend_mode_and_mono_layers_work() {
     let d = with(
         &base,
         &[
-            Edit::Connect { from: 6, to: 4, input: 0 },
-            Edit::Connect { from: 0, to: 4, input: 1 },
+            Edit::Connect { from: 6, to: 4, input: 0, out: 0 },
+            Edit::Connect { from: 0, to: 4, input: 1, out: 0 },
             set(4, 0, Value::Choice(1)),
             Edit::AddRow(4),
-            Edit::Connect { from: 6, to: 4, input: 3 },
+            Edit::Connect { from: 6, to: 4, input: 3, out: 0 },
             set(4, 2, Value::Choice(3)),
         ],
     );
@@ -242,7 +242,7 @@ fn every_blend_mode_and_mono_layers_work() {
 /// Starter graph plus a Pixel Math node (6) after the file.
 fn math(f: &File, text: &str) -> Doc {
     let add = Edit::Add { kind: Kind::Math, pos: Default::default() };
-    let wire = Edit::Connect { from: 0, to: 6, input: 0 };
+    let wire = Edit::Connect { from: 0, to: 6, input: 0, out: 0 };
     with(&open(f), &[add, wire, set(6, 0, Value::Expr(text.into()))])
 }
 
@@ -298,8 +298,8 @@ fn pixel_math_combines_images_and_makes_masks() {
     let more = [
         Edit::Add { kind: Kind::Read, pos: Default::default() },
         set(7, 0, Value::Path(m.0.clone())),
-        Edit::Connect { from: 7, to: 6, input: 2 },
-        Edit::Connect { from: 0, to: 6, input: 3 },
+        Edit::Connect { from: 7, to: 6, input: 2, out: 0 },
+        Edit::Connect { from: 0, to: 6, input: 3, out: 0 },
     ];
     let d = with(&math(&f, "G = in2 * 0.5 + in3.r"), &more);
     let got = render(&e, &d, 6).unwrap();
@@ -309,7 +309,7 @@ fn pixel_math_combines_images_and_makes_masks() {
     // Three mono images become one in color.
     let d = with(
         &d,
-        &[Edit::Connect { from: 7, to: 6, input: 0 }, set(6, 0, Value::Expr("R = in1; G = in2; B = 0".into()))],
+        &[Edit::Connect { from: 7, to: 6, input: 0, out: 0 }, set(6, 0, Value::Expr("R = in1; G = in2; B = 0".into()))],
     );
     let got = render(&e, &d, 6).unwrap();
     assert_eq!(got.data.len(), 3);
@@ -317,8 +317,10 @@ fn pixel_math_combines_images_and_makes_masks() {
     assert!(got.data[2].iter().all(|v| *v == 0.0));
 
     // K gives a mono image that works as a mask.
-    let d =
-        with(&math(&f, "K = R > 0.5"), &[Edit::Connect { from: 6, to: 1, input: 1 }, set(1, 1, Value::Float(0.25))]);
+    let d = with(
+        &math(&f, "K = R > 0.5"),
+        &[Edit::Connect { from: 6, to: 1, input: 1, out: 0 }, set(1, 1, Value::Float(0.25))],
+    );
     assert_eq!(render(&e, &d, 6).unwrap().data.len(), 1);
     let offset = |i: usize| if img.data[0][i] > 0.5 { 0.25 } else { 0.0 };
     close(&render(&e, &d, 1).unwrap(), |c, i| img.data[c][i] + offset(i), 1e-6);
@@ -380,7 +382,7 @@ fn errors_name_the_node_and_the_cause() {
         &[
             Edit::Add { kind: Kind::Read, pos: Default::default() },
             set(6, 0, Value::Path(g.0.clone())),
-            Edit::Connect { from: 6, to: 4, input: 1 },
+            Edit::Connect { from: 6, to: 4, input: 1, out: 0 },
         ],
     );
     assert!(render(&e, &d, 4).unwrap_err().contains("41 x 24"));
@@ -709,7 +711,7 @@ fn cancel_and_newer_requests_interrupt_a_slow_cook() {
     for i in 6..11 {
         let from = if i == 6 { 3 } else { i - 1 };
         let blur = Edit::Add { kind: Kind::Blur, pos: Default::default() };
-        d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0 }, set(i, 0, Value::Float(99.0))]);
+        d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0, out: 0 }, set(i, 0, Value::Float(99.0))]);
     }
     let d = Arc::new(d);
     e.view(d.clone(), 0, None, None, None, true);
@@ -854,7 +856,7 @@ fn masks_match_the_cpu() {
     let (b, pb) = image("mask-b", [90, 70], 1);
     let e = engine(1 << 30);
     let new = |kind| Edit::Add { kind, pos: Default::default() };
-    let join = |from, to, input| Edit::Connect { from, to, input };
+    let join = |from, to, input| Edit::Connect { from, to, input, out: 0 };
     let d = with(
         &open(&a),
         &[
@@ -911,7 +913,7 @@ fn mask_refine_grows_round_and_undoes_nothing_else() {
     image_io::write(&f.0, &Planes { size, data: vec![data], depth: "32F" }, "32F", &|_| Ok(())).unwrap();
     let e = engine(1 << 30);
     let d = with(&open(&f), &[Edit::Add { kind: Kind::MaskRefine, pos: Default::default() }]);
-    let d = with(&d, &[Edit::Connect { from: 0, to: 6, input: 0 }]);
+    let d = with(&d, &[Edit::Connect { from: 0, to: 6, input: 0, out: 0 }]);
     let at = |p: &Planes, x: usize, y: usize| p.data[0][y * 101 + x];
     let plain = render(&e, &d, 6).unwrap();
     assert!((at(&plain, 50, 50), at(&plain, 47, 50)) == (1.0, 0.0), "neutral at first");
@@ -2357,4 +2359,33 @@ fn a_view_stretch_applied_as_a_node_looks_the_same() {
             assert!((old - new).abs() < 2e-3, "{lo} to {hi}: {old} became {new}");
         }
     }
+}
+
+#[test]
+fn both_outputs_of_a_node_come_from_the_same_run() {
+    let e = engine(1 << 30);
+    let (f, img) = image("outputs", [90, 70], 3);
+    let mut d = with(
+        &open(&f),
+        &[
+            Edit::Insert { kind: Kind::Background, after: 0 },
+            Edit::Add { kind: Kind::Dot, pos: egui::pos2(0.0, 900.0) },
+            Edit::Add { kind: Kind::Dot, pos: egui::pos2(0.0, 1100.0) },
+            Edit::Connect { from: 6, to: 7, input: 0, out: 0 },
+            Edit::Connect { from: 6, to: 8, input: 0, out: 1 },
+        ],
+    );
+    let get = |d: &Doc, id| render(&e, &d.flat().0, id).unwrap();
+    let (corrected, sky) = (get(&d, 7), get(&d, 8));
+    // What was taken off, and the mean of the sky put back.
+    for c in 0..3 {
+        let left: Vec<f32> =
+            (0..img.data[c].len()).map(|i| corrected.data[c][i] + sky.data[c][i] - img.data[c][i]).collect();
+        assert!(left.iter().all(|v| (v - left[0]).abs() < 1e-4), "channel {c}");
+    }
+    assert_ne!(corrected.data, sky.data);
+    // The view shows what the node says; the wires stay as they are.
+    assert_eq!(get(&d, 6).data, corrected.data);
+    d = with(&d, &[set(6, 6, Value::Choice(1))]);
+    assert_eq!((get(&d, 6).data, get(&d, 7).data, get(&d, 8).data), (sky.data.clone(), corrected.data, sky.data));
 }

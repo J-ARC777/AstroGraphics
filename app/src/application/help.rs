@@ -47,6 +47,9 @@ pub fn output(kind: Kind) -> String {
         Channels::Most => "with as many channels as its widest input",
         Channels::Count(_) => "with channels as its parameters say",
     };
+    if let Some((_, names)) = s.outputs {
+        return format!("{}, each an {what}, {channels}", names.join(" and "));
+    }
     format!("{what}, {channels}")
 }
 

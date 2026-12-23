@@ -23,7 +23,7 @@
 <tr><td><code>place &lt;type&gt; &lt;x&gt; &lt;y&gt; into &lt;node&gt;[:input]</code></td><td>Adds a node at a place that feeds an input.</td></tr>
 <tr><td><code>place_on &lt;type&gt; &lt;x&gt; &lt;y&gt; &lt;from&gt; &lt;to&gt;[:input]</code></td><td>Adds a node into the wire from one node to an input of another. <code>place_on invert 900 80 curves_1 layer_blend_1</code></td></tr>
 <tr><td><code>splice &lt;node&gt; &lt;from&gt; &lt;to&gt;[:input]</code></td><td>Puts a node into the wire from one node to an input of another.</td></tr>
-<tr><td><code>connect &lt;from&gt; &lt;to&gt;[:input]</code></td><td>Wires a node's output to an input. <code>connect star_detect_1 star_mask_1</code></td></tr>
+<tr><td><code>connect &lt;from&gt;[.output] &lt;to&gt;[:input]</code></td><td>Wires a node's output to an input. <code>connect star_detect_1 star_mask_1</code> For a node with several outputs, the name says which one: <code>connect starnet_1.stars layer_merge_1:2</code></td></tr>
 <tr><td><code>disconnect &lt;node&gt;[:input]</code></td><td>Takes the wire off an input.</td></tr>
 <tr><td><code>duplicate &lt;node&gt;</code></td><td>Copies a node with its parameters.</td></tr>
 <tr><td><code>delete &lt;node&gt;…</code></td><td>Deletes nodes. What they fed takes their first input, so a chain stays wired.</td></tr>

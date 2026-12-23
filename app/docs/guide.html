@@ -124,7 +124,7 @@
 <li>Wavelet Sharpen: drag a bar for each size of detail. 1 leaves it as it is, 0 removes it, and more sharpens. The finest size is mostly noise, so detail weaker than <code>noise</code> times the measured noise is not strengthened. At 0 everything is.</li>
 <li>Crop, the gradients and Vignette: drag the frame on the small picture of the input. So for the center of Radial Blur.</li>
 <li>Retouch works on the image while it is selected and the viewer shows it or its input: a click places a spot, a drag paints a row of spots (for a satellite trail; their pixels come from beside the row), a ring drags, right-click on a ring removes it, Shift+wheel sizes the next spots and the one under the mouse, and Alt+click sets where the last spot takes its pixels. Up to 40 spots, each with its own size. The small picture in its properties still works too. Heal takes only the detail from there, Clone the pixels themselves.</li>
-<li>Background Extract fits a smooth sky to a grid of samples, leaves out those on bright objects, and subtracts or divides by it. Use it on linear data, and set "show" to Background to see what it takes off. A nebula that fills the image looks like sky to it, so keep the degree low then.</li>
+<li>Background Extract fits a smooth sky to a grid of samples, leaves out those on bright objects, and subtracts or divides by it. Use it on linear data, and set "show" to Background to see what it takes off. The node has two outputs, the corrected image and the background, and "show" only changes the view. A nebula that fills the image looks like sky to it, so keep the degree low then.</li>
 <li>Deconvolution wants linear data too. Set "fwhm" to the width of your stars in pixels. Such fine changes do not show in a small view, and a button there offers 100 %.</li>
 <li>Noise Reduction, Deconvolution and Background Extract look at the whole image first, so the preview of a halved image can differ a little from the full one.</li>
 <li>Crop, Rotate and Resample change the image's size, so A/B cannot lay such a result over its source. Both images of a blend must have one size.</li>
@@ -143,7 +143,7 @@
 
 <h2 id="subgraphs">Subgraphs</h2>
 <p>I or a double-click opens the selected subgraph, and U goes back out. The tabs above the graph show the open graphs; + makes a new one, which is a subgraph in MAIN, and × only closes the tab. Every level has its own viewed node. From outside, a subgraph shows only its output: its Output node, or else the last node of the stack, marked OUT. SUBGRAPH OUTPUT on a node inside chooses another one, and the same again returns to that. What comes in from outside arrives at Input nodes. Write nodes exist in the main graph only.</p>
-<p>Ctrl+G makes a subgraph of the selected nodes, in the middle of where they were. If several of them have an output, it shows the one you selected last, and you connect its Output node as you like.</p>
+<p>Ctrl+G makes a subgraph of the selected nodes, in the middle of where they were. A subgraph has one output, so of a node with two, only one goes out if both are used outside. If several of them have an output, it shows the one you selected last, and you connect its Output node as you like.</p>
 
 <h2 id="baking">Baking</h2>
 <p>F5 bakes the selected nodes into one that keeps its pixels. With several outputs it bakes what is viewed. A baked node is marked STALE when something above it changes; it never cooks again by itself. RE-RUN (or Shift+F5 for all) does that. It opens like a subgraph and can be unpacked, so nothing is lost.</p>
@@ -178,7 +178,7 @@
 <ol>
 <li>Install StarNet2 with its installer, in the folder it suggests (<code>C:\Program Files\StarNet2</code>). AstroGraphics finds <code>StarNet2\bin\starnet2.exe</code> there by itself, or on the PATH, and checks it. Edit &gt; Preferences &gt; STARNET shows which program it found.</li>
 <li>If StarNet2 is somewhere else, the first RUN of a STARNET node asks for its <code>starnet2.exe</code>. CHOOSE… under Edit &gt; Preferences &gt; STARNET, or CHOOSE PROGRAM… in the node's properties, changes it later; that also takes an older StarNet. The app keeps the choice. A STARNET node says NO STARNET while there is none.</li>
-<li>Add a STARNET node and press RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result is baked by itself. Mix, mask and output (starless or stars) change without a new run.</li>
+<li>Add a STARNET node and press RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result is baked by itself. The node has two outputs, starless and stars, both from the same run; "show" says which one the view has. Mix and mask change without a new run.</li>
 </ol>
 <p>StarNet++ is made by Nikita Misiura. AstroGraphics is not affiliated with or endorsed by StarNet++ or its author. StarNet++ is used under its own license, which comes with it: not open source, and for astrophotography only. STARNET2 LICENSE in the node's properties opens it. Read it before use.</p>
 

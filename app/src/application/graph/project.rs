@@ -15,7 +15,8 @@ use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 12;
+/// Until version 12, every node had one output, and a choice in some of them said which one that was.
+const VERSION: u32 = 13;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -48,7 +49,8 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         }
         for (i, from) in n.inputs.iter().enumerate() {
             if let Some(from) = from {
-                own += &format!("  in {i} {from}\n");
+                let out = Some(n.out_of(i)).filter(|o| *o > 0).map_or(String::new(), |o| format!(" {o}"));
+                own += &format!("  in {i} {from}{out}\n");
             }
         }
         for b in &n.binds {
@@ -155,7 +157,18 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             match word {
                 "" => return Ok(()),
                 "graph" => {
-                    if let Some((nodes, viewed)) = open.replace(Default::default()) {
+                    if let Some((mut nodes, viewed)) = open.replace(Default::default()) {
+                        if version <= 12 {
+                            let chosen: BTreeMap<NodeId, usize> =
+                                nodes.iter().filter_map(|(i, n)| Some((*i, n.chosen_output()?))).collect();
+                            for n in nodes.values_mut() {
+                                let n = Arc::make_mut(n);
+                                for k in 0..n.inputs.len() {
+                                    let from = n.inputs[k].and_then(|f| Some((f, *chosen.get(&f)?)));
+                                    from.into_iter().for_each(|f| n.wire(k, Some(f)));
+                                }
+                            }
+                        }
                         graphs.push(Arc::new(Doc::build(nodes, viewed)?));
                     }
                     return Ok(());
@@ -211,7 +224,9 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     if n.inputs.len() <= socket {
                         n.inputs.resize(socket + 1, None);
                     }
-                    n.inputs[socket] = Some(id(from)?);
+                    let (from, out) = from.split_once(' ').unwrap_or((from, "0"));
+                    let out = out.parse().map_err(|_| "an output number is wrong")?;
+                    n.wire(socket, Some((id(from)?, out)));
                 }
                 "frozen" => {
                     // Files from before M3 leave the number out when it is the node's own.
@@ -238,6 +253,11 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                         let feeds = words.iter().map(|w| w.split('+').map(socket).collect());
                         Arc::make_mut(&mut doc).add_doors(&feeds.collect::<Result<Vec<_>, String>>()?)?;
                     }
+                    let chosen = doc.nodes.get(&out).filter(|_| version <= 12).and_then(|n| n.chosen_output());
+                    let (out, fixed) = match chosen {
+                        Some(o) => (Arc::make_mut(&mut doc).add_end((out, o))?, false),
+                        None => (out, fixed),
+                    };
                     let g = Group { doc, out, fixed };
                     g.check()?;
                     n.group = Some(Arc::new(g));
@@ -320,7 +340,7 @@ mod tests {
             Edit::AddRow(4),
             Edit::Insert { kind: Kind::Math, after: 2 },
             Edit::Set { id: 6, param: 0, value: Value::Expr("R = in2; G = R * \"1".replace('"', "")) },
-            Edit::Connect { from: 0, to: 6, input: 3 },
+            Edit::Connect { from: 0, to: 6, input: 3, out: 0 },
             Edit::Duplicate(4),
             Edit::View(4),
             Edit::Insert { kind: Kind::StarNet, after: 1 },
@@ -532,5 +552,52 @@ mod tests {
         assert!(d.nodes[&id].unstored().is_none());
         std::fs::remove_file(&file).unwrap();
         assert!(from_text(&text, &dir()).unwrap().nodes[&id].unstored().is_some(), "made again without its file");
+    }
+
+    #[test]
+    fn outputs_are_saved_and_old_choices_become_wires() {
+        let key = |d: &Doc, id: NodeId| Keys::of(&d.flat().0, id);
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        for e in [
+            Edit::Insert { kind: Kind::Background, after: 1 },
+            Edit::Connect { from: 6, to: 4, input: 1, out: 1 },
+            Edit::Insert { kind: Kind::StarNet, after: 0 },
+        ] {
+            h.run(&mut d, e).unwrap();
+        }
+        let text = to_text(&d, &dir());
+        assert!(text.contains("  in 1 6 1\n") && text.contains("  in 0 6\n"), "{text}");
+        assert_eq!(from_text(&text, &dir()).unwrap().nodes, d.nodes);
+        assert!(from_text(&text.replace("  in 1 6 1\n", "  in 1 6 2\n"), &dir()).is_err(), "there is no third");
+        // Until version 12, the choice said what came out. The same images must go through the wires now.
+        let old = |d: &Doc| {
+            let text = to_text(d, &dir()).replacen(&format!("{HEAD} {VERSION}"), &format!("{HEAD} 12"), 1);
+            from_text(&text, &dir()).unwrap_or_else(|e| panic!("{e}\n{text}"))
+        };
+        h.run(&mut d, Edit::Connect { from: 6, to: 4, input: 1, out: 0 }).unwrap();
+        assert_eq!(old(&d).nodes, d.nodes, "nothing changes where the first one was chosen");
+        for (id, param, to) in [(6, 6, 2), (7, 1, 1)] {
+            let mut before = d.clone();
+            h.run(&mut before, Edit::Set { id, param, value: Value::Choice(1) }).unwrap();
+            let now = old(&before);
+            assert_eq!(now.nodes[&to].source(0), Some((id, 1)));
+            // As the old app did it: whatever the node showed went into the wire.
+            assert_eq!(key(&now, 5), Keys::of(&before, 5));
+        }
+        // A subgraph that ends in such a node.
+        let mut inner = Doc::default();
+        let door = inner.add(Kind::Input, pos2(0.0, 0.0));
+        let stars = inner.add(Kind::StarNet, pos2(360.0, 0.0));
+        let n = inner.node_mut(stars).unwrap();
+        (n.inputs[0], n.params[1]) = (Some(door), Value::Choice(1));
+        let mut d = Doc::starter();
+        let group = d.add(Kind::Group, pos2(0.0, 900.0));
+        let n = d.node_mut(group).unwrap();
+        n.group = Some(Arc::new(Group { doc: Arc::new(inner), out: stars, fixed: true }));
+        n.inputs = vec![Some(1)];
+        d.node_mut(5).unwrap().inputs[0] = Some(group);
+        let (flat, _) = old(&d).flat();
+        let shown = crate::application::graph::doc::origin(&flat, 5).unwrap().2;
+        assert_eq!((shown.kind, shown.choice(1)), (Kind::StarNet, 1));
     }
 }
