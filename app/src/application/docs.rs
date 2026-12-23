@@ -118,7 +118,8 @@ pub(crate) mod write {
         if !s.params.is_empty() {
             out += "<table>\n<tr><th>Parameter</th><th>Values</th></tr>\n";
             for (name, p) in listed(s.params) {
-                out += &format!("<tr><td><code>{}</code></td><td>{}</td></tr>\n", esc(&name), esc(&values(p)));
+                let tip = if p.tip.is_empty() { String::new() } else { format!("<br>{}", esc(p.tip)) };
+                out += &format!("<tr><td><code>{}</code></td><td>{}{tip}</td></tr>\n", esc(&name), esc(&values(p)));
             }
             out += "</table>\n";
         }

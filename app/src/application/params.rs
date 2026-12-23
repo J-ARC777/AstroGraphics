@@ -98,6 +98,8 @@ pub struct Param {
     /// The option that a new node has.
     first: usize,
     pub colors: Colors,
+    /// What it does, in a sentence. Shows over its name and in the documentation.
+    pub tip: &'static str,
 }
 
 impl Param {
@@ -116,6 +118,11 @@ impl Param {
 
     pub const fn first(mut self, option: usize) -> Self {
         self.first = option;
+        self
+    }
+
+    pub const fn tip(mut self, tip: &'static str) -> Self {
+        self.tip = tip;
         self
     }
 
@@ -270,7 +277,7 @@ pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Par
     param(name, ParamKind::Choice(options))
 }
 pub const fn param(name: &'static str, kind: ParamKind) -> Param {
-    Param { name, kind, first: 0, colors: Colors::None }
+    Param { name, kind, first: 0, colors: Colors::None, tip: "" }
 }
 /// The farthest that a number of a data node goes. The user sets its real range.
 pub const FAR: f32 = 1e6;

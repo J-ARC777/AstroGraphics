@@ -203,8 +203,15 @@ impl App {
         }
         let mut to = None;
         if count > 1 {
-            let range =
-                Slide { min: 1.0, max: count as f32, default: 1.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
+            let range = Slide {
+                min: 1.0,
+                max: count as f32,
+                default: 1.0,
+                decimals: 0,
+                scale: Scale::Even,
+                bar: Bar::None,
+                tip: "",
+            };
             let now = at.map_or(1.0, |a| (a + 1) as f32);
             to = match slider(ui, egui::Id::unique(("image", id)), &format!("{:<10}", "image"), now, range) {
                 Some(Change::To(v)) => Some(v.round().clamp(1.0, count as f32) as usize - 1),

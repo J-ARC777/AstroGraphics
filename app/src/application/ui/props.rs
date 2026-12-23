@@ -32,7 +32,15 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     if n.kind.has_strip() {
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
+            let range = Slide {
+                min: 0.0,
+                max: 100.0,
+                default: 100.0,
+                decimals: 0,
+                scale: Scale::Even,
+                bar: Bar::None,
+                tip: "",
+            };
             let free = n.bound(MIX).is_none();
             let mix = |ui: &mut Ui| slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range);
             match ui.add_enabled_ui(free, mix).inner {
@@ -103,7 +111,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     }
                     Colors::Ends(a, b) => Bar::Ends(hex(a), hex(b)),
                 };
-                let mut range = Slide { min, max, default, decimals, scale, bar };
+                let mut range = Slide { min, max, default, decimals, scale, bar, tip: p.tip };
                 if let Some([min, max]) = n.limits() {
                     range = Slide { min, max, ..range };
                 }
@@ -126,7 +134,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             (ParamKind::Choice(options), Value::Choice(v)) if *options == OFF_ON => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let name = ui.label(quiet(format!("{:<10}", p.name)));
+                    if !p.tip.is_empty() {
+                        name.on_hover_text(p.tip);
+                    }
                     if toggle(ui, *v == 1, options[*v]).clicked() {
                         set(Value::Choice(1 - v));
                     }
@@ -134,7 +145,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             (ParamKind::Choice(options), Value::Choice(v)) => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let name = ui.label(quiet(format!("{:<10}", p.name)));
+                    if !p.tip.is_empty() {
+                        name.on_hover_text(p.tip);
+                    }
                     let mut pick = *v;
                     egui::ComboBox::from_id_salt((id, i))
                         .width(ui.available_width().min(150.0))
@@ -187,7 +201,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     });
             }
             (ParamKind::Numbers, Value::Expr(text)) => {
-                ui.label(quiet(format!("{:<10}", p.name)));
+                let name = ui.label(quiet(format!("{:<10}", p.name)));
+                if !p.tip.is_empty() {
+                    name.on_hover_text(p.tip);
+                }
                 let key = Id::unique(("numbers", id, i));
                 let mut now = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| text.clone());
                 let field = egui::TextEdit::multiline(&mut now).desired_rows(3).font(egui::TextStyle::Monospace);
@@ -208,7 +225,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             (ParamKind::Name, Value::Expr(text)) => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let name = ui.label(quiet(format!("{:<10}", p.name)));
+                    if !p.tip.is_empty() {
+                        name.on_hover_text(p.tip);
+                    }
                     let mut now = text.clone();
                     let (hint, tip) = match n.kind {
                         Kind::Sequence => (
@@ -302,7 +322,10 @@ fn driven(ui: &mut Ui, doc: &Doc, id: NodeId, param: usize, edits: &mut Vec<Edit
     let n = &doc.nodes[&id];
     let Some((b, (p, v))) = n.bound(param).zip(n.slot(param)) else { return };
     ui.horizontal(|ui| {
-        ui.label(quiet(format!("{:<10}", p.name)));
+        let name = ui.label(quiet(format!("{:<10}", p.name)));
+        if !p.tip.is_empty() {
+            name.on_hover_text(p.tip);
+        }
         let Some(from) = doc.nodes.get(&b.from) else { return };
         let part = if parts(from.kind) > 1 { format!(" {}", from.param(b.part).name) } else { String::new() };
         let value = match (&v, &p.kind) {

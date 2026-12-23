@@ -18,13 +18,13 @@
 </dl>
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
-<tr><td><code>model</code></td><td>Polynomial / Spline; default polynomial</td></tr>
-<tr><td><code>degree</code></td><td>1 to 5, default 2</td></tr>
-<tr><td><code>samples</code></td><td>6 to 40, default 20</td></tr>
-<tr><td><code>tolerance</code></td><td>0.5 to 5.0, default 2.0</td></tr>
-<tr><td><code>smoothing</code></td><td>0.00 to 1.00, default 0.30</td></tr>
-<tr><td><code>correction</code></td><td>Subtract / Divide; default subtract</td></tr>
-<tr><td><code>show</code></td><td>Corrected / Background; default corrected</td></tr>
+<tr><td><code>model</code></td><td>Polynomial / Spline; default polynomial<br>Polynomial is stiff and suits an even gradient. Spline follows uneven light.</td></tr>
+<tr><td><code>degree</code></td><td>1 to 5, default 2<br>How often the surface may bend. 1 is a flat slope, 2 also takes off a vignette.</td></tr>
+<tr><td><code>samples</code></td><td>6 to 40, default 20<br>Tiles along the longer side of the image. The middle value of each one is a sample of the sky.</td></tr>
+<tr><td><code>tolerance</code></td><td>0.5 to 5.0, default 2.0<br>How much brighter than the sky a tile may be, in sigma. Lower leaves out more of nebulas and galaxies.</td></tr>
+<tr><td><code>smoothing</code></td><td>0.10 to 1.00, default 0.30<br>How far the surface may miss the samples. Higher is calmer, lower follows every bump.</td></tr>
+<tr><td><code>correction</code></td><td>Subtract / Divide; default subtract<br>Subtract for light pollution and gradients, Divide for a vignette.</td></tr>
+<tr><td><code>show</code></td><td>Corrected / Background / Samples; default corrected<br>The result, the surface that comes off, or the tiles: those left out are red, or bright in a mono image.</td></tr>
 </table>
 <nav class="steps"><a href="lut.html">← LUT</a><a class="next" href="background_neutral.html">BACKGROUND NEUTRAL →</a></nav>
 </body>
