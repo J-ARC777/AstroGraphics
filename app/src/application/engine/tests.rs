@@ -2397,48 +2397,57 @@ fn file_of(name: &str, size: [u32; 2], data: Vec<Vec<f32>>) -> File {
 }
 
 #[test]
-fn film_looks_are_gentle_and_keep_the_order_of_tones() {
+fn mastering_is_gentle_and_cuts_nothing_off() {
     let e = engine(1 << 30);
     // Greys from -0.2 to 1.4, 1000 to a step of 1.
     let ramp: Vec<f32> = (0..1601).map(|i| (i as f32 - 200.0) / 1000.0).collect();
-    let f = file_of("film", [1601, 1], vec![ramp.clone(); 3]);
-    let names: Vec<&str> = Kind::Film.params().iter().map(|p| p.name).collect();
-    let mut ends: Vec<Vec<f32>> = vec![];
-    for contrast in [-1.0, 1.0] {
-        for (toe, shoulder) in [(0.0, 1.0), (1.0, 0.0), (1.0, 1.0)] {
-            ends.push(vec![contrast, toe, shoulder, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 240.0, 1.0]);
+    let f = file_of("master", [1601, 1], vec![ramp.clone(); 3]);
+    let (c, colors) = image("master-color", [64, 64], 3);
+    let names: Vec<&str> = Kind::Mastering.params().iter().map(|p| p.name).collect();
+    let mut all: Vec<(&str, Vec<f32>)> = Kind::Mastering.spec().looks.iter().map(|l| (l.0, l.1.to_vec())).collect();
+    for contrast in [-0.3, 0.2] {
+        for (pivot, tint) in [(0.0, 1.0), (0.05, -1.0), (0.5, 1.0), (0.9, -1.0)] {
+            all.push(("", vec![0.08, contrast, pivot, 0.92, 0.3, tint, tint]));
+            all.push(("", vec![0.0, contrast, pivot, 1.0, 0.3, tint, -tint]));
         }
     }
-    let looks = Kind::Film.spec().looks.iter().map(|l| (l.0, l.1.to_vec()));
-    for (name, values) in looks.chain(ends.into_iter().map(|v| ("", v))) {
+    let light = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    for (name, values) in all {
         let params: Vec<_> = names.iter().copied().zip(values.iter().map(|v| F(*v))).collect();
-        let (d, id) = only(&f, Kind::Film, &params);
+        let (d, id) = only(&f, Kind::Mastering, &params);
         let got = render(&e, &d, id).unwrap();
-        let light: Vec<f32> =
-            (0..1601).map(|i| 0.2126 * got.data[0][i] + 0.7152 * got.data[1][i] + 0.0722 * got.data[2][i]).collect();
-        assert!(light.windows(2).all(|w| w[1] > w[0]), "{name} {values:?} turns tones around");
-        assert!(light[1600] > 1.2, "{name} cuts off what is above white");
-        if name.is_empty() {
-            continue;
+        let y: Vec<f32> = (0..1601).map(|i| light([0, 1, 2].map(|c| got.data[c][i]))).collect();
+        assert!(y.windows(2).all(|w| w[1] > w[0]), "{name} {values:?} turns tones around");
+        let most = y.iter().zip(&ramp).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.1, "{name} {values:?} moves a grey by {most}");
+        println!("{name} moves a grey by {most:.3} at most");
+        for p in &got.data {
+            assert!((p[200] - values[0]).abs() < 1e-5 && (p[1200] - values[3]).abs() < 1e-5, "{name}: black, white");
         }
         if name == "Neutral" {
             assert_eq!(got.data, vec![ramp.clone(); 3]);
         }
-        let most = light.iter().zip(&ramp).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        println!("{name}: moves a grey by {most:.3} at most");
-        assert!(most < 0.08, "{name} moves a grey by {most}");
-        // Without fade and warmth, black and white are what they were.
-        if values[3] == 0.0 && values[6] == 0.0 {
-            assert!(got.data.iter().all(|p| p[200].abs() < 1e-5 && (p[1200] - 1.0).abs() < 1e-5), "{name}");
+        // What was between black and white stays there, whatever its color.
+        let (d, id) = only(&c, Kind::Mastering, &params);
+        let got = render(&e, &d, id).unwrap();
+        for i in 0..64 * 64 {
+            let [was, now] = [&colors, &got].map(|p| [0, 1, 2].map(|c| p.data[c][i]));
+            if was.iter().all(|v| (0.0..=1.0).contains(v)) {
+                assert!(now.iter().all(|v| (-1e-5..=1.00001).contains(v)), "{name} {values:?}: {was:?} became {now:?}");
+            }
+            if values[4] == -1.0 && values[5] == 0.0 && values[6] == 0.0 {
+                assert!((now[0] - now[1]).abs() < 1e-5 && (now[1] - now[2]).abs() < 1e-5, "{name} has a color");
+            }
+            if values[4..] == [0.0; 3] {
+                assert!((now[0] - now[1] - was[0] + was[1]).abs() < 1e-5, "the tone sliders keep the colors");
+            }
         }
     }
-    // Black and white film has no colors.
-    let (c, _) = image("film-color", [64, 64], 3);
-    let bw = Kind::Film.spec().looks.iter().find(|l| l.0 == "B&W Soft").unwrap().1;
-    let params: Vec<_> = names.iter().copied().zip(bw.iter().map(|v| F(*v))).collect();
-    let (d, id) = only(&c, Kind::Film, &params);
-    let got = render(&e, &d, id).unwrap();
-    close(&got, |_, i| got.data[0][i], 1e-5);
+    // The pivot is the median of the image, and stays where it is.
+    let params: Vec<_> = names.iter().copied().zip([0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0].map(F)).collect();
+    let (d, id) = only(&f, Kind::Mastering, &params);
+    let got = render(&e, &d, id).unwrap().data.remove(0);
+    assert!((got[800] - 0.6).abs() < 1e-3 && got[900] > ramp[900] + 0.01 && got[700] < ramp[700] - 0.01);
 }
 
 #[test]
@@ -2450,34 +2459,40 @@ fn film_grain_is_even_repeats_and_spares_black_and_white() {
         (mean, (p.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / p.len() as f32).sqrt())
     };
     let grey = flat("grain", 0.5);
-    let make = |f: &File, size: f32, rough: f32, color: f32, seed: f32| {
-        let all =
-            [("amount", F(0.5)), ("size", F(size)), ("roughness", F(rough)), ("color", F(color)), ("seed", F(seed))];
-        only(f, Kind::FilmGrain, &all)
+    let make = |f: &File, size: f32, rough: f32, color: usize, seed: f32| {
+        let all = [
+            ("amount", F(0.05)),
+            ("shape", C(2)),
+            ("size", F(size)),
+            ("roughness", F(rough)),
+            ("color", C(color)),
+            ("seed", F(seed)),
+        ];
+        only(f, Kind::AddNoise, &all)
     };
-    for (size, rough, color) in [(1.0, 0.0, 0.0), (2.0, 0.4, 0.15), (2.0, 1.0, 1.0), (4.0, 0.5, 0.5)] {
+    for (size, rough, color) in [(1.0, 0.0, 0), (2.0, 0.4, 0), (2.0, 1.0, 1), (4.0, 0.5, 1)] {
         let (d, id) = make(&grey, size, rough, color, 1.0);
         let got = render(&e, &d, id).unwrap();
         for p in &got.data {
             let (mean, s) = spread(p);
-            // Half of 0.1, whatever the grain is like.
+            // As much as asked for, whatever the grain is like.
             assert!((mean - 0.5).abs() < 0.004 && (s - 0.05).abs() < 0.006, "{size} {rough} {color}: {mean} {s}");
         }
-        assert_eq!(got.data[0] == got.data[1], color == 0.0);
+        assert_eq!(got.data[0] == got.data[1], color == 0);
         assert_eq!(render(&e, &d, id).unwrap().data, got.data);
         let (d, id) = make(&grey, size, rough, color, 2.0);
         assert_ne!(render(&e, &d, id).unwrap().data, got.data);
     }
     // Larger grain: neighbors are more alike.
     let alike = |size: f32| {
-        let (d, id) = make(&grey, size, 0.0, 0.0, 1.0);
+        let (d, id) = make(&grey, size, 0.0, 0, 1.0);
         let p = render(&e, &d, id).unwrap().data.remove(0);
         (0..65535).map(|i| (p[i] - 0.5) * (p[i + 1] - 0.5)).sum::<f32>() / 65535.0 / 0.0025
     };
     let (small, large) = (alike(1.0), alike(4.0));
     assert!(small < 0.5 && large > 0.8, "{small} {large}");
     // A preview at half size is about as grainy as the full image made half as large.
-    let (d, id) = make(&grey, 3.0, 0.3, 0.0, 1.0);
+    let (d, id) = make(&grey, 3.0, 0.3, 0, 1.0);
     let full = render(&e, &d, id).unwrap().data.remove(0);
     let half: Vec<f32> = (0..128 * 128)
         .map(|i| [0, 1, 256, 257].map(|k| full[i / 128 * 512 + i % 128 * 2 + k]).iter().sum::<f32>() / 4.0)
@@ -2489,7 +2504,7 @@ fn film_grain_is_even_repeats_and_spares_black_and_white() {
     assert!((a / b - 1.0).abs() < 0.25, "half size {a}, preview {b}");
     for (name, v) in [("grain-black", 0.0), ("grain-white", 1.0)] {
         let f = flat(name, v);
-        let (d, id) = make(&f, 2.0, 0.5, 0.5, 1.0);
+        let (d, id) = make(&f, 2.0, 0.5, 1, 1.0);
         assert!(render(&e, &d, id).unwrap().data.iter().flatten().all(|x| *x == v), "{name}");
     }
 }

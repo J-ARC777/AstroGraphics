@@ -134,7 +134,7 @@ impl Looks {
     }
 }
 
-/// Lines like `My look: contrast 0.2 fade 0.1`. Others are left out.
+/// Lines like `My look: contrast 0.1 lift 0.02`. Others are left out.
 fn read(file: &Path) -> Result<Vec<Saved>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
@@ -169,10 +169,10 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("astrographics-looks-{}", std::process::id()));
         let mut looks = Looks::new(dir.clone());
-        let mut n = Node::new(Kind::Film, "FILM".into(), Default::default());
+        let mut n = Node::new(Kind::Mastering, "M".into(), Default::default());
         let first = looks.names(n.kind).len();
         assert!(looks.of(&n).is_some(), "a new node has a look");
-        n.params[0] = Value::Float(0.123);
+        n.params[0] = Value::Float(0.0123);
         assert_eq!(looks.of(&n), None);
         for bad in ["", "a:b", "custom", looks.names(n.kind)[1].to_uppercase().as_str()] {
             assert!(checked(n.kind, bad).is_err(), "{bad}");
@@ -183,11 +183,11 @@ mod tests {
         let mut other = Looks::new(dir.clone());
         assert_eq!((other.of(&n), other.names(n.kind).len()), (Some("My sky 2"), first + 1));
         let mut m = n.clone();
-        m.params[0] = Value::Float(-0.2);
+        m.params[0] = Value::Float(0.05);
         other.save(&m, "B").unwrap();
         looks.save(&m, "my SKY 2").unwrap();
         assert_eq!((looks.names(n.kind).len(), looks.saved(n.kind)[1].name.as_str()), (first + 2, "my SKY 2"));
-        assert_eq!(looks.values(&n, "my sky 2").unwrap()[0], (0, -0.2));
+        assert_eq!(looks.values(&n, "my sky 2").unwrap()[0], (0, 0.05));
         looks.remove(n.kind, "B").unwrap();
         assert!(looks.values(&n, "B").is_none() && looks.save(&Node::new(Kind::Blur, "B".into(), n.pos), "x").is_err());
         // A line by hand, with a number too large and others missing.
@@ -195,7 +195,7 @@ mod tests {
             .unwrap();
         let looks = Looks::new(dir.clone());
         assert_eq!(looks.saved(n.kind).len(), 1);
-        assert_eq!(looks.values(&n, "hand").unwrap()[0], (0, 1.0));
+        assert_eq!(looks.values(&n, "hand").unwrap()[1], (1, 0.2));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
