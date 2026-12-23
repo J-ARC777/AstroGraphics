@@ -1667,6 +1667,28 @@ fn the_histogram_of_a_stretch_that_keeps_colors_is_what_it_makes() {
 }
 
 #[test]
+fn a_star_above_1_leaves_the_histogram_of_the_rest() {
+    let bins = |star: f32| {
+        let (f, _) =
+            painted(
+                &format!("scope-{star}"),
+                [64, 48],
+                3,
+                move |_, x, y| {
+                    if x < 2 && y < 2 { star } else { x as f32 / 80.0 }
+                },
+            );
+        let e = engine(1 << 30);
+        e.view(Arc::new(open(&f)), 1, None, None, None, true);
+        let Msg::Image { summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
+        s.histogram.bins
+    };
+    let plain = bins(1.0);
+    assert_eq!(plain[255], 12);
+    assert_eq!(bins(2.8), plain);
+}
+
+#[test]
 fn the_scope_follows_a_drag() {
     let (f, _) = image("scope", [3000, 2000], 3);
     let e = engine(1 << 30);

@@ -23,14 +23,12 @@ impl Op {
     }
 }
 
-/// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
-fn histogram(tops: impl Iterator<Item = f32>, all: &[f32]) -> Histogram {
-    let top = tops.fold(1.0f32, f32::max);
+fn histogram(all: &[f32]) -> Histogram {
     let mut bins = vec![0u32; 256];
     for v in all.iter().filter(|v| v.is_finite()) {
-        bins[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
+        bins[((v * 256.0).max(0.0) as usize).min(255)] += 1;
     }
-    Histogram { bins, top }
+    Histogram { bins }
 }
 
 /// The halvings after which an image is small enough for a histogram. A thousand pixels say enough.
@@ -38,6 +36,7 @@ pub(super) fn small_level(size: [u32; 2]) -> u32 {
     (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6)
 }
 
+/// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
 pub(super) fn in_runs(kind: Kind) -> bool {
     matches!(kind.spec().work, Work::Pixel(_) | Work::Layers(..) | Work::StarNet(_))
 }
@@ -1143,14 +1142,14 @@ impl<'a> Cooker<'a> {
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         });
         stats.iter_mut().zip(top).for_each(|(s, t)| s.max = t);
-        let histogram = histogram(stats.iter().map(|s| s.max), &all);
+        let histogram = histogram(&all);
         Ok(Summary { stats, histogram, small: small(&all, size) })
     }
 
     /// Only what the scopes show, for a drag.
     pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<(Histogram, Arc<Small>)> {
-        let (top, all, size) = self.samples(img)?;
-        Ok((histogram(top.into_iter().take(img.channels as usize), &all), small(&all, size)))
+        let (_, all, size) = self.samples(img)?;
+        Ok((histogram(&all), small(&all, size)))
     }
 
     pub(super) fn plot(&mut self, doc: &Doc, id: NodeId) -> Cook<Plot> {

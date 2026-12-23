@@ -181,10 +181,8 @@ pub struct Cooked {
 /// All channels together.
 #[derive(Clone)]
 pub struct Histogram {
-    /// They go from 0 to `top`.
+    /// They go from 0 to 1 for every image. The last one has all that is brighter too.
     pub bins: Vec<u32>,
-    /// The largest value, but at least 1.
-    pub top: f32,
 }
 
 #[derive(Clone)]
