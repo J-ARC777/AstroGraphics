@@ -920,7 +920,7 @@ impl App {
                     && self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() })
                 {
                     // Or the image would be stretched twice. The new node can take the place of the viewed one, as
-                    // the output of a subgraph does, and then nothing else sets LO and HI again.
+                    // the output of a subgraph does, and then nothing else sets the sliders again.
                     self.restretch = true;
                     // Where the image is known to be linear, the view finds out by itself that it no longer is.
                     if self.linear(after) != Some(true) {

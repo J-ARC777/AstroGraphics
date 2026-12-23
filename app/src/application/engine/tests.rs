@@ -2317,9 +2317,11 @@ fn a_view_stretch_applied_as_a_node_looks_the_same() {
     use crate::application::ui::viewer::{Mode, Stretch};
     let (f, img) = image("apply-view", [64, 48], 3);
     let e = engine(1 << 30);
-    for (mode, lo, hi) in [(Mode::Linear, 0.0, 0.2), (Mode::Linear, 0.1, 0.35), (Mode::Autostretch, 0.02, 0.95)] {
+    for (mode, lo, mid, hi) in
+        [(Mode::Linear, 0.0, 0.5, 0.2), (Mode::Linear, 0.1, 0.3, 0.35), (Mode::Autostretch, 0.02, 0.05, 0.95)]
+    {
         let stats = img.data.iter().map(|p| image_io::stats(p)).collect();
-        let mut view = Stretch { mode, lo, hi, stats, ..Stretch::start() };
+        let mut view = Stretch { mode, lo, mid, hi, stats, ..Stretch::start() };
         let before = view.curve().unwrap();
         let d = with(&open(&f), &[Edit::Stretch { after: 0, mtf: view.as_node() }]);
         let kind = d.nodes[&d.last_added().unwrap()].kind;
