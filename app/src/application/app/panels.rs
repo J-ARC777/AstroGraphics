@@ -368,6 +368,16 @@ impl App {
             if self.live.stale.contains(&path) {
                 ui.label(small("STALE: what is above it changed after it was made.").color(WARN));
             }
+            let inside = self.doc.group_at(&self.path);
+            let inside = inside.filter(|_| node.output().is_some() && node.kind != Kind::Output);
+            let output = |ui: &mut Ui, edits: &mut Vec<Edit>| {
+                let Some(g) = inside else { return };
+                let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
+                if toggle(ui, g.end() == id, "SUBGRAPH OUTPUT").on_hover_text(tip).clicked() {
+                    edits.push(Edit::Output(id));
+                }
+            };
+            let one_row = ui.available_width() > 400.0;
             ui.horizontal(|ui| {
                 let flags = [
                     (
@@ -386,16 +396,12 @@ impl App {
                         }
                     }
                 }
-            });
-            if let Some(g) =
-                self.doc.group_at(&self.path).filter(|_| node.output().is_some() && node.kind != Kind::Output)
-            {
-                let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
-                let out = g.end() == id;
-                let text = "SUBGRAPH OUTPUT";
-                if toggle(ui, out, text).on_hover_text(tip).clicked() {
-                    edits.push(Edit::Output(id));
+                if one_row {
+                    output(ui, &mut edits);
                 }
+            });
+            if !one_row {
+                output(ui, &mut edits);
             }
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));

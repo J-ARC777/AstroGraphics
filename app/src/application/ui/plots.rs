@@ -41,10 +41,17 @@ pub struct Area {
     color: Color32,
 }
 
+/// The height of a plot, as a part of its width. In a wide and low panel it is lower, so that the sliders below it
+/// show too. `room` is the height of the panel.
+fn height(wide: f32, tall: f32, room: f32) -> f32 {
+    (wide * tall).min((room * 0.34).max(140.0))
+}
+
 impl Area {
     pub fn new(ui: &mut Ui, tall: f32, wide: f32) -> Self {
         let w = ui.available_width();
-        let (r, resp) = surface(ui, vec2(w, w * tall));
+        // What shows of the panel, however far it is scrolled.
+        let (r, resp) = surface(ui, vec2(w, height(w, tall, ui.clip_rect().height())));
         let clip = ui.clip_rect(); // the panel scrolls
         let p = ui.painter().with_clip_rect(r.intersect(clip));
         p.rect(r, 0.0, BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
@@ -65,15 +72,28 @@ impl Area {
         Self::tone_of(ui, n, behind, channel, live, 0.6)
     }
     fn tone_of(ui: &mut Ui, n: &Node, behind: Option<&Behind>, channel: usize, live: Live, tall: f32) -> Self {
-        let wide = zoom(ui);
-        // The numbers come first: a handle of the plot reaches a little below it.
+        let key = ui.scope_id().with("plot zoom");
+        let wide = 1.0 / ui.data(|d| d.get_temp::<u32>(key)).unwrap_or(1) as f32;
+        // The buttons and the numbers come first: a handle of the plot reaches a little below it.
         let count = (ui.available_width() / 2.0).round().max(1.0) as usize;
         let now =
             behind.filter(|b| !b.tones.is_empty()).map(|b| (b, live.columns(&b.tones, &b.some, n.mix, wide, count)));
-        // The row is there before the numbers are, so that nothing below it moves.
-        if !matches!(live, Live::Part(_)) {
-            let middles = now.as_ref().map_or(&[None; 3][..], |n| &n.1.1);
-            medians(ui, middles, n.inputs.get(1).is_some_and(|i| i.is_some()));
+        // The numbers have their place before they are there, so that nothing below them moves.
+        let numbers = |ui: &mut Ui| {
+            if !matches!(live, Live::Part(_)) {
+                let middles = now.as_ref().map_or(&[None; 3][..], |n| &n.1.1);
+                medians(ui, middles, n.inputs.get(1).is_some_and(|i| i.is_some()));
+            }
+        };
+        if ui.available_width() > 520.0 {
+            ui.horizontal(|ui| {
+                zoom(ui, key);
+                ui.add_space(14.0);
+                numbers(ui);
+            });
+        } else {
+            zoom(ui, key);
+            numbers(ui);
         }
         let a = Self { color: color_of(channel), ..Self::new(ui, tall, wide) };
         a.tones();
@@ -305,9 +325,8 @@ fn grab(ui: &Ui, resp: &Response, spots: &[Pos2]) -> (Option<(usize, Pos2)>, Opt
     (held.zip(resp.interact_pointer_pos()), hot)
 }
 
-/// Buttons that spread out the dark end. Returns how much of 0 to 1 is in sight.
-fn zoom(ui: &mut Ui) -> f32 {
-    let key = ui.scope_id().with("plot zoom");
+/// Buttons that spread out the dark end. What they set shows from the next frame on.
+fn zoom(ui: &mut Ui, key: egui::Id) {
     let mut z = ui.data(|d| d.get_temp::<u32>(key)).unwrap_or(1);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0; // fits the narrowest panel
@@ -315,11 +334,11 @@ fn zoom(ui: &mut Ui) -> f32 {
         for step in [1, 4, 16, 64] {
             if toggle(ui, z == step, &format!("{step}×")).clicked() {
                 z = step;
+                ui.ctx().request_repaint();
             }
         }
     });
     ui.data_mut(|d| d.insert_temp(key, z));
-    1.0 / z as f32
 }
 
 /// What a node does to its input, for a histogram that follows a drag at once.
@@ -389,8 +408,15 @@ fn medians(ui: &mut Ui, middles: &[Option<f32>], masked: bool) {
         let tip = "The middle value of each channel, after this node. The same numbers mean no color cast.";
         ui.label(small(if masked { "MEDIAN (NO MASK)" } else { "MEDIAN" })).on_hover_text(tip);
         for (c, m) in middles.iter().enumerate() {
-            let m = m.map_or("–".into(), |m| format!("{m:.4}"));
-            ui.label(small(format!("{m:>7}")).color(if middles.len() >= 3 { CHANNELS[c] } else { TEXT }));
+            let text = m.map_or("–".into(), |m| format!("{m:.4}"));
+            let text = small(format!("{text:>7}"));
+            if m.is_some_and(|m| m < 0.0) {
+                let tip = "Below 0: more than half of this channel is black after this node. Lower its black point, or \
+                           see whether a node before it took too much away.";
+                ui.label(text.color(WARN)).on_hover_text(tip);
+            } else {
+                ui.label(text.color(if middles.len() >= 3 { CHANNELS[c] } else { TEXT }));
+            }
         }
     });
 }
