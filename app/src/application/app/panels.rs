@@ -868,11 +868,13 @@ impl App {
                     }
                     ui.label(quiet("GRID"));
                 }
-                if ui.available_width() > 700.0 {
+                if ui.available_width() > 775.0 {
                     // Right to left, so listed in reverse.
                     ui.add_space(9.0);
                     ui.label(RichText::new("|").color(BORDER_STRONG));
                     ui.add_space(9.0);
+                    let (glyph, color) = Ty::Points.socket(None);
+                    legend(ui, glyph, color, "STARS");
                     legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
                     let sockets = [(Ty::Mask, None, "MASK"), (Ty::Image, Some(1), "MONO"), (Ty::Image, Some(3), "RGB")];
                     for (ty, channels, name) in sockets {

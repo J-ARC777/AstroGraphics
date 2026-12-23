@@ -1305,7 +1305,7 @@ impl Graph {
                 if !nodes.is_empty() && ui.button(label).clicked() {
                     edits.push(Edit::Small { ids: nodes.iter().map(|n| n.id).collect(), on });
                 }
-                if ui.button("Frame").on_hover_text("Puts a frame around the selected nodes.").clicked() {
+                if ui.button("Frame selection").on_hover_text("Puts a frame around the selected nodes.").clicked() {
                     edits.push(Edit::Frame { ids: all.clone(), pos });
                 }
                 if ui.button("Save as recipe…").on_hover_text("To add these nodes to any project.").clicked() {
@@ -1952,7 +1952,9 @@ fn paint_socket(c: &Canvas, (g, color): (Glyph, Color32), at: Pos2, lit: Lit) {
 pub fn kinds_menu(ui: &mut Ui) -> Option<Kind> {
     let mut pick = None;
     for group in GROUPS {
-        let kinds: Vec<_> = KINDS.into_iter().chain([Kind::Group]).filter(|k| k.group() == group).collect();
+        let all = KINDS.into_iter().chain([Kind::Group]);
+        // A frame goes around the selected nodes, with a key or the menu.
+        let kinds: Vec<_> = all.filter(|k| k.group() == group && *k != Kind::Frame).collect();
         ui.add_enabled_ui(!kinds.is_empty(), |ui| {
             ui.menu_button(group, |ui| {
                 for k in kinds {
