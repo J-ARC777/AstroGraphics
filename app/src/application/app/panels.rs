@@ -10,6 +10,9 @@ pub(super) fn rtl() -> egui::Layout {
 }
 
 // Panels.
+/// A console narrower than this has a row of its own for what runs.
+const NARROW: f32 = 640.0;
+
 impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -181,10 +184,14 @@ impl App {
     pub(super) fn process(&mut self, ui: &mut Ui) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            ui.label(small("PROCESS").extra_letter_spacing(1.0));
+            let narrow = ui.available_width() < NARROW;
             // Short cooks come and go with every slider move; showing them would only flicker.
             let long = |j: &&crate::application::engine::Job| j.verb != "cook" || j.started.elapsed().as_millis() > 250;
-            let Some(job) = self.status.jobs.iter().rev().flatten().find(long) else {
+            let job = self.status.jobs.iter().rev().flatten().find(long);
+            if !narrow || job.is_none() {
+                ui.label(small("PROCESS").extra_letter_spacing(1.0));
+            }
+            let Some(job) = job else {
                 ui.label(quiet("IDLE"));
                 return;
             };
@@ -194,6 +201,18 @@ impl App {
             let name = node.map_or("", |n| &n.name);
             let part = self.status.sweep.filter(|s| s.0 == job.node);
             let part = part.map_or(String::new(), |(_, done, count)| format!(" · IMAGE {} OF {count}", done + 1));
+            if narrow {
+                ui.with_layout(rtl(), |ui| {
+                    if ui.button("CANCEL").clicked() {
+                        self.engine.cancel();
+                    }
+                    ui.label(small(format!("{:3.0}%", f * 100.0)));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        cut(ui, 0.0, small(format!("{} {name}{part}", job.verb)).color(FOCUS));
+                    });
+                });
+                return;
+            }
             ui.label(small(format!("{} {name}{part} · RUNNING", job.verb)).color(FOCUS));
             ui.with_layout(rtl(), |ui| {
                 if ui.button("CANCEL").clicked() {
@@ -208,14 +227,27 @@ impl App {
         });
     }
 
+    /// Long lines wrap, and never make the panel wider.
     pub(super) fn console(&mut self, ui: &mut Ui) {
+        fixed(ui, |ui| self.console_in(ui));
+    }
+
+    fn console_in(&mut self, ui: &mut Ui) {
+        let narrow = ui.available_width() < NARROW;
         header(ui, "CONSOLE", |ui| {
-            ui.add_space(10.0);
-            self.process(ui);
+            if !narrow {
+                ui.add_space(10.0);
+                self.process(ui);
+            }
         });
-        Panel::bottom("prompt")
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 2)))
-            .show(ui, |ui| self.prompt(ui));
+        let row = Frame::NONE.inner_margin(Margin::symmetric(10, 2));
+        Panel::bottom("prompt").frame(row).show(ui, |ui| self.prompt(ui));
+        if narrow {
+            // No room for it in the header.
+            Panel::bottom("running").exact_size(28.0).frame(row).show(ui, |ui| {
+                ui.horizontal_centered(|ui| self.process(ui));
+            });
+        }
         Frame::NONE.inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).min_scrolled_height(0.0).show(
                 ui,
@@ -245,6 +277,7 @@ impl App {
         let does = if ctx.memory(|m| m.has_focus(id)) { "closes the console" } else { "comes here" };
         let hint = match key.as_str() {
             "" => "Type a command, or help.".to_owned(),
+            _ if ui.available_width() < NARROW => "Type a command, or help.".to_owned(),
             key => format!("Type a command, or help. The {key} key {does}."),
         };
         let cli = &mut self.cli;

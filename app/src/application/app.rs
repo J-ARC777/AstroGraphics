@@ -1982,7 +1982,8 @@ impl eframe::App for App {
         let window = ui.available_size();
         let right =
             self.show[1] || self.show[3] || self.show[4] || self.settings.graph_first && self.graph_only.is_none();
-        let sides = [self.show[0], right];
+        let left = self.show[0] || self.show[2] && self.settings.graph_first;
+        let sides = [left, right];
         self.sizes.follow(window);
         if sides != std::mem::replace(&mut self.sizes.sides, sides) {
             self.sizes.set = 2; // so that both fit
@@ -2048,21 +2049,26 @@ impl App {
         });
     }
 
-    /// The layout with the graph in the middle: filmstrip at the left, properties and image at the right.
+    /// The layout with the graph in the middle: filmstrip and console at the left, properties and image at the
+    /// right.
     fn around_graph(&mut self, ui: &mut Ui) {
         let plain = |fill| Frame::NONE.fill(fill);
-        if self.show[2] {
-            let range = self.sizes.range(CONSOLE);
-            Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
-                self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
-                self.console(ui);
-            });
-        }
         self.process_bar(ui);
-        if self.show[0] {
+        if self.show[0] || self.show[2] {
             let range = self.sizes.range(FILMSTRIP);
             Panel::left("left").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                if !self.show[0] {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
+                    return self.console(ui);
+                }
+                if self.show[2] {
+                    let range = self.sizes.range(CONSOLE);
+                    Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                        self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                        self.console(ui);
+                    });
+                }
                 self.filmstrip(ui);
             });
         }
