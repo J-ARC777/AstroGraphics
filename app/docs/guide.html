@@ -130,7 +130,7 @@
 <li>Crop, Rotate and Resample change the image's size, so A/B cannot lay such a result over its source. Both images of a blend must have one size.</li>
 <li>Bit Depth converts to 8, 16 or 32 bits, and cuts off values below 0 and above 1 for the first two. Threshold has the steps and the hard cut to black and white.</li>
 <li>Channel Extract has a switch for each channel. One gives a mono image, several give a color image without the others.</li>
-<li>RGB to Luminance takes the luminance weights, the average, the maximum, or your own weights, and shows them.</li>
+<li>RGB to Luminance takes the luminance weights, the average, the maximum, or your own weights, and shows them. Your own always add up to 1: when you move one, the other two make room and keep their ratio.</li>
 <li>Synthetic Stars and Diffraction Spikes take the stars of a Star Detect node and draw a mono layer. Lay it over the image, or over a starless one, with Layer Merge in Screen or Add mode.</li>
 <li>Lens Profile takes the numbers k1 and k2 of a lens profile, as other programs and lens databases give them; the app has no database. Chromatic Aberration moves red and blue by pixels at the corners.</li>
 <li>Normal Map takes brightness as height and makes normals, x y z as red green blue. Relight lights the image over them from an azimuth and elevation, with ambient, a light color and a highlight. Level places keep their brightness; Shade also darkens slopes away from the light, Light only brightens.</li>
