@@ -572,8 +572,12 @@ impl App {
         let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.channels);
         let (seen, mut all) = (&self.live.seen, Channels::new(&file));
         let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.depth);
-        let mut each = Depths::new(&file);
-        self.depths = seen.nodes.keys().filter_map(|i| Some((*i, each.of(seen, *i)?))).collect();
+        let (mut each, mut out) = (Depths::new(&file), Depths::to_write(&file));
+        let depth = |(i, n): (&NodeId, &Arc<crate::application::graph::doc::Node>)| {
+            let depths = if n.kind == Kind::Write { &mut out } else { &mut each };
+            Some((*i, depths.of(seen, *i)?))
+        };
+        self.depths = seen.nodes.iter().filter_map(depth).collect();
         self.channels = seen.nodes.keys().filter_map(|i| Some((*i, all.of(seen, *i)?))).collect();
     }
 

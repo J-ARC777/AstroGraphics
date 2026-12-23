@@ -1843,15 +1843,23 @@ pub fn written(source: Option<&'static str>) -> &'static str {
 }
 
 /// The bit depth of the files that an image was made from. Nodes compute in 32-bit float whatever this is.
-/// Only a node whose job it is changes it. Where depths meet, the highest counts.
+/// Only a node whose job it is changes it, and StarNet, whose files have 16 bits. Where depths meet, the highest
+/// counts.
 pub struct Depths<'a> {
+    /// For a file to write: what came through StarNet still gets the depth of its source, as its values are no
+    /// longer those of its 16 bits. In a linear image they would be too coarse at the dark end.
+    write: bool,
     memo: HashMap<(*const Doc, NodeId), Option<&'static str>>,
     file: &'a dyn Fn(&Path) -> Option<&'static str>,
 }
 
 impl<'a> Depths<'a> {
     pub fn new(file: &'a dyn Fn(&Path) -> Option<&'static str>) -> Self {
-        Self { memo: HashMap::new(), file }
+        Self { write: false, memo: HashMap::new(), file }
+    }
+
+    pub fn to_write(file: &'a dyn Fn(&Path) -> Option<&'static str>) -> Self {
+        Self { write: true, ..Self::new(file) }
     }
 
     pub fn of(&mut self, doc: &Doc, id: NodeId) -> Option<&'static str> {
@@ -1871,6 +1879,7 @@ impl<'a> Depths<'a> {
         };
         let d = match n.kind {
             Kind::BitDepth => Some(["8", "16", "32F"][n.choice(0)]),
+            Kind::StarNet if !self.write => d.map(|d| if bits(d) > bits("16") { "16" } else { d }),
             _ => d,
         };
         self.memo.insert(at, d);
@@ -2627,6 +2636,18 @@ mod tests {
             assert_eq!((of(&d, round), written(of(&d, round))), (Some(want), want));
         }
         assert_eq!(written(None), "32F");
+        // StarNet gives 16 bits at most, and so does what follows. The file that is written has room for more.
+        let net = d.add(Kind::StarNet, Pos2::ZERO);
+        let after = d.add(Kind::Exposure, Pos2::ZERO);
+        d.node_mut(after).unwrap().inputs[0] = Some(net);
+        for (from, shown, wrote) in [(other, "16", "32F"), (0, "16", "16")] {
+            d.node_mut(net).unwrap().inputs[0] = Some(from);
+            assert_eq!([net, after].map(|i| of(&d, i)), [Some(shown); 2]);
+            assert_eq!(Depths::to_write(&file).of(&d, after), Some(wrote));
+        }
+        (d.node_mut(round).unwrap().inputs[0], d.node_mut(round).unwrap().params[0]) = (Some(0), Value::Choice(0));
+        d.node_mut(net).unwrap().inputs[0] = Some(round);
+        assert_eq!(of(&d, net), Some("8"), "it adds nothing");
     }
 
     #[test]

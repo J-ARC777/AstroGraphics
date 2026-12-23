@@ -772,7 +772,7 @@ impl Worker {
         // No file is ever written over: not the sources, and not what was exported before.
         let path = image_io::free(&path);
         let file = |p: &Path| image_io::info(p).ok().map(|i| i.depth);
-        let depth = written(Depths::new(&file).of(&job.doc, job.node));
+        let depth = written(Depths::to_write(&file).of(&job.doc, job.node));
         let (from, moved) = heritage(&job.doc, job.node);
         let format = node.format();
         let meta = from.as_deref().and_then(|f| meta::read(f).for_export(node.choice(7), moved));

@@ -179,7 +179,7 @@
 <ol>
 <li>Install StarNet2 with its installer, in the folder it suggests (<code>C:\Program Files\StarNet2</code>). AstroGraphics finds <code>StarNet2\bin\starnet2.exe</code> there by itself, or on the PATH, and checks it. Edit &gt; Preferences &gt; STARNET shows which program it found.</li>
 <li>If StarNet2 is somewhere else, the first RUN of a STARNET node asks for its <code>starnet2.exe</code>. CHOOSE… under Edit &gt; Preferences &gt; STARNET, or CHOOSE PROGRAM… in the node's properties, changes it later; that also takes an older StarNet. The app keeps the choice. A STARNET node says NO STARNET while there is none.</li>
-<li>Add a STARNET node and press RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so. The result is baked by itself. The node has two outputs, starless and stars, both from the same run; "show" says which one the view has. Mix and mask change without a new run.</li>
+<li>Add a STARNET node and press RUN. The image goes out and comes back as 16-bit TIFF, so it loses depth, and the node says so: it and the nodes after it show 16. An export still gets the depth of the source file, so that nothing more is lost. The result is baked by itself. The node has two outputs, starless and stars, both from the same run; "show" says which one the view has. Mix and mask change without a new run.</li>
 </ol>
 <p>StarNet++ is made by Nikita Misiura. AstroGraphics is not affiliated with or endorsed by StarNet++ or its author. StarNet++ is used under its own license, which comes with it: not open source, and for astrophotography only. STARNET2 LICENSE in the node's properties opens it. Read it before use.</p>
 
