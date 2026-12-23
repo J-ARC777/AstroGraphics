@@ -726,7 +726,7 @@ impl App {
         let narrow = room < 660.0;
         ui.horizontal(|ui| {
             if !narrow {
-                ui.set_min_height(62.0); // as high as the three sliders, so that the rest is centered
+                ui.set_min_height(42.0); // as high as the two sliders, so that the rest is centered
             }
             if room > 480.0 {
                 badge(ui, "VIEW STRETCH", WARN);
@@ -774,24 +774,17 @@ impl App {
         }
     }
 
-    /// LO, MID and HI. True when one of them changed.
+    /// LO and HI. True when one of them changed.
     fn stretch_sliders(&mut self, ui: &mut Ui, wide: f32) -> bool {
         let mut changed = false;
-        let defaults = self.stretch.defaults();
-        ui.allocate_ui(vec2(wide, 60.0), |ui| {
+        let [lo, _, hi] = self.stretch.defaults();
+        ui.allocate_ui(vec2(wide, 40.0), |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.spacing_mut().button_padding = vec2(4.0, 1.0);
-                let s = &mut self.stretch;
-                // Names of one length, so that the sliders are in line.
-                let all = [
-                    ("LO ", &mut s.lo, Scale::Even),
-                    ("MID", &mut s.mid, Scale::Dark),
-                    ("HI ", &mut s.hi, Scale::Even),
-                ];
-                for ((name, value, scale), default) in all.into_iter().zip(defaults) {
-                    let range = Slide { min: 0.0, max: 1.0, default, decimals: 4, scale, bar: Bar::None };
+                for (name, value, default) in [("LO", &mut self.stretch.lo, lo), ("HI", &mut self.stretch.hi, hi)] {
+                    let range = Slide { min: 0.0, max: 1.0, default, decimals: 4, scale: Scale::Even, bar: Bar::None };
                     let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
                         Some(Change::To(v)) => v,
                         Some(Change::Reset) => default,

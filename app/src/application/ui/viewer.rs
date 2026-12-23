@@ -42,6 +42,7 @@ pub enum Mode {
 pub struct Stretch {
     pub mode: Mode,
     pub lo: f32,
+    /// The midtones, which only autostretch changes.
     pub mid: f32,
     pub hi: f32,
     /// Statistics the stretch was set from. They stay put while parameters change, so an edit shows.
@@ -878,10 +879,6 @@ mod tests {
         let mut s = Stretch { mode: Mode::Autostretch, ..Stretch::start() };
         s.reset(&[Stats { median: 0.2, madn: 0.01, max: 2.5 }]);
         assert_eq!([s.lo, s.hi], [0.2 - SHADOW_CLIP * 0.01, 1.0]);
-        // The sliders say everything: LINEAR with the same values shows the same.
-        let [lo, mid, hi] = [s.lo, s.mid, s.hi];
-        let same = Stretch { lo, mid, hi, ..Stretch::start() };
-        assert_eq!(s.curve(), same.curve());
         assert!((Stretch::shade(s.curve().unwrap(), 0.2) - TARGET).abs() < 1e-3);
     }
 
