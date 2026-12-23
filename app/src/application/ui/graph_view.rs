@@ -903,7 +903,12 @@ impl Graph {
             _ if i == last && i > 0 => b.x + v,
             _ => a.x + v,
         };
-        (a, b, w.turns.iter().enumerate().map(place).collect())
+        let turns = w.turns.iter().enumerate().map(place).collect();
+        // The nodes may have moved since. A wire must not run behind the node that it goes to and come back.
+        match between(a, b, turns) {
+            Some(turns) => (a, b, turns),
+            None => (a, b, turns_in(&self.usual_path(w))),
+        }
     }
 
     /// A dot that is almost level with a node it is wired to is put right on that level.
@@ -1985,6 +1990,26 @@ fn way(a: Pos2, b: Pos2, turns: &[f32]) -> Vec<Pos2> {
     all
 }
 
+/// The turns of a wire, moved to where it leaves its start to the right and comes to its end from the left. None if
+/// they make no way like that.
+fn between(a: Pos2, b: Pos2, mut turns: Vec<f32>) -> Option<Vec<f32>> {
+    let last = turns.len() - 1;
+    if b.x > a.x {
+        let gap = ((b.x - a.x) * 0.4).min(4.0);
+        let fits = |i: usize, x: f32| i % 2 == 1 || (a.x + gap..=b.x - gap).contains(&x);
+        if !turns.iter().enumerate().all(|(i, x)| fits(i, *x)) {
+            // Clear of the frame around a selected node.
+            let gap = ((b.x - a.x) * 0.4).min(16.0);
+            turns.iter_mut().step_by(2).for_each(|x| *x = x.clamp(a.x + gap, b.x - gap));
+            // What is left of a detour behind the node.
+            tidy(a, b, &mut turns);
+        }
+        Some(turns)
+    } else {
+        (last > 0 && turns[0] >= a.x && turns[last] <= b.x).then_some(turns)
+    }
+}
+
 /// Where a path turns: the opposite of [`way`].
 fn turns_in(path: &[Pos2]) -> Vec<f32> {
     let inner = 1..path.len().saturating_sub(2).max(1);
@@ -2095,6 +2120,32 @@ mod tests {
     }
 
     #[test]
+    fn a_bent_wire_never_runs_behind_the_node_it_goes_to() {
+        let mut g = Graph::demo();
+        g.nodes.truncate(2);
+        g.nodes[0].pos = pos2(0.0, 100.0);
+        // One bend, and a detour, both made while the node was far away.
+        for turns in [vec![300.0], vec![300.0, 90.0, -40.0], vec![60.0, 90.0, 280.0, 30.0, -40.0]] {
+            g.wires = vec![Wire { from: 0, to: 1, input: 0, out: 0, turns }];
+            g.nodes[1].pos = pos2(W + 700.0, 400.0);
+            let far = g.path(&g.wires[0]);
+            for gap in [6.0, 60.0, 120.0, 250.0] {
+                g.nodes[1].pos.x = W + gap;
+                let path = g.path(&g.wires[0]);
+                let (a, b) = (path[0].x, path.last().unwrap().x);
+                assert!(path.iter().all(|p| (a..=b).contains(&p.x)), "gap {gap}: {path:?}");
+                assert!(path.windows(2).all(|q| q[0].x == q[1].x || q[0].y == q[1].y), "right angles");
+            }
+            // With the node behind, the wire leaves to the right and arrives from the left.
+            g.nodes[1].pos.x = -900.0;
+            let path = g.path(&g.wires[0]);
+            assert!(path[1].x >= path[0].x && path[path.len() - 2].x <= path[path.len() - 1].x, "{path:?}");
+            g.nodes[1].pos.x = W + 700.0;
+            assert_eq!(g.path(&g.wires[0]), far, "the bend is still there");
+        }
+    }
+
+    #[test]
     fn wires_turn_where_they_are_dragged() {
         let (a, b) = (pos2(0.0, 0.0), pos2(300.0, 100.0));
         for path in [route(a, b, 50.0), route(b, a, 50.0), route(a, pos2(300.0, 0.0), 50.0)] {
@@ -2121,7 +2172,10 @@ mod tests {
                 }
                 let Some(Drag::Run { to, input, at }) = g.grab_run(mid) else { panic!("nothing to hold") };
                 assert_eq!(at % 2 == 0, q[0].x == q[1].x, "wire {i} part {k}");
-                g.turns[at] += 30.0;
+                // An upright part stays between the sockets.
+                let (a, b, _) = g.turns_of(&g.wires[i]);
+                let past = at % 2 == 0 && b.x > a.x && g.turns[at] + 30.0 > b.x - 4.0;
+                g.turns[at] += if past { -30.0 } else { 30.0 };
                 let want = g.turns[at];
                 let Some(Edit::Route { turns, .. }) = g.turned(to, input, false) else { panic!() };
                 g.wires[i].turns = turns;

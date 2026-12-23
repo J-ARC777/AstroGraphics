@@ -1627,10 +1627,6 @@ impl App {
             }
             let quiet = matches!(n.kind, Kind::Dot | Kind::Frame);
             let mut tip = if quiet { String::new() } else { format!("{}\n{detail}", n.name) };
-            if let Some(c) = cooked.filter(|_| !quiet && !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
-                let about = if c.shared { "about " } else { "" };
-                tip += &format!("\nlast took {about}{:.0} ms", c.ms);
-            }
             // Only what makes one wait is worth a place on the node.
             let took = self.took.get(&flat).copied().filter(|_| n.result.is_some());
             let slow = took.or(cooked.filter(|_| !n.kind.reads()).map(|c| c.ms / 1e3).filter(|s| *s >= 1.0));
