@@ -404,6 +404,19 @@ mod tests {
     }
 
     #[test]
+    fn black_points_have_most_of_their_slider_near_zero() {
+        use crate::nodes::Kind;
+        for (kind, name) in [(Kind::Mtf, "shadows"), (Kind::Ghs, "shadows"), (Kind::Ghs, "symmetry")] {
+            let p = kind.params().iter().find(|p| p.name == name).unwrap();
+            let crate::application::params::ParamKind::Float { min, max, scale, .. } = p.kind else {
+                panic!("{name} is no slider")
+            };
+            // On a track of 150 points: linear data has its black below 0.01.
+            assert!(scale.place(0.01, min, max) * 150.0 > 45.0, "{kind:?} {name}");
+        }
+    }
+
+    #[test]
     fn a_hue_slider_has_red_in_the_middle_and_cyan_at_the_ends() {
         let s = Scale::Hue;
         assert_eq!([0.0, 90.0, 180.0, 270.0].map(|v| s.place(v, 0.0, 360.0)), [0.5, 0.75, 0.0, 0.25]);

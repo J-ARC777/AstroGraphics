@@ -818,9 +818,11 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.spacing_mut().button_padding = vec2(4.0, 1.0);
-                for (name, value, default) in [("LO", &mut self.stretch.lo, lo), ("HI", &mut self.stretch.hi, hi)] {
-                    let range =
-                        Slide { min: 0.0, max: 1.0, default, decimals: 4, scale: Scale::Even, bar: Bar::None, tip: "" };
+                // Black is nearly always close to 0, so its slider has most of its room there.
+                let both =
+                    [("LO", &mut self.stretch.lo, lo, Scale::Dark), ("HI", &mut self.stretch.hi, hi, Scale::Even)];
+                for (name, value, default, scale) in both {
+                    let range = Slide { min: 0.0, max: 1.0, default, decimals: 4, scale, bar: Bar::None, tip: "" };
                     let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
                         Some(Change::To(v)) => v,
                         Some(Change::Reset) => default,

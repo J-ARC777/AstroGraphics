@@ -7,7 +7,7 @@ pub const NODE: Spec = Spec {
     about: "Brightens faint data with a midtones curve between a black and a white point.",
     words: "histogram transfer levels midtones linear",
     params: &[
-        float("shadows", 0.0, 1.0, 0.0, 4),
+        dark("shadows", 0.0, 1.0, 0.0, 4),
         dark("midtones", 0.0001, 0.9999, 0.5, 4),
         float("highlights", 0.0, 1.0, 1.0, 4),
     ],
