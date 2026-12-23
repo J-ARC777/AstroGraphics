@@ -5,6 +5,7 @@ use crate::application::engine::Histogram;
 use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
+use crate::application::looks::{self, Looks};
 use crate::application::params::{Colors, OFF_ON, Scale, in_name};
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
@@ -23,10 +24,73 @@ pub enum Ask {
     Run(NodeId),
     /// Choose the StarNet program.
     Program,
+    /// Keep the numbers of a node as a look with this name, or delete that.
+    SaveLook(NodeId, String),
+    RemoveLook(NodeId, String),
+}
+
+/// The list of looks, and a row to save one or delete it.
+fn looks(ui: &mut Ui, n: &Node, id: NodeId, all: &Looks, edits: &mut Vec<Edit>) -> Option<Ask> {
+    let mut ask = None;
+    let now = all.of(n);
+    let own = |name: &str| all.saved(n.kind).iter().any(|s| s.name.to_lowercase() == name.trim().to_lowercase());
+    ui.horizontal(|ui| {
+        ui.label(quiet(format!("{:<10}", "look"))).on_hover_text("Sets all sliders below at once.");
+        let mut pick = None;
+        egui::ComboBox::from_id_salt(("look", id))
+            .width(ui.available_width().min(200.0))
+            .height(420.0)
+            .truncate()
+            .selected_text(now.unwrap_or(looks::CUSTOM))
+            .show_ui(ui, |ui| {
+                for (i, name) in all.names(n.kind).into_iter().enumerate() {
+                    if i == n.kind.spec().looks.len() {
+                        ui.separator();
+                    }
+                    if ui.selectable_label(now == Some(name), name).clicked() {
+                        pick = all.values(n, name);
+                    }
+                }
+            });
+        edits.extend(pick.map(|values| Edit::SetAll { id, values }));
+    });
+    let key = Id::unique(("look name", n.kind.name()));
+    let mut name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let old = own(&name);
+        let wrong = looks::checked(n.kind, &name).err();
+        // The buttons keep their width, so that nothing moves while one types.
+        let field = egui::TextEdit::singleline(&mut name).hint_text("new look");
+        let field = ui.add(field.desired_width((ui.available_width() - 158.0).max(60.0)));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let label = if old { "REPLACE" } else { "SAVE" };
+        let button = egui::Button::new(label).min_size(vec2(76.0, 0.0));
+        let tip = "Saves the sliders as they are, for every project.";
+        let save = ui.add_enabled(wrong.is_none(), button).on_hover_text(tip);
+        let save = if let Some(e) = wrong.as_ref() { save.on_disabled_hover_text(e) } else { save };
+        if save.clicked() || enter && wrong.is_none() {
+            ask = Some(Ask::SaveLook(id, name.trim().into()));
+            name.clear();
+        }
+        let mine = now.filter(|l| own(l));
+        let tip = "Deletes the saved look that is chosen. Nodes that have it stay as they are.";
+        if ui.add_enabled(mine.is_some(), egui::Button::new("DELETE")).on_hover_text(tip).clicked() {
+            ask = mine.map(|l| Ask::RemoveLook(id, l.into()));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(key, name));
+    ask
 }
 
 /// `behind` is what is known about the node's input.
-pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits: &mut Vec<Edit>) -> Option<Ask> {
+pub fn params(
+    ui: &mut Ui,
+    doc: &Doc,
+    id: NodeId,
+    behind: Option<&Behind>,
+    all_looks: &Looks,
+    edits: &mut Vec<Edit>,
+) -> Option<Ask> {
     let n = &doc.nodes[&id];
     let mut ask = None;
     if n.kind.has_strip() {
@@ -50,6 +114,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             mask(ui, doc, n.inputs[1]);
         });
+    }
+    if !n.kind.spec().looks.is_empty() {
+        ask = looks(ui, n, id, all_looks, edits);
     }
     if let Some(panel) = n.kind.spec().panel {
         let limit = |(i, v): (usize, f32)| match n.param(i).kind {
@@ -490,7 +557,7 @@ mod tests {
         let _ = ctx.run_ui(Default::default(), |ui| {
             let to = Rect::from_min_size(pos2(0.0, 0.0), vec2(room, 2000.0));
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(to));
-            params(&mut ui, doc, id, behind, &mut vec![]);
+            params(&mut ui, doc, id, behind, &Looks::new(Default::default()), &mut vec![]);
             size = ui.min_rect().size();
         });
         size

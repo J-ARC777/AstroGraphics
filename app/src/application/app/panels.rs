@@ -385,7 +385,7 @@ impl App {
             if let (Some(to), Some(from)) = (to, from.filter(|d| to.is_some_and(|t| bits(d) < bits(t)))) {
                 ui.add(egui::Label::new(small(more_bits(from, to)).color(WARN)).wrap());
             }
-            ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            ask = props::params(ui, &self.level, id, self.behind.as_ref(), &self.looks, &mut edits);
             if node.kind == Kind::Write && self.sweep_button(ui, id) {
                 ask = Some(Ask::ExportAll(id));
             }
@@ -501,6 +501,8 @@ impl App {
             Some(Ask::Export(id)) => self.export(&ctx, id),
             Some(Ask::ExportAll(id)) => self.export_all(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
+            Some(Ask::SaveLook(id, name)) => self.save_look(id, &name),
+            Some(Ask::RemoveLook(id, name)) => self.remove_look(id, &name),
             Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
             None => {}
         }

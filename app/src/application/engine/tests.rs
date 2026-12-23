@@ -2389,3 +2389,107 @@ fn both_outputs_of_a_node_come_from_the_same_run() {
     d = with(&d, &[set(6, 6, Value::Choice(1))]);
     assert_eq!((get(&d, 6).data, get(&d, 7).data, get(&d, 8).data), (sky.data.clone(), corrected.data, sky.data));
 }
+
+fn file_of(name: &str, size: [u32; 2], data: Vec<Vec<f32>>) -> File {
+    let path = std::env::temp_dir().join(format!("node-editor-{}-{name}.tif", std::process::id()));
+    image_io::write(&path, &Planes { size, data, depth: "32F" }, "32F", &|_| Ok(())).unwrap();
+    File(path)
+}
+
+#[test]
+fn film_looks_are_gentle_and_keep_the_order_of_tones() {
+    let e = engine(1 << 30);
+    // Greys from -0.2 to 1.4, 1000 to a step of 1.
+    let ramp: Vec<f32> = (0..1601).map(|i| (i as f32 - 200.0) / 1000.0).collect();
+    let f = file_of("film", [1601, 1], vec![ramp.clone(); 3]);
+    let names: Vec<&str> = Kind::Film.params().iter().map(|p| p.name).collect();
+    let mut ends: Vec<Vec<f32>> = vec![];
+    for contrast in [-1.0, 1.0] {
+        for (toe, shoulder) in [(0.0, 1.0), (1.0, 0.0), (1.0, 1.0)] {
+            ends.push(vec![contrast, toe, shoulder, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 240.0, 1.0]);
+        }
+    }
+    let looks = Kind::Film.spec().looks.iter().map(|l| (l.0, l.1.to_vec()));
+    for (name, values) in looks.chain(ends.into_iter().map(|v| ("", v))) {
+        let params: Vec<_> = names.iter().copied().zip(values.iter().map(|v| F(*v))).collect();
+        let (d, id) = only(&f, Kind::Film, &params);
+        let got = render(&e, &d, id).unwrap();
+        let light: Vec<f32> =
+            (0..1601).map(|i| 0.2126 * got.data[0][i] + 0.7152 * got.data[1][i] + 0.0722 * got.data[2][i]).collect();
+        assert!(light.windows(2).all(|w| w[1] > w[0]), "{name} {values:?} turns tones around");
+        assert!(light[1600] > 1.2, "{name} cuts off what is above white");
+        if name.is_empty() {
+            continue;
+        }
+        if name == "Neutral" {
+            assert_eq!(got.data, vec![ramp.clone(); 3]);
+        }
+        let most = light.iter().zip(&ramp).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        println!("{name}: moves a grey by {most:.3} at most");
+        assert!(most < 0.08, "{name} moves a grey by {most}");
+        // Without fade and warmth, black and white are what they were.
+        if values[3] == 0.0 && values[6] == 0.0 {
+            assert!(got.data.iter().all(|p| p[200].abs() < 1e-5 && (p[1200] - 1.0).abs() < 1e-5), "{name}");
+        }
+    }
+    // Black and white film has no colors.
+    let (c, _) = image("film-color", [64, 64], 3);
+    let bw = Kind::Film.spec().looks.iter().find(|l| l.0 == "B&W Soft").unwrap().1;
+    let params: Vec<_> = names.iter().copied().zip(bw.iter().map(|v| F(*v))).collect();
+    let (d, id) = only(&c, Kind::Film, &params);
+    let got = render(&e, &d, id).unwrap();
+    close(&got, |_, i| got.data[0][i], 1e-5);
+}
+
+#[test]
+fn film_grain_is_even_repeats_and_spares_black_and_white() {
+    let e = engine(1 << 30);
+    let flat = |name: &str, v: f32| file_of(name, [256, 256], vec![vec![v; 65536]; 3]);
+    let spread = |p: &[f32]| {
+        let mean = p.iter().sum::<f32>() / p.len() as f32;
+        (mean, (p.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / p.len() as f32).sqrt())
+    };
+    let grey = flat("grain", 0.5);
+    let make = |f: &File, size: f32, rough: f32, color: f32, seed: f32| {
+        let all =
+            [("amount", F(0.5)), ("size", F(size)), ("roughness", F(rough)), ("color", F(color)), ("seed", F(seed))];
+        only(f, Kind::FilmGrain, &all)
+    };
+    for (size, rough, color) in [(1.0, 0.0, 0.0), (2.0, 0.4, 0.15), (2.0, 1.0, 1.0), (4.0, 0.5, 0.5)] {
+        let (d, id) = make(&grey, size, rough, color, 1.0);
+        let got = render(&e, &d, id).unwrap();
+        for p in &got.data {
+            let (mean, s) = spread(p);
+            // Half of 0.1, whatever the grain is like.
+            assert!((mean - 0.5).abs() < 0.004 && (s - 0.05).abs() < 0.006, "{size} {rough} {color}: {mean} {s}");
+        }
+        assert_eq!(got.data[0] == got.data[1], color == 0.0);
+        assert_eq!(render(&e, &d, id).unwrap().data, got.data);
+        let (d, id) = make(&grey, size, rough, color, 2.0);
+        assert_ne!(render(&e, &d, id).unwrap().data, got.data);
+    }
+    // Larger grain: neighbors are more alike.
+    let alike = |size: f32| {
+        let (d, id) = make(&grey, size, 0.0, 0.0, 1.0);
+        let p = render(&e, &d, id).unwrap().data.remove(0);
+        (0..65535).map(|i| (p[i] - 0.5) * (p[i + 1] - 0.5)).sum::<f32>() / 65535.0 / 0.0025
+    };
+    let (small, large) = (alike(1.0), alike(4.0));
+    assert!(small < 0.5 && large > 0.8, "{small} {large}");
+    // A preview at half size is about as grainy as the full image made half as large.
+    let (d, id) = make(&grey, 3.0, 0.3, 0.0, 1.0);
+    let full = render(&e, &d, id).unwrap().data.remove(0);
+    let half: Vec<f32> = (0..128 * 128)
+        .map(|i| [0, 1, 256, 257].map(|k| full[i / 128 * 512 + i % 128 * 2 + k]).iter().sum::<f32>() / 4.0)
+        .collect();
+    let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    k.level = 1;
+    let quick = k.render(&d, id).map_err(|f| format!("{f:?}")).unwrap().data.remove(0);
+    let (a, b) = (spread(&half).1, spread(&quick).1);
+    assert!((a / b - 1.0).abs() < 0.25, "half size {a}, preview {b}");
+    for (name, v) in [("grain-black", 0.0), ("grain-white", 1.0)] {
+        let f = flat(name, v);
+        let (d, id) = make(&f, 2.0, 0.5, 0.5, 1.0);
+        assert!(render(&e, &d, id).unwrap().data.iter().flatten().all(|x| *x == v), "{name}");
+    }
+}

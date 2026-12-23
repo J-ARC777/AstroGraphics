@@ -23,6 +23,7 @@ pub mod adjust {
     pub mod curves;
     pub mod dehaze;
     pub mod exposure;
+    pub mod film;
     pub mod gradient_map;
     pub mod hdr;
     pub mod hsl;
@@ -78,6 +79,7 @@ pub mod noise {
     pub mod banding;
     pub mod cosmetic;
     pub mod denoise;
+    pub mod film_grain;
     pub mod median;
 }
 pub mod stretch {
@@ -177,6 +179,7 @@ nodes! {
     Invert = adjust::invert,
     GradientMap = adjust::gradient_map,
     Lut = adjust::lut,
+    Film = adjust::film,
     Background = adjust::background,
     Neutralize = adjust::neutralize,
     Vignette = adjust::vignette,
@@ -211,6 +214,7 @@ nodes! {
     Denoise = noise::denoise,
     Median = noise::median,
     AddNoise = noise::add_noise,
+    FilmGrain = noise::film_grain,
     Mtf = stretch::mtf,
     Ghs = stretch::ghs,
     Asinh = stretch::asinh,

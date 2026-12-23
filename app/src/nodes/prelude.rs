@@ -23,6 +23,7 @@ pub use crate::application::engine::kernels::Noise;
 pub use crate::application::engine::stars::{Stars, mask as star_disc, spread};
 pub use crate::application::graph::doc::Node;
 pub use crate::application::io::image_io::Planes;
+pub use crate::application::looks::Look;
 pub use crate::application::math::{Mtf, gaussian, hue_at, median, slopes};
 pub use crate::application::params::{
     FAR, OFF_ON, Param, ParamKind, Scale, Value, choice, dark, float, grid, param, scaled,

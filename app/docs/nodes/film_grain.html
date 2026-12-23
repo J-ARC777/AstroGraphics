@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FILM GRAIN · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-noise.html">NOISE</a></nav>
+<h1>FILM GRAIN</h1>
+<p>Adds the grain of film: soft clumps, strongest in the midtones and gone in black and white. It is for the finished image, after noise reduction. <a href="add_noise.html">ADD NOISE</a> differs from it: its noise is in single pixels, and as strong everywhere. The same seed gives the same grain.</p>
+<dl>
+<dt>Console name</dt><dd><code>film_grain</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>analog texture noise master emulation</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>amount</code></td><td>0.00 to 1.00, default 0.20</td></tr>
+<tr><td><code>size</code></td><td>1.0 to 8.0, default 2.0<br>Of the clumps, in pixels of the image.</td></tr>
+<tr><td><code>roughness</code></td><td>0.00 to 1.00, default 0.40<br>How much finer grain there is between the clumps.</td></tr>
+<tr><td><code>color</code></td><td>0.00 to 1.00, default 0.15<br>At 0 the grain is grey, at 1 each color has its own.</td></tr>
+<tr><td><code>seed</code></td><td>0 to 999, default 1</td></tr>
+</table>
+<nav class="steps"><a href="add_noise.html">← ADD NOISE</a></nav>
+</body>
+</html>

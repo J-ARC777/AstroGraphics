@@ -1,4 +1,4 @@
-//! Saving selected nodes as a recipe, and adding one to the graph.
+//! Saving selected nodes as a recipe, and adding one to the graph. Also the looks of a single node.
 use super::*;
 use crate::application::recipes::{Recipe, checked};
 
@@ -196,6 +196,36 @@ impl App {
         self.refresh_recipes();
         let lines: Vec<_> = self.shelf.all.iter().map(|r| format!("- {}: {}", r.name, r.about)).collect();
         lines.into_iter().for_each(|l| self.log(l, QUIET));
+    }
+
+    pub(super) fn save_look(&mut self, id: NodeId, name: &str) {
+        let Some(n) = self.level.nodes.get(&id) else { return };
+        match self.looks.save(n, name) {
+            Ok(()) => self.log(format!("saved the look {} of {}", name.trim(), n.kind.name()), TEXT),
+            Err(e) => self.log(format!("error {e}"), ERROR),
+        }
+    }
+
+    pub(super) fn remove_look(&mut self, id: NodeId, name: &str) {
+        let Some(kind) = self.level.nodes.get(&id).map(|n| n.kind) else { return };
+        match self.looks.remove(kind, name) {
+            Ok(()) => self.log(format!("deleted the look {name} of {}", kind.name()), TEXT),
+            Err(e) => self.log(format!("error {e}"), ERROR),
+        }
+    }
+
+    /// `look <node> <name>` in the console.
+    pub(super) fn set_look(&mut self, ctx: &egui::Context, id: NodeId, name: &str) {
+        let Some(n) = self.level.nodes.get(&id) else { return };
+        match self.looks.values(n, name) {
+            Some(values) => self.run_edits(ctx, vec![Edit::SetAll { id, values }]),
+            None => {
+                let names = self.looks.names(n.kind);
+                let has =
+                    if names.is_empty() { "no looks".into() } else { format!("these looks: {}", names.join(", ")) };
+                self.log(format!("error {} has {has}", n.kind.name()), ERROR);
+            }
+        }
     }
 
     /// `recipe <name>` in the console.

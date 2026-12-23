@@ -24,6 +24,7 @@ use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
+use crate::application::looks::Looks;
 use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT, RECIPES};
 use crate::application::metrics::{FrameClock, Latency};
 use crate::application::play::{Act, Play};
@@ -146,6 +147,7 @@ pub struct App {
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
     shelf: Shelf,
+    looks: Looks,
     naming: Option<recipes::Naming>,
     /// Whether the preferences are open.
     prefs: bool,
@@ -379,6 +381,7 @@ impl App {
             level: Doc::default(),
             live: Live::default(),
             shelf: Shelf::new(settings.recipes.clone()),
+            looks: Looks::new(settings.looks.clone()),
             settings,
             prefs: false,
             clip: Default::default(),
@@ -1316,6 +1319,8 @@ impl App {
             Ok(Line::Run(id)) => self.run_starnet(ctx, id),
             Ok(Line::Recipe(name, after)) => self.recipe_line(ctx, &name, after),
             Ok(Line::SaveRecipe(name)) => self.save_recipe(&name),
+            Ok(Line::Look(id, name)) => self.set_look(ctx, id, &name),
+            Ok(Line::SaveLook(id, name)) => self.save_look(id, &name),
             Ok(Line::Tool(p)) => _ = self.set_starnet(p),
             Ok(Line::Math(text)) => {
                 if let Err(e) = Program::parse(&text) {

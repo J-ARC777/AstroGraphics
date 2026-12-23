@@ -4,7 +4,8 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "ADD NOISE",
     group: "NOISE",
-    about: "Adds grain. The same seed gives the same grain.",
+    about: "Adds noise to single pixels, as strong everywhere. The same seed gives the same noise. For grain like \
+            that of film, use FILM GRAIN.",
     words: "grain film dither",
     params: &[
         float("amount", 0.0, 0.25, 0.02, 4).was(0.0, 0.5),

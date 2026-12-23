@@ -28,6 +28,9 @@ pub enum Line {
     Recipe(String, Option<NodeId>),
     /// Saves the selected nodes under a name.
     SaveRecipe(String),
+    /// Gives a node a look, or saves its numbers as one.
+    Look(NodeId, String),
+    SaveLook(NodeId, String),
     /// Sets the selected Pixel Math node, or adds one after the selected node.
     Math(String),
 }
@@ -55,6 +58,7 @@ const USAGE: &[&str] = &[
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
     "recipe <name> [after <node>]     save_recipe <name>     the selected nodes",
+    "look <node> <name>     save_look <node> <name>",
     "open <file>     save <file>     export [node]     export_all [node]",
 ];
 
@@ -321,6 +325,11 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (name, after) = after.map_or((rest, None), |(name, id)| (name.trim(), Some(id)));
             return Ok(Line::Recipe(unquote(name).into(), after));
         }
+        "look" | "save_look" => {
+            let (node, name) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
+            let (id, name) = (doc.find(node)?, unquote(name.trim()).to_owned());
+            return Ok(if verb == "look" { Line::Look(id, name) } else { Line::SaveLook(id, name) });
+        }
         "save_recipe" if !rest.is_empty() => return Ok(Line::SaveRecipe(unquote(rest).into())),
         "pm" if !rest.is_empty() => return Ok(Line::Math(unquote(rest).into())),
         "open" if !rest.is_empty() => return Ok(Line::Open(unquote(rest).into())),
@@ -476,6 +485,9 @@ mod tests {
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
         assert_eq!(line("set layer_merge_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
+        assert_eq!(line("look exposure_1 Warm Negative"), Ok(Line::Look(1, "Warm Negative".into())));
+        assert_eq!(line("save_look exposure_1 \"My sky\""), Ok(Line::SaveLook(1, "My sky".into())));
+        assert!(line("look exposure_1").is_err() && line("look nothing_1 X").is_err());
         assert_eq!(line("recipe My Look"), Ok(Line::Recipe("My Look".into(), None)));
         assert_eq!(line("recipe \"Look after dark\""), Ok(Line::Recipe("Look after dark".into(), None)));
         assert_eq!(

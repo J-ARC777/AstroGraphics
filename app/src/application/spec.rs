@@ -7,6 +7,7 @@ use egui::{TextureHandle, Ui};
 use crate::application::engine::stars::Stars;
 use crate::application::graph::doc::{Node, plain};
 use crate::application::io::image_io::Planes;
+use crate::application::looks::Look;
 use crate::application::math::Tones;
 use crate::application::params::{Param, ParamKind};
 use crate::nodes::{KINDS, Kind, SPECS};
@@ -65,6 +66,8 @@ pub struct Spec {
     pub outputs: Option<(usize, &'static [&'static str])>,
     pub channels: Channels,
     pub params: &'static [Param],
+    /// Named sets of its numbers. With any, the node has a list of them, and the user can save more.
+    pub looks: &'static [Look],
     /// The parameters, an image and a mask input repeat for every row.
     pub rows: bool,
     /// Leaves an image without colors alone.
@@ -97,6 +100,7 @@ pub const OP: Spec = Spec {
     outputs: None,
     channels: Channels::Same,
     params: &[],
+    looks: &[],
     rows: false,
     only_color: false,
     work: Work::Group,
