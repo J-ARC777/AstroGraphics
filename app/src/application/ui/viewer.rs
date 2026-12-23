@@ -112,7 +112,8 @@ impl Stretch {
         }
         let all = average(&self.stats);
         let lo = if self.auto() { black_point(&all) } else { 0.0 };
-        [lo, all.max.max(1.0)]
+        // In an image that was stretched, 1 is the white that somebody chose.
+        [lo, if self.normalized { 1.0 } else { all.max.max(1.0) }]
     }
 
     /// Shows values from 0 to 1 as they are, which is right for the result of [`Self::as_node`].
@@ -901,6 +902,16 @@ mod tests {
         s.hi = 3.0;
         s.lower(&up_to(1.0));
         assert_eq!(s.hi, 3.0);
+    }
+
+    #[test]
+    fn white_stays_at_1_in_a_stretched_image() {
+        let mut s = Stretch::start();
+        for (normalized, hi) in [(true, 1.0), (false, 2.5)] {
+            s.normalized = normalized;
+            s.reset(&[Stats { median: 0.2, madn: 0.1, max: 2.5 }]);
+            assert_eq!([s.lo, s.hi], [0.0, hi]);
+        }
     }
 
     #[test]

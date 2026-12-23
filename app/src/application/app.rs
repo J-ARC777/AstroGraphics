@@ -1527,7 +1527,10 @@ impl App {
     fn follow_data(&mut self) {
         let Some((id, _)) = self.target().filter(|_| self.shown.is_some() && self.waiting.is_none()) else { return };
         let done = is_linear(&self.live.seen, id, &|n| self.file_linear(n)) == Some(false);
-        if std::mem::replace(&mut self.stretch.normalized, done) != done && self.stretch.mode == Mode::Autostretch {
+        let untouched = [self.stretch.lo, self.stretch.hi] == self.stretch.defaults();
+        if std::mem::replace(&mut self.stretch.normalized, done) != done
+            && (untouched || self.stretch.mode == Mode::Autostretch)
+        {
             if self.applied && done {
                 self.stretch.plain();
             } else if let Some(s) = &self.summary {
