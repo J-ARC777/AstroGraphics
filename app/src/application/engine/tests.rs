@@ -821,13 +821,14 @@ fn stretches_match_the_formulas_and_are_neutral_at_first() {
     let num = |v: f32| Value::Float(v);
     let at = |c: usize, i: usize| img.data[c][i] as f64;
 
-    let d = node(&f, Kind::Mtf, &[(0, num(0.1)), (1, num(0.02)), (2, num(0.9))]);
+    let d = node(&f, Kind::Mtf, &[(0, num(0.1)), (1, num(0.02)), (2, num(0.9)), (3, Value::Choice(1))]);
     let t = Mtf { shadows: 0.1f32 as f64, midtones: 0.02f32 as f64, highlights: 0.9f32 as f64 };
     close(&render(&e, &d, 6).unwrap(), |c, i| t.at(at(c, i)) as f32, 2e-5);
 
     for b in [-3.0, -1.0, 0.0, 1.5, 8.0] {
         let p = [3.0, b, 0.2, 0.05, 0.7];
-        let edits: Vec<_> = p.iter().enumerate().map(|(i, v)| (i, num(*v))).filter(|e| e.1 != num(0.0)).collect();
+        let mut edits: Vec<_> = p.iter().enumerate().map(|(i, v)| (i, num(*v))).filter(|e| e.1 != num(0.0)).collect();
+        edits.push((5, Value::Choice(0)));
         let d = node(&f, Kind::Ghs, &edits);
         let g = Ghs::new(3.0, b as f64, 0.2, 0.05, 0.7);
         close(&render(&e, &d, 6).unwrap(), |c, i| g.at(at(c, i)) as f32, 3e-5);
@@ -847,6 +848,44 @@ fn stretches_match_the_formulas_and_are_neutral_at_first() {
         assert!((light(&got, i) - want).abs() < 3e-5, "pixel {i}");
         let factor = want / (light(&img, i) - 0.05);
         assert!((got.data[0][i] - (img.data[0][i] - 0.05) * factor).abs() < 1e-4, "pixel {i}");
+    }
+}
+
+#[test]
+fn an_mtf_stretch_keeps_hues() {
+    // Orange, a red with nearly no blue, a pale sky, one below the black point, one below 0, and a bright orange star.
+    let colors = [
+        [0.06, 0.03, 0.01],
+        [0.05, 0.02, 0.001],
+        [0.021, 0.02, 0.019],
+        [0.012, 0.008, 0.004],
+        [-0.01, 0.002, -0.004],
+        [0.9, 0.5, 0.1f32],
+        [3.0, 1.5, 0.5],
+    ];
+    let (f, _) = painted("hues", [7, 1], 3, |c, x, _| colors[x as usize][c]);
+    let e = engine(1 << 30);
+    for (shadows, midtones) in [(0.0, 0.02), (0.01, 0.02), (0.01, 0.5), (0.002, 0.8)] {
+        let (d, id) = only(&f, Kind::Mtf, &[("shadows", F(shadows)), ("midtones", F(midtones))]);
+        let got = render(&e, &d, id).unwrap();
+        let t = Mtf { shadows: shadows as f64, midtones: midtones as f64, highlights: 1.0 };
+        for (i, from) in colors.into_iter().enumerate() {
+            let to = [0, 1, 2].map(|c| got.data[c][i]);
+            let what = format!("{from:?} became {to:?} with {shadows} and {midtones}");
+            let cpu = t.color(from);
+            assert!((0..3).all(|c| (to[c] - cpu[c]).abs() < 1e-4 * cpu[c].abs().max(1.0)), "{what}, not {cpu:?}");
+            let light = crate::application::math::luminance;
+            let want = t.at(light(from) as f64) as f32;
+            assert!((light(to) - want).abs() < 1e-4 * want.abs().max(1.0), "{what}: the brightness");
+            // The hue is where the middle channel lies between the other two.
+            let hue = |v: [f32; 3]| (v[1] - v[2]) / (v[0] - v[2]);
+            if light(from) > shadows {
+                assert!((hue(to) - hue(from)).abs() < 2e-3, "{what}: the hue");
+            }
+            if from[0] <= 1.0 {
+                assert!(to[0] <= 1.0001, "{what}: brighter than white");
+            }
+        }
     }
 }
 
@@ -1644,7 +1683,10 @@ fn the_histogram_of_a_stretch_that_keeps_colors_is_what_it_makes() {
     let bent = |v: f32| ghs.at(v as f64) as f32;
     let arc = |v: f32| asinh(3.0, ((v - 0.05) / 0.95) as f64) as f32;
     let of = [("stretch", F(2.0)), ("focus", F(1.0)), ("symmetry", F(0.3)), ("color", Value::Choice(1))];
+    let mtf = Mtf { shadows: 0.05, midtones: 0.2, highlights: 1.0 };
+    let (whole, each) = (|v: [f32; 3]| mtf.color(v), |_: usize, v: f32| mtf.at(v as f64) as f32);
     for (kind, set, live) in [
+        (Kind::Mtf, &[("shadows", F(0.05)), ("midtones", F(0.2))][..], Live::Color(&whole, &each)),
         (Kind::Ghs, &of[..], Live::Ratio(&bent, 0.0)),
         (Kind::Asinh, &[("stretch", F(3.0)), ("black", F(0.05))][..], Live::Ratio(&arc, 0.05)),
     ] {

@@ -16,7 +16,7 @@ use crate::application::graph::merge::{Group, Socket};
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
 /// Until version 12, every node had one output, and a choice in some of them said which one that was.
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -499,6 +499,8 @@ mod tests {
         let same = c(&[[0.0, 0.0], [1.0, 1.0]]);
         let p = old("curves 0 0 B\n  set g\n  set 0,0 0.5,0.7 1,1\n");
         assert_eq!(p, [same.clone(), same.clone(), c(&[[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]]), same]);
+        let p = old("mtf_stretch 0 0 B\n  set 0.1\n  set 0.2\n  set 0.9\n");
+        assert_eq!(p, [f(0.1), f(0.2), f(0.9), Value::Choice(1)], "it was per channel, and new nodes are not");
         let p = old("wavelet_sharpen 0 0 B\n  set -1\n  set 0.5\n  set 0.3\n  set 5\n  set 0\n  set 2\n");
         assert_eq!(p, [0.0, 1.5, 1.3, 6.0, 1.0, 1.0, 2.0].map(f));
         let p = old("hsl 0 0 B\n  set -170\n  set 0.5\n  set 1.75\n");

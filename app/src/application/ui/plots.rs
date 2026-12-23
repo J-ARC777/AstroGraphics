@@ -347,6 +347,8 @@ pub enum Live<'a> {
     Each(&'a dyn Fn(usize, f32) -> f32),
     /// The same for every value, but one factor for all three channels, from the luminance.
     Ratio(&'a dyn Fn(f32) -> f32, f32),
+    /// Any change of a color, and what it does to each value of a mono image.
+    Color(&'a dyn Fn([f32; 3]) -> [f32; 3], &'a dyn Fn(usize, f32) -> f32),
     /// Takes a part of the values, from 0 to 1, and leaves them where they are.
     Part(&'a dyn Fn(f32) -> f32),
 }
@@ -382,12 +384,16 @@ impl Live<'_> {
                     let gain = if l - black > 1e-9 { Some(f(l) / (l - black)) } else { None };
                     v.map(|v| v + (gain.map_or_else(|| f(v), |g| (v - black) * g) - v) * mix)
                 };
-                let mut all = [const { vec![] }; 3];
-                some.iter().map(of).for_each(|v| (0..3).for_each(|c| all[c].push(v[c])));
-                let same = |v: f32| v;
-                let columns = all.iter().map(|v| Tones::of(v).columns(&same, wide, count)).collect();
-                (columns, all.iter_mut().map(|v| Some(median(v)).filter(|m| m.is_finite())).collect())
+                spread(some.iter().map(of), wide, count)
             }
+            Live::Color(f, _) if color => {
+                let of = |v: &[f32; 3]| {
+                    let to = f(*v);
+                    [0, 1, 2].map(|c| v[c] + (to[c] - v[c]) * mix)
+                };
+                spread(some.iter().map(of), wide, count)
+            }
+            Live::Color(_, each) => Live::Each(each).columns(given, some, mix, wide, count),
             Live::Ratio(f, _) => {
                 let f = table(f);
                 Live::Each(&|_, v| f(v)).columns(given, some, mix, wide, count)
@@ -402,17 +408,30 @@ impl Live<'_> {
     }
 }
 
+fn spread(colors: impl Iterator<Item = [f32; 3]>, wide: f32, count: usize) -> Columns {
+    let mut all = [const { vec![] }; 3];
+    colors.for_each(|v| (0..3).for_each(|c| all[c].push(v[c])));
+    let columns = all.iter().map(|v| Tones::of(v).columns(&|v| v, wide, count)).collect();
+    (columns, all.iter_mut().map(|v| Some(median(v)).filter(|m| m.is_finite())).collect())
+}
+
 /// The middle value of each channel of the result, in numbers.
 fn medians(ui: &mut Ui, middles: &[Option<f32>], masked: bool) {
     ui.horizontal_wrapped(|ui| {
         let tip = "The middle value of each channel, after this node. The same numbers mean no color cast.";
         ui.label(small(if masked { "MEDIAN (NO MASK)" } else { "MEDIAN" })).on_hover_text(tip);
         for (c, m) in middles.iter().enumerate() {
-            let text = m.map_or("–".into(), |m| format!("{m:.4}"));
+            // Never longer than 7 signs, so that the row stays one row.
+            let text = m.map_or("–".into(), |m| match m.abs() {
+                a if a < 9.9999 => format!("{m:.4}"),
+                a if a < 99999.0 => format!("{m:.0}"),
+                _ => format!("{m:.0e}"),
+            });
             let text = small(format!("{text:>7}"));
             if m.is_some_and(|m| m < 0.0) {
-                let tip = "Below 0: more than half of this channel is black after this node. Lower its black point, or \
-                           see whether a node before it took too much away.";
+                let tip = "Below 0: more than half of this channel is darker than the black point, so it is black after this \
+                           node. Lower the black point, or balance the colors before this node, for example with \
+                           Background Neutral.";
                 ui.label(text.color(WARN)).on_hover_text(tip);
             } else {
                 ui.label(text.color(if middles.len() >= 3 { CHANNELS[c] } else { TEXT }));

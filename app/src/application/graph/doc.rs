@@ -978,6 +978,8 @@ impl Doc {
                 for (param, v) in mtf.iter().enumerate() {
                     self.apply(&Edit::Set { id, param, value: Value::Float(*v) })?;
                 }
+                // The view shows each channel by itself.
+                self.apply(&Edit::Set { id, param: 3, value: Value::Choice(1) })?;
             }
             Edit::Delete(id) => self.delete(&[*id])?,
             Edit::DeleteAll(ids) => self.delete(ids)?,

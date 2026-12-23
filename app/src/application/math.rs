@@ -164,6 +164,30 @@ impl Mtf {
         }
     }
 
+    /// How steep the curve is just above the shadows.
+    pub fn slope(&self) -> f64 {
+        self.scale() * if self.midtones == 0.5 { 1.0 } else { (1.0 - self.midtones) / self.midtones }
+    }
+
+    /// The same for a color, as the shader does it: its brightness follows the curve and its hue stays. A color that
+    /// would be brighter than white, and than its channels would be by themselves, loses some of its strength.
+    pub fn color(&self, v: [f32; 3]) -> [f32; 3] {
+        let l = luminance(v);
+        let s = self.at(l as f64) as f32;
+        let gain = if l as f64 > self.shadows {
+            s / l
+        } else if self.shadows == 0.0 {
+            self.slope() as f32
+        } else {
+            0.0
+        };
+        let most = v.into_iter().fold(f32::MIN, f32::max);
+        let top = (self.at(most as f64) as f32).max(1.0);
+        let over = (most - l) * gain;
+        let keep = if s + over > top { (top - s) / over } else { 1.0 };
+        v.map(|v| s + (v - l) * gain * keep)
+    }
+
     /// The value that [`Mtf::at`] turns into `y`.
     pub fn back(&self, y: f64) -> f64 {
         Mtf { shadows: 0.0, midtones: 1.0 - self.midtones, highlights: 1.0 }.at(y) / self.scale() + self.shadows
