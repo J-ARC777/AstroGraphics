@@ -19,12 +19,14 @@
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
 <tr><td><code>lift</code></td><td>0.0000 to 0.0800, default 0.0100<br>How bright black becomes. It fades out softly before the midtones.</td></tr>
-<tr><td><code>contrast</code></td><td>-0.300 to 0.200, default 0.060<br>Steeper or flatter around the pivot. Black and white stay.</td></tr>
+<tr><td><code>contrast</code></td><td>-0.400 to 0.350, default 0.060<br>Steeper or flatter around the pivot. Black and white stay.</td></tr>
 <tr><td><code>pivot</code></td><td>0.000 to 0.900, default 0.000<br>The tone that contrast leaves alone. At 0 it is the median of the image.</td></tr>
-<tr><td><code>white</code></td><td>0.9200 to 1.0000, default 0.9900<br>How bright white becomes. Highlights roll off softly to it.</td></tr>
+<tr><td><code>white</code></td><td>0.8500 to 1.0000, default 0.9900<br>How bright white becomes. The highlights come down with it softly, and star cores brighter than white, too.</td></tr>
 <tr><td><code>saturation</code></td><td>-1.000 to 0.300, default 0.050<br>More color mostly where there is little, so strong colors stay. At -1 the image is black and white.</td></tr>
 <tr><td><code>warmth</code></td><td>-1.00 to 1.00, default 0.00</td></tr>
-<tr><td><code>split</code></td><td>-1.00 to 1.00, default 0.00<br>To the right shadows get cooler and highlights warmer, to the left the other way around.</td></tr>
+<tr><td><code>split_tone</code></td><td>0.00 to 1.00, default 0.00<br>Gives the shadows one color and the highlights another. The two hues below say which.</td></tr>
+<tr><td><code>shadow_hue</code></td><td>0 to 360, default 200<br>The color that split_tone gives the shadows.</td></tr>
+<tr><td><code>light_hue</code></td><td>0 to 360, default 40<br>The color that split_tone gives the highlights.</td></tr>
 </table>
 <nav class="steps"><a href="lut.html">← LUT</a><a class="next" href="background_extract.html">BACKGROUND EXTRACT →</a></nav>
 </body>

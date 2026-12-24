@@ -347,6 +347,7 @@ fn today(kind: Kind, name: &str) -> &str {
         // Write had one path for the folder and the name.
         Kind::Write if was("file") => "folder",
         Kind::Glow if was("above") => "threshold",
+        Kind::Mastering if was("split") => "split_tone",
         _ => name,
     }
 }

@@ -2622,10 +2622,10 @@ fn mastering_is_gentle_and_cuts_nothing_off() {
     let (c, colors) = image("master-color", [64, 64], 3);
     let names: Vec<&str> = Kind::Mastering.params().iter().map(|p| p.name).collect();
     let mut all: Vec<(&str, Vec<f32>)> = Kind::Mastering.spec().looks.iter().map(|l| (l.0, l.1.to_vec())).collect();
-    for contrast in [-0.3, 0.2] {
-        for (pivot, tint) in [(0.0, 1.0), (0.05, -1.0), (0.5, 1.0), (0.9, -1.0)] {
-            all.push(("", vec![0.08, contrast, pivot, 0.92, 0.3, tint, tint]));
-            all.push(("", vec![0.0, contrast, pivot, 1.0, 0.3, tint, -tint]));
+    for contrast in [-0.4, 0.35] {
+        for (pivot, tint, low) in [(0.0, 1.0, 200.0), (0.05, -1.0, 0.0), (0.5, 1.0, 40.0), (0.9, -1.0, 300.0)] {
+            all.push(("", vec![0.08, contrast, pivot, 0.85, 0.3, tint, 1.0, low, 40.0]));
+            all.push(("", vec![0.0, contrast, pivot, 1.0, 0.3, tint, 1.0, low, 240.0]));
         }
     }
     let light = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
@@ -2634,9 +2634,12 @@ fn mastering_is_gentle_and_cuts_nothing_off() {
         let (d, id) = only(&f, Kind::Mastering, &params);
         let got = render(&e, &d, id).unwrap();
         let y: Vec<f32> = (0..1601).map(|i| light([0, 1, 2].map(|c| got.data[c][i]))).collect();
-        assert!(y.windows(2).all(|w| w[1] > w[0]), "{name} {values:?} turns tones around");
-        let most = y.iter().zip(&ramp).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(most < 0.1, "{name} {values:?} moves a grey by {most}");
+        // Far above white the steps get smaller than the numbers can tell.
+        assert!(y[..=1200].windows(2).all(|w| w[1] > w[0]), "{name} {values:?} turns tones around");
+        let back = y[1200..].windows(2).map(|w| w[0] - w[1]).fold(0.0, f32::max);
+        assert!(back < 1e-6 && y[1600] >= y[1200], "{name} {values:?} goes back by {back} above white");
+        let most = y[..=1200].iter().zip(&ramp).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.151, "{name} {values:?} moves a grey by {most}");
         println!("{name} moves a grey by {most:.3} at most");
         for p in &got.data {
             assert!((p[200] - values[0]).abs() < 1e-5 && (p[1200] - values[3]).abs() < 1e-5, "{name}: black, white");
@@ -2655,13 +2658,31 @@ fn mastering_is_gentle_and_cuts_nothing_off() {
             if values[4] == -1.0 && values[5] == 0.0 && values[6] == 0.0 {
                 assert!((now[0] - now[1]).abs() < 1e-5 && (now[1] - now[2]).abs() < 1e-5, "{name} has a color");
             }
-            if values[4..] == [0.0; 3] {
+            if values[4..7] == [0.0; 3] {
                 assert!((now[0] - now[1] - was[0] + was[1]).abs() < 1e-5, "the tone sliders keep the colors");
             }
         }
     }
+    // Split tone colors the shadows and the highlights with the hues that were chosen, and nothing without strength.
+    for (strength, low, high) in [(1.0, 120.0, 240.0), (1.0, 240.0, 0.0), (0.0, 120.0, 240.0)] {
+        let params = names.iter().copied().zip([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, strength, low, high].map(F));
+        let (d, id) = only(&f, Kind::Mastering, &params.collect::<Vec<_>>());
+        let got = render(&e, &d, id).unwrap();
+        for (i, hue) in [(300, low), (780, high)] {
+            let v = [0, 1, 2].map(|c| got.data[c][i]);
+            let most = (0..3).max_by(|a, b| v[*a].total_cmp(&v[*b])).unwrap();
+            assert!(if strength > 0.0 { most as f32 * 120.0 == hue } else { v == [ramp[i]; 3] }, "{hue}: {v:?}");
+        }
+    }
+    // White alone: the highlights come down visibly, the midtones hardly, and nothing brighter than white is left.
+    let params: Vec<_> = names.iter().copied().zip([0.0, 0.0, 0.0, 0.85, 0.0, 0.0, 0.0, 200.0, 40.0].map(F)).collect();
+    let (d, id) = only(&f, Kind::Mastering, &params);
+    let got = render(&e, &d, id).unwrap().data.remove(0);
+    let down = |i: usize| ramp[i] - got[i];
+    assert!((ramp[1000] - 0.8).abs() < 1e-3 && down(1000) > 0.05 && down(700) < 0.012, "{} {}", down(1000), down(700));
+    assert!((0..1601).all(|i| down(i) > -1e-6) && got[1600] < 0.89, "{}", got[1600]);
     // The pivot is the median of the image, and stays where it is.
-    let params: Vec<_> = names.iter().copied().zip([0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0].map(F)).collect();
+    let params: Vec<_> = names.iter().copied().zip([0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0, 200.0, 40.0].map(F)).collect();
     let (d, id) = only(&f, Kind::Mastering, &params);
     let got = render(&e, &d, id).unwrap().data.remove(0);
     assert!((got[800] - 0.6).abs() < 1e-3 && got[900] > ramp[900] + 0.01 && got[700] < ramp[700] - 0.01);

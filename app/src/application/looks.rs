@@ -52,7 +52,8 @@ impl Looks {
     pub fn new(folder: PathBuf) -> Self {
         let mut s = Self { folder, all: vec![] };
         for kind in crate::nodes::KINDS.into_iter().filter(|k| !k.spec().looks.is_empty()) {
-            let saved = read(&s.file(kind)).unwrap_or_default();
+            let mut saved = read(&s.file(kind)).unwrap_or_default();
+            saved.iter_mut().for_each(|l| renew(kind, &mut l.values));
             s.all.push((kind, saved));
         }
         s
@@ -121,6 +122,7 @@ impl Looks {
         let i = self.all.iter().position(|a| a.0 == kind).ok_or_else(|| format!("{} has no looks", kind.name()))?;
         // Another window may have saved some since.
         let mut all = read(&file)?;
+        all.iter_mut().for_each(|l| renew(kind, &mut l.values));
         f(&mut all);
         let line = |s: &Saved| {
             let values: String = s.values.iter().map(|(p, v)| format!(" {p} {v}")).collect();
@@ -131,6 +133,18 @@ impl Looks {
             .map_err(|e| format!("{}: {e}", file.display()))?;
         self.all[i].1 = all;
         Ok(())
+    }
+}
+
+/// Turns the numbers of an older look into those of today. The split of Image Mastering went both ways.
+fn renew(kind: Kind, values: &mut Vec<(String, f32)>) {
+    if kind == Kind::Mastering
+        && let Some(i) = values.iter().position(|v| v.0 == "split")
+    {
+        let split = values.remove(i).1;
+        let hues = if split < 0.0 { [40.0, 200.0] } else { [200.0, 40.0] };
+        let new = [("split_tone", split.abs()), ("shadow_hue", hues[0]), ("light_hue", hues[1])];
+        values.extend(new.map(|(n, v)| (n.to_owned(), v)));
     }
 }
 
@@ -191,11 +205,15 @@ mod tests {
         looks.remove(n.kind, "B").unwrap();
         assert!(looks.values(&n, "B").is_none() && looks.save(&Node::new(Kind::Blur, "B".into(), n.pos), "x").is_err());
         // A line by hand, with a number too large and others missing.
-        std::fs::write(dir.join(format!("{}.txt", n.kind.id())), "nonsense\nHand: contrast 9\nBad: contrast x\n")
-            .unwrap();
+        std::fs::write(
+            dir.join(format!("{}.txt", n.kind.id())),
+            "nonsense\nHand: contrast 9 split -0.4\nBad: contrast x\n",
+        )
+        .unwrap();
         let looks = Looks::new(dir.clone());
         assert_eq!(looks.saved(n.kind).len(), 1);
-        assert_eq!(looks.values(&n, "hand").unwrap()[1], (1, 0.2));
+        let hand = looks.values(&n, "hand").unwrap();
+        assert_eq!((hand[1], &hand[6..]), ((1, 0.35), &[(6, 0.4), (7, 40.0), (8, 200.0)][..]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

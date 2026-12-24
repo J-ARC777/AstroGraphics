@@ -546,6 +546,16 @@ mod tests {
     }
 
     #[test]
+    fn an_older_split_keeps_its_colors() {
+        for (split, want) in [("-0.3", [0.3, 40.0, 200.0]), ("0.25", [0.25, 200.0, 40.0])] {
+            let sets: String = ["0", "0", "0", "1", "0", "0", split].map(|v| format!("set {v}\n")).concat();
+            let text = format!("{HEAD} 14\ngraph\nnode 0 image_mastering 0 0 M\n{sets}");
+            let d = from_text(&text, Path::new("")).unwrap();
+            assert_eq!(d.nodes[&0].params[6..], want.map(Value::Float));
+        }
+    }
+
+    #[test]
     fn an_older_oval_lies_level() {
         let mut d = Doc::default();
         let id = d.add(Kind::RadialGradient, Default::default());
