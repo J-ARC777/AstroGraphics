@@ -919,6 +919,9 @@ impl Graph {
         if w.turns.is_empty() {
             return (a, b, turns_in(&self.usual_path(w)));
         }
+        if self.resolves(w) {
+            return (a, b, vec![]);
+        }
         let last = w.turns.len() - 1;
         let place = |(i, v): (usize, &f32)| match i % 2 {
             1 => a.y + v,
@@ -933,16 +936,63 @@ impl Graph {
         }
     }
 
-    /// A dot that is almost level with a node it is wired to is put right on that level.
-    fn level_dot(&self, id: NodeId, at: Pos2) -> Pos2 {
-        let Some(i) = self.index(id).filter(|i| self.nodes[*i].shape == Shape::Dot) else { return at };
-        let ends = self.wires.iter().filter_map(|w| match (w.from == i, w.to == i) {
-            (true, _) => Some(self.nodes[w.to].input(w.input).y),
-            (_, true) => Some(self.nodes[w.from].out(w.out).y),
-            _ => None,
-        });
-        let near = ends.map(|y| y - 17.0).min_by(|a, b| (a - at.y).abs().total_cmp(&(b - at.y).abs()));
-        pos2(at.x, near.filter(|y| (y - at.y).abs() <= GRID * 0.5).unwrap_or(at.y))
+    /// Where a node goes that is held at `to`, with the pointer at `p`: onto the grid, but level with a socket that it
+    /// is wired to when one is near, so that this wire is straight. One without wires goes level with the wire under
+    /// it, or with the node it comes after.
+    fn place(&self, n: &Node, to: Pos2, p: Pos2, after: Option<NodeId>) -> Pos2 {
+        let at = snap(to, false);
+        // The places where a wire from `out` to the input `i` of the node is straight, and the other way round. A wire
+        // that leads back is never straight.
+        let dot = n.shape == Shape::Dot;
+        let into = |out: Pos2, i: usize| (dot || out.x < at.x).then(|| out.y - (n.input(i) - n.pos).y);
+        let from = |end: Pos2, k: usize| {
+            let start = n.out(k) - n.pos;
+            (dot || at.x + start.x < end.x).then_some(end.y - start.y)
+        };
+        let mut all: Vec<f32> = vec![];
+        for w in &self.wires {
+            let (a, b) = (&self.nodes[w.from], &self.nodes[w.to]);
+            if a.id == n.id {
+                all.extend(from(b.input(w.input), w.out));
+            } else if b.id == n.id {
+                all.extend(into(a.out(w.out), w.input));
+            }
+        }
+        if !self.wires.iter().any(|w| self.nodes[w.from].id == n.id || self.nodes[w.to].id == n.id) {
+            // The input that a wire of this type goes into.
+            let takes =
+                |a: &Node| n.inputs.iter().position(|s| accepts(a.output.unwrap_or(Ty::Image), *s)).unwrap_or(0);
+            if let Some(w) = self.wire_under(n, at - n.pos, p).map(|i| &self.wires[i]) {
+                let (a, b) = (&self.nodes[w.from], &self.nodes[w.to]);
+                all.extend(into(a.out(w.out), takes(a)));
+                all.extend(from(b.input(w.input), 0));
+            } else if let Some(a) = after.and_then(|id| self.index(id)).map(|i| &self.nodes[i]) {
+                all.extend(into(a.out(0), takes(a)));
+            }
+        }
+        let far = |y: f32| (y - to.y).abs();
+        let near = all.into_iter().min_by(|a, b| far(*a).total_cmp(&far(*b)));
+        // Never a little beside it, which would leave a small step in the wire.
+        let near = near.filter(|y| far(*y).min((y - at.y).abs()) <= GRID * 0.5);
+        pos2(at.x, near.unwrap_or(at.y))
+    }
+
+    /// Whether a wire with turns can be straight now that a node at one of its ends is held: its ends are level, and
+    /// nothing is between them.
+    fn resolves(&self, w: &Wire) -> bool {
+        let (from, to) = (&self.nodes[w.from], &self.nodes[w.to]);
+        let moves = |id: NodeId| match self.drag {
+            Some(Drag::Node(held, _)) => held == id,
+            Some(Drag::Many(_)) => self.moving.contains(&id),
+            _ => false,
+        };
+        let (a, b) = (from.start(w.out), to.end(w.input));
+        if w.turns.len() < 3 || moves(from.id) == moves(to.id) || (a.y - b.y).abs() >= 0.5 || b.x <= a.x {
+            return false;
+        }
+        let line = Rect::from_two_pos(a, b).expand2(vec2(0.0, 4.0));
+        let hit = |(i, n): (usize, &Node)| i != w.from && i != w.to && !n.is_frame() && n.rect().intersects(line);
+        !self.nodes.iter().enumerate().any(hit)
     }
 
     /// The nearest place on the grid.
@@ -1059,11 +1109,13 @@ impl Graph {
         let to_graph = |p: Pos2| ((p - origin) / zoom).to_pos2();
         let pointer = resp.interact_pointer_pos().map(to_graph);
         self.splice = None;
-        if let Some(g) = &mut self.ghost {
+        if let Some(g) = &self.ghost {
             let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p)).map(to_graph);
             if let Some(p) = at {
                 let hold = vec2(g.node.size.x * 0.5, 41.0f32.min(g.node.size.y * 0.5));
-                g.node.pos = snap(p - hold, ui.input(|i| i.modifiers.alt));
+                let free = ui.input(|i| i.modifiers.alt);
+                let pos = if free { p - hold } else { self.place(&g.node, p - hold, p, g.after) };
+                self.ghost.as_mut().unwrap().node.pos = pos;
             }
             let g = self.ghost.as_ref().unwrap();
             self.splice = at.and_then(|p| self.wire_under(&g.node, Vec2::ZERO, p));
@@ -1192,8 +1244,10 @@ impl Graph {
             match (self.drag, pointer) {
                 (Some(Drag::Node(id, hold)), Some(p)) => {
                     self.fit = false; // or the canvas would move under the pointer
-                    let at = snap(p - hold, free);
-                    edits.push(Edit::Move { id, pos: if free { at } else { self.level_dot(id, at) } });
+                    if let Some(n) = self.index(id).map(|i| &self.nodes[i]) {
+                        let pos = if free { p - hold } else { self.place(n, p - hold, p, None) };
+                        edits.push(Edit::Move { id, pos });
+                    }
                 }
                 (Some(Drag::Many(last)), Some(p)) => {
                     self.fit = false;
@@ -1245,6 +1299,11 @@ impl Graph {
                 let (from, to) = (self.nodes[w.from].id, self.nodes[w.to].id);
                 edits.push(Edit::Splice { id, from, to, input: w.input });
             }
+        }
+        // A detour goes when its wire can be straight.
+        if resp.drag_stopped_by(button) {
+            let straight = self.wires.iter().filter(|w| self.resolves(w));
+            edits.extend(straight.map(|w| Edit::Route { to: self.nodes[w.to].id, input: w.input, turns: vec![] }));
         }
         let mut boxed = false;
         let put_down = carried && resp.clicked();
@@ -2252,6 +2311,71 @@ mod tests {
         g.settle_runs();
         let ys: Vec<f32> = g.runs[&vec![]].values().map(|r| r.y).collect();
         assert!(ys.len() == 2 && (ys[0] - ys[1]).abs() > 10.0, "{ys:?}");
+    }
+
+    /// Three nodes that show everything, without wires: at 0, 720 and 1440, 0.
+    fn row() -> Graph {
+        let mut g = Graph::demo();
+        g.nodes.truncate(3);
+        (g.wires, g.links) = (vec![], vec![]);
+        for (k, n) in g.nodes.iter_mut().enumerate() {
+            (n.pos, n.small, n.shape, n.output) = (pos2(720.0 * k as f32, 0.0), false, Shape::Node, Some(Ty::Image));
+            (n.inputs, n.size, n.outs) = (vec![Ty::Image; 3], vec2(W, 136.0), &[]);
+        }
+        g
+    }
+
+    #[test]
+    fn a_node_goes_level_with_what_it_is_wired_to() {
+        let mut g = row();
+        g.wires = (0..3).map(|input| Wire { from: 0, to: 1, input, out: 0, turns: vec![] }).collect();
+        // Wherever the node is held, it is on the grid or one of its wires is straight, and none has a small step.
+        let mut straight = BTreeSet::new();
+        for y in -120..120 {
+            let to = pos2(700.0, y as f32);
+            let at = g.place(&g.nodes[1], to, to, None);
+            assert!(at.x == 684.0 && (at.y - to.y).abs() <= GRID, "{to} to {at}");
+            let steps = (0..3).map(|i| (at.y + (g.nodes[1].input(i) - g.nodes[1].pos).y - g.nodes[0].out(0).y).abs());
+            let steps: Vec<f32> = steps.collect();
+            straight.extend(steps.iter().position(|s| *s < 0.01));
+            let least = steps.iter().copied().fold(f32::MAX, f32::min);
+            assert!(least < 0.01 || least > GRID * 0.5, "a step of {least} at {y}");
+        }
+        assert_eq!(straight.len(), 3, "each of the three can be the straight one");
+        // A wire that leads back does not matter.
+        let to = pos2(-900.0, 30.0);
+        assert_eq!(g.place(&g.nodes[1], to, to, None), pos2(-900.0, 36.0));
+        // A node that is held over a wire goes level with it, and one that comes after another with that.
+        g.nodes[1].pos.y = 28.0;
+        g.nodes[0].pos.y = 28.0;
+        g.wires.truncate(1);
+        let to = pos2(330.0, 20.0);
+        assert_eq!(g.place(&g.nodes[2], to, to + vec2(150.0, 61.0), None).y, 28.0);
+        let to = pos2(330.0, 400.0);
+        assert_eq!(g.place(&g.nodes[2], to, to, None).y, 396.0);
+        g.wires.clear();
+        let to = pos2(330.0, 20.0);
+        assert_eq!(g.place(&g.nodes[2], to, to, Some(g.nodes[0].id)).y, 28.0);
+    }
+
+    #[test]
+    fn a_detour_goes_when_the_ends_are_level() {
+        let mut g = row();
+        g.nodes[1].pos.y = 600.0;
+        g.wires = vec![Wire { from: 0, to: 2, input: 0, out: 0, turns: vec![50.0, 120.0, -24.0] }];
+        let id = g.nodes[2].id;
+        let len = |g: &Graph| g.path(&g.wires[0]).len();
+        assert_eq!(len(&g), 6, "nothing moves");
+        g.drag = Some(Drag::Node(id, Vec2::ZERO));
+        assert_eq!(len(&g), 2);
+        g.nodes[2].pos.y = 36.0;
+        assert_eq!(len(&g), 6, "not level");
+        g.nodes[2].pos.y = 0.0;
+        g.nodes[1].pos.y = 0.0;
+        assert_eq!(len(&g), 6, "around a node");
+        g.nodes[1].pos.y = 600.0;
+        (g.drag, g.moving) = (Some(Drag::Many(Pos2::ZERO)), vec![g.nodes[0].id, id]);
+        assert_eq!(len(&g), 6, "both ends move");
     }
 
     #[test]

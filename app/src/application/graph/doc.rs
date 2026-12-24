@@ -2168,11 +2168,17 @@ impl History {
         *doc = next;
         self.redo.clear();
         let key = edit.gesture_key();
+        // A wire that became straight as a node was moved is a part of that move.
+        let straight = matches!(&edit, Edit::Route { turns, .. } if turns.is_empty());
+        let moved = |e: &Edit| straight && matches!(e, Edit::Move { .. } | Edit::Shift { .. });
+        let joins = |e: &Edit| key.is_some() && e.gesture_key() == key || moved(e);
         if self.joining
-            && key.is_some()
-            && let Some(last) = self.undo.last_mut().filter(|s| s.path == path && s.edit.gesture_key() == key)
+            && let Some(last) = self.undo.last_mut().filter(|s| s.path == path && joins(&s.edit))
         {
             last.patch.extend(patch);
+            if moved(&last.edit) {
+                return Ok(Ran::Joined(last.text.clone()));
+            }
             let edit = match (&last.edit, edit) {
                 (Edit::Shift { by: before, .. }, Edit::Shift { ids, by }) => Edit::Shift { ids, by: *before + by },
                 (_, e) => e,
@@ -2942,6 +2948,13 @@ mod tests {
         h.run(&mut d, Edit::Shift { ids: vec![3, 4], by: vec2(36.0, 72.0) }).unwrap();
         assert_eq!(d.nodes[&4].routes, turns, "both ends take the wire along");
         (0..3).for_each(|_| _ = h.undo(&mut d));
+        assert_eq!(d.nodes, before.nodes);
+        // A wire that becomes straight in a move comes back with it.
+        h.end_gesture();
+        h.run(&mut d, Edit::Move { id: 3, pos: to }).unwrap();
+        h.run(&mut d, Edit::Route { to: 4, input: 1, turns: vec![] }).unwrap();
+        assert!(d.nodes[&4].routes.is_empty());
+        h.undo(&mut d);
         assert_eq!(d.nodes, before.nodes);
     }
 
