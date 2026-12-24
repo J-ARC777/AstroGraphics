@@ -2490,7 +2490,11 @@ impl App {
         };
         let dot = matches!(edit, Edit::Connect { to, .. }
             if self.level.nodes.get(to).is_some_and(|n| n.kind == Kind::Dot));
-        !dot && socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
+        // One that found its size by itself turns mono when it feeds masks only.
+        let turns = |n: &crate::application::graph::doc::Node| n.lent.is_some();
+        let (seen, from) = (&self.live.seen, self.flat_id(*from));
+        let mono = seen.nodes.get(&from).is_some_and(|n| turns(n)) && seen.masks_only(from) != Some(false);
+        !dot && !mono && socket == Some(Ty::Mask) && self.channels.get(&from).is_some_and(|c| *c > 1)
     }
 
     /// Asks which parameter a data node is to drive, after its wire was let go on a node.

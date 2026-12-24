@@ -63,6 +63,9 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         if n.small {
             own += "  small\n";
         }
+        if let Some(c) = n.lent {
+            own += &format!("  lent {c}\n"); // in what a baked node was made from
+        }
         for (i, (_, turns)) in n.routes.iter().filter(|(i, r)| n.inputs.get(**i) == Some(&Some(r.0))) {
             own += &format!("  route {i}{}\n", turns.iter().map(|v| format!(" {v}")).collect::<String>());
         }
@@ -203,6 +206,7 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
                 "small" => n.small = true,
+                "lent" => n.lent = Some(if rest == "1" { 1 } else { 3 }),
                 "route" => {
                     let (socket, turns) = rest.split_once(' ').ok_or("a route line is incomplete")?;
                     let socket: usize = socket.parse().map_err(|_| "an input number is wrong")?;
@@ -536,6 +540,27 @@ mod tests {
         let n = old("extract_channel 0 0 B\n  set maximum\n").unwrap();
         assert_eq!((n.kind, &n.params[0]), (Kind::ToLuminance, &c(3)));
         assert!(old("extract_channel 0 0 B\n  set saturation\n").unwrap_err().contains("saturation"));
+    }
+
+    #[test]
+    fn a_baked_plate_without_an_input_stays_as_it_is() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Add { kind: Kind::Constant, pos: pos2(0.0, 0.0) }).unwrap();
+        let plate = d.last_added().unwrap();
+        d.node_mut(0).unwrap().params[0] = Value::Path(dir().join("a.tif"));
+        h.run(&mut d, Edit::Mix { id: plate, value: 0.5 }).unwrap();
+        for to_mask in [false, true] {
+            if to_mask {
+                h.run(&mut d, Edit::Connect { from: plate, to: 1, input: 1, out: 0 }).unwrap();
+            }
+            let mut baked = d.clone();
+            h.run(&mut baked, Edit::Merge { ids: vec![plate], bake: true }).unwrap();
+            let back = from_text(&to_text(&baked, &dir()), &dir()).unwrap();
+            let id = baked.last_added().unwrap();
+            let key = |d: &Doc| Keys::of(&d.flat().0, id);
+            assert_eq!((key(&back), back.stale()), (key(&baked), baked.stale()));
+            assert!(back.stale().is_empty(), "{to_mask}");
+        }
     }
 
     #[test]

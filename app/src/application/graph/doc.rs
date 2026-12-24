@@ -84,6 +84,8 @@ pub struct Node {
     pub group: Option<Arc<Group>>,
     /// StarNet only.
     pub result: Option<Baked>,
+    /// In a flat graph only: its input was found for it and just gives the size. Then this many channels come out.
+    pub lent: Option<u32>,
     /// Only the name and the sockets show.
     pub small: bool,
     /// Where the wires to its inputs turn, for those that were dragged. See [`Route`].
@@ -118,6 +120,7 @@ impl Node {
             frozen: None,
             group: None,
             result: None,
+            lent: None,
             small: false,
             routes: BTreeMap::new(),
             outs: BTreeMap::new(),
@@ -1944,6 +1947,9 @@ impl<'a> Keys<'a> {
             }
         }
         n.mix.to_bits().hash(&mut h);
+        if let Some(c) = n.lent.filter(|_| n.output() == Some(Ty::Image)) {
+            ("lent", c).hash(&mut h);
+        }
         if n.bypass {
             "empty".hash(&mut h);
         }

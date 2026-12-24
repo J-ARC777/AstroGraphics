@@ -2130,6 +2130,55 @@ fn gradients_need_no_input() {
 }
 
 #[test]
+fn a_constant_needs_no_input() {
+    let e = engine(1 << 30);
+    for channels in [1, 3] {
+        let (f, img) = image(&format!("plate-{channels}"), [160, 90], channels);
+        let (mut d, exposure) = only(&f, Kind::Exposure, &[("exposure", F(1.0))]);
+        let read = d.nodes[&exposure].inputs[0];
+        let plate = d.add(Kind::Constant, Default::default());
+        let n = d.node_mut(plate).unwrap();
+        (n.params[0], n.params[1], n.params[2]) = (F(0.1), F(0.2), F(0.3));
+        let get = |d: &Doc, id| render(&e, &d.flat().0, id).unwrap();
+        let is = |got: Planes, want: &[f32]| {
+            assert_eq!((got.size, got.data.len()), ([160, 90], want.len()));
+            close(&got, |c, _| want[c], 1e-6);
+        };
+        is(get(&d, plate), &[0.1, 0.2, 0.3]); // a color, also beside a mono image
+
+        // The image that gives the size does not show through.
+        d.node_mut(plate).unwrap().mix = 0.5;
+        is(get(&d, plate), &[0.05, 0.1, 0.15]);
+        d.node_mut(plate).unwrap().bypass = true;
+        is(get(&d, plate), &[0.0; 3]);
+        d.node_mut(plate).unwrap().bypass = false;
+        let round = d.add(Kind::RadialGradient, Default::default());
+        d.node_mut(plate).unwrap().inputs[1] = Some(round);
+        assert_eq!(get(&d, plate).data[2][0], 0.0, "black outside of the mask");
+        let n = d.node_mut(plate).unwrap();
+        (n.mix, n.inputs[1]) = (1.0, None);
+
+        // Below another layer, which gives the size.
+        let merge = d.add(Kind::Blend, Default::default());
+        let n = d.node_mut(merge).unwrap();
+        (n.inputs[0], n.inputs[1]) = (Some(plate), read);
+        assert_eq!(get(&d, merge).size, [160, 90]);
+
+        // For masks alone it is mono.
+        let mut mask = d.clone();
+        mask.node_mut(merge).unwrap().inputs[0] = None;
+        mask.node_mut(exposure).unwrap().inputs[1] = Some(plate);
+        is(get(&mask, plate), &[0.1]);
+        let got = get(&mask, exposure);
+        close(&got, |c, i| img.data[c][i] * 1.1, 1e-5);
+
+        // With a wire it is as it was.
+        d.node_mut(plate).unwrap().inputs[0] = read;
+        is(get(&d, plate), &[0.1, 0.2, 0.3][..channels]);
+    }
+}
+
+#[test]
 fn a_bypassed_layer_is_empty() {
     let (f, img) = painted("layer-off", [200, 150], 3, |_, x, y| {
         let r = (x as f32 - 100.0).powi(2) + (y as f32 - 75.0).powi(2);

@@ -266,19 +266,48 @@ impl Doc {
             }
         }
         d.part_outputs(&mut p);
-        d.lend_sizes();
+        d.lend_sizes(&mut p);
         (d, p)
     }
 
     /// Connects every node that only needs a size, and has no wire for it, to an image that has one. So nothing
     /// that works on a flat graph has to know about it.
-    fn lend_sizes(&mut self) {
+    fn lend_sizes(&mut self, p: &mut Places) {
         let alone = |(id, n): (&NodeId, &Arc<Node>)| (n.kind.spec().free && n.inputs[0].is_none()).then_some(*id);
         for id in self.nodes.iter().filter_map(alone).collect::<Vec<_>>() {
-            if let Some(from) = self.size_for(id) {
-                Arc::make_mut(self.nodes.get_mut(&id).expect("just seen")).inputs[0] = Some(from);
+            let Some(mut from) = self.size_for(id) else { continue };
+            let lent = Some(if self.masks_only(id) == Some(true) { 1 } else { 3 });
+            let n = Node::clone(&self.nodes[&id]);
+            if n.kind.has_strip() && (n.mix < 1.0 || n.inputs[1].is_some() || n.bypass) {
+                // Mix, mask and bypass would bring in the image that only gives the size. They get a black one.
+                let mut black = Node::new(n.kind, n.name.clone(), n.pos);
+                (0..n.params.len()).for_each(|i| black.params[i] = Value::Float(0.0));
+                (black.inputs[0], black.lent) = (Some(from), lent);
+                let mut h = DefaultHasher::new();
+                (&p.place[&id], "black").hash(&mut h);
+                let first = (h.finish() % INNER as u64) as NodeId;
+                from = (0..).map(|k| INNER + (first + k) % INNER).find(|n| !p.place.contains_key(n)).unwrap();
+                p.place.insert(from, p.place[&id].clone());
+                self.nodes.insert(from, Arc::new(black));
             }
+            let n = Arc::make_mut(self.nodes.get_mut(&id).expect("just seen"));
+            (n.inputs[0], n.lent) = (Some(from), lent);
         }
+    }
+
+    /// Whether every wire from a node goes to a mask input. Nothing if there is no wire.
+    pub fn masks_only(&self, id: NodeId) -> Option<bool> {
+        let mut only = None;
+        for (i, n) in self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(id))) {
+            let on = if matches!(n.kind, Kind::Dot | Kind::Input | Kind::Output) {
+                self.masks_only(*i)
+            } else {
+                let to = n.sockets().into_iter().zip(&n.inputs).filter(|(_, from)| **from == Some(id));
+                Some(to.map(|(ty, _)| ty).all(|ty| ty == Ty::Mask))
+            };
+            only = on.map(|on| on && only != Some(false)).or(only);
+        }
+        only
     }
 
     /// The image whose size a node takes that has no input: the one that the nearest node after it works on, or
@@ -293,8 +322,8 @@ impl Doc {
                 }
                 after.push(*i);
                 let images = n.sockets().into_iter().zip(&n.inputs).filter(|(ty, _)| *ty == Ty::Image);
-                let first = images.filter_map(|(_, from)| *from).next();
-                if let Some(from) = first.filter(|f| self.ends_in_image(*f) && !self.is_upstream(id, *f)) {
+                let mut images = images.filter_map(|(_, from)| *from);
+                if let Some(from) = images.find(|f| self.ends_in_image(*f) && !self.is_upstream(id, *f)) {
                     return Some(from);
                 }
             }
