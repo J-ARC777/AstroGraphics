@@ -297,7 +297,7 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let id = doc.find(words[0])?;
             let n = &doc.nodes[&id];
             let find = |w: &&str| {
-                let found = (0..n.params.len()).find(|i| n.param_name(*i).eq_ignore_ascii_case(w));
+                let found = (0..n.params.len()).find(|i| n.param_name(*i).eq_ignore_ascii_case(today(n.kind, w)));
                 found.ok_or_else(|| format!("{} has no {w}", n.name))
             };
             Edit::Reset { id, params: words[1..].iter().map(find).collect::<Result<_, _>>()? }
@@ -309,7 +309,7 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (mut values, words) = (vec![], words.collect::<Vec<_>>());
             for pair in words.chunks(2) {
                 let [name, v] = pair else { return Err(usage()) };
-                let found = (0..n.params.len()).find(|i| n.param(*i).name.eq_ignore_ascii_case(name));
+                let found = (0..n.params.len()).find(|i| n.param(*i).name.eq_ignore_ascii_case(today(n.kind, name)));
                 let i = found.ok_or_else(|| format!("{} has no {name}", n.name))?;
                 values.push((i, v.parse().map_err(|_| format!("{v} is not a number"))?));
             }
@@ -340,12 +340,24 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
     }))
 }
 
+/// The name that a parameter has now, for one that had another before.
+fn today(kind: Kind, name: &str) -> &str {
+    let was = |old: &str| name.eq_ignore_ascii_case(old);
+    match kind {
+        // Write had one path for the folder and the name.
+        Kind::Write if was("file") => "folder",
+        Kind::Glow if was("above") => "threshold",
+        _ => name,
+    }
+}
+
 /// A parameter written as `exposure_1.exposure`. `None` without a point.
 fn slot(doc: &Doc, text: &str) -> Option<Result<(NodeId, usize), String>> {
     let (node, param) = text.split_once('.')?;
     Some(doc.find(node).and_then(|id| {
         let n = &doc.nodes[&id];
         let mut all = (0..n.params.len()).chain(n.kind.has_strip().then_some(MIX));
+        let param = today(n.kind, param);
         let found = all.find(|i| n.slot_name(*i).eq_ignore_ascii_case(param));
         Ok((id, found.ok_or_else(|| format!("{} has no \"{param}\"", n.name))?))
     }))
@@ -361,8 +373,7 @@ fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
             Err("mix goes from 0 to 1".into())
         };
     }
-    // Write had one path for the folder and the name. That still does.
-    let param = if n.kind == Kind::Write && param == "file" { "folder" } else { param };
+    let param = today(n.kind, param);
     let names: Vec<String> = (0..n.params.len()).map(|i| n.param_name(i)).collect();
     // `opacity` alone means row 1.
     let found = names.iter().position(|p| p == param).or_else(|| names.iter().position(|p| *p == format!("{param}1")));
@@ -466,6 +477,18 @@ mod tests {
         let d = doc();
         let Ok(Line::Edit(Edit::Add { pos, .. })) = parse(&d, "add curves", Pos2::ZERO) else { panic!() };
         assert!(d.nodes.values().all(|n| (n.pos.x - pos.x).abs() >= 320.0 || (n.pos.y - pos.y).abs() >= 130.0));
+    }
+
+    #[test]
+    fn old_names_of_parameters_work() {
+        let mut d = doc();
+        let id = d.add(Kind::Glow, pos2(0.0, 900.0));
+        for name in ["threshold", "above"] {
+            let set = Edit::Set { id, param: 2, value: Value::Float(0.3) };
+            assert_eq!(parse(&d, &format!("set glow_1.{name} 0.3"), Pos2::ZERO), Ok(Line::Edit(set)));
+            let reset = Edit::Reset { id, params: vec![2] };
+            assert_eq!(parse(&d, &format!("reset glow_1 {name}"), Pos2::ZERO), Ok(Line::Edit(reset)));
+        }
     }
 
     #[test]
