@@ -59,8 +59,11 @@ impl Group {
 
     /// Number of operations, those in inner subgraphs included.
     pub fn ops(&self) -> usize {
-        let real =
-            self.doc.nodes.values().filter(|n| !matches!(n.kind, Kind::Input | Kind::Output | Kind::Dot | Kind::Frame));
+        let real = self
+            .doc
+            .nodes
+            .values()
+            .filter(|n| !matches!(n.kind, Kind::Input | Kind::Output | Kind::Dot | Kind::Frame | Kind::Reel));
         real.map(|n| n.group.as_ref().map_or(1, |g| g.ops())).sum()
     }
 
@@ -298,7 +301,9 @@ impl Doc {
     /// Whether every wire from a node goes to a mask input. Nothing if there is no wire.
     pub fn masks_only(&self, id: NodeId) -> Option<bool> {
         let mut only = None;
-        for (i, n) in self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(id))) {
+        // One that only shows it does not count.
+        let fed = self.nodes.iter().filter(|(_, n)| n.kind != Kind::Reel && n.inputs.contains(&Some(id)));
+        for (i, n) in fed {
             let on = if matches!(n.kind, Kind::Dot | Kind::Input | Kind::Output) {
                 self.masks_only(*i)
             } else {
@@ -317,7 +322,7 @@ impl Doc {
         while !next.is_empty() {
             let mut after = vec![];
             for (i, n) in self.nodes.iter().filter(|(_, n)| n.inputs.iter().flatten().any(|f| next.contains(f))) {
-                if !seen.insert(*i) {
+                if n.kind == Kind::Reel || !seen.insert(*i) {
                     continue;
                 }
                 after.push(*i);
@@ -428,7 +433,8 @@ impl Doc {
             return Err(format!("{} lies between the selected nodes; select it too", self.nodes[id].name));
         }
         // Where the pixels leave the selection.
-        let fed = |id: NodeId| self.nodes.iter().filter(move |(_, n)| n.inputs.contains(&Some(id)));
+        let fed =
+            |id: NodeId| self.nodes.iter().filter(move |(_, n)| n.kind != Kind::Reel && n.inputs.contains(&Some(id)));
         let ends: Vec<NodeId> = (inside.iter().copied())
             .filter(|id| self.nodes[id].output().is_some())
             .filter(|id| fed(*id).any(|(to, _)| !inside.contains(to)) || fed(*id).next().is_none())
@@ -478,7 +484,8 @@ impl Doc {
         from.into_iter().enumerate().for_each(|(k, f)| n.wire(k, Some(f)));
         self.nodes.retain(|i, _| !inside.contains(i));
         self.rewire(out, Some(part), Some((new, 0)));
-        ends.iter().for_each(|e| self.rewire(*e, None, None));
+        // Also the steps that a reel outside showed. The subgraph gives only its last one.
+        inside.iter().for_each(|e| self.rewire(*e, None, None));
         self.drop_misfits();
         if self.viewed.is_some_and(|v| inside.contains(&v)) {
             self.viewed = Some(new);

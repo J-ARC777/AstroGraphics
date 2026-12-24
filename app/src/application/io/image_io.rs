@@ -271,6 +271,43 @@ impl Planes {
         small.done(self.depth)
     }
 
+    /// With its longer side this long, unless it is smaller. Each pixel is the mean of the area that it stands for.
+    pub fn fitted(&self, side: u32) -> Self {
+        let [w, h] = self.size;
+        let most = w.max(h);
+        if most <= side {
+            return self.clone();
+        }
+        let size = [w, h].map(|v| ((v as f64 * side as f64 / most as f64).round() as u32).max(1));
+        // For each new place: the first old one, and how much each counts.
+        let shares = |old: u32, new: u32| -> Vec<(usize, Vec<f32>)> {
+            let step = old as f64 / new as f64;
+            let one = |i: u32| {
+                let (a, b) = (i as f64 * step, ((i + 1) as f64 * step).min(old as f64));
+                let part = |k: u32| (((k + 1) as f64).min(b) - (k as f64).max(a)).max(0.0) / (b - a);
+                (a as usize, (a as u32..(b.ceil() as u32).min(old)).map(|k| part(k) as f32).collect())
+            };
+            (0..new).map(one).collect()
+        };
+        let (across, down) = (shares(w, size[0]), shares(h, size[1]));
+        let plane = |p: &Vec<f32>| {
+            let row = |y: usize| {
+                let old = &p[y * w as usize..(y + 1) * w as usize];
+                across.iter().map(|(x, s)| s.iter().zip(&old[*x..]).map(|(s, v)| s * v).sum()).collect::<Vec<f32>>()
+            };
+            let mut out = Vec::with_capacity((size[0] * size[1]) as usize);
+            for (y, s) in &down {
+                let mut sum = vec![0.0f32; size[0] as usize];
+                for (k, s) in s.iter().enumerate() {
+                    sum.iter_mut().zip(row(y + k)).for_each(|(a, v)| *a += s * v);
+                }
+                out.extend(sum);
+            }
+            out
+        };
+        Planes { size, data: self.data.iter().map(plane).collect(), depth: self.depth }
+    }
+
     /// Guesses as [`Info::linear`] does.
     pub fn linear(&self) -> Option<bool> {
         let all = (0..self.data[0].len()).map(|i| brightness(&self.data, i)).collect();

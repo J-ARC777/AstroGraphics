@@ -2130,6 +2130,48 @@ fn gradients_need_no_input() {
 }
 
 #[test]
+fn a_reel_shows_every_step() {
+    use crate::nodes::io::reel as at;
+    let e = engine(1 << 30);
+    let (f, _) = image("reel", [600, 300], 3);
+    let folder = std::env::temp_dir().join(format!("astrographics-{}-reel", std::process::id()));
+    let (mut d, exposure) = only(&f, Kind::Exposure, &[("exposure", F(-8.0))]);
+    let read = d.nodes[&exposure].inputs[0].unwrap();
+    let id = d.add(Kind::Reel, Default::default());
+    let n = d.node_mut(id).unwrap();
+    n.params[0] = Value::Path(folder.clone());
+    n.params[at::SIZE] = F(150.0);
+    n.params[at::FORMAT] = Value::Choice(1);
+    n.params[at::REEL] = Value::Choice(1);
+    n.inputs = vec![Some(read), None, Some(exposure), None]; // with a gap
+    let go = |d: &Doc| {
+        let steps =
+            crate::application::reel::steps(d, &d.nodes[&id], &|i| Some((d.nodes[&id].inputs[i]?, Some(false))));
+        e.reel(Arc::new(d.clone()), id, steps, 7);
+        next(&e, LONG)
+    };
+    let Msg::Reeled { key: 7, count: 3, .. } = go(&d) else { panic!("expected a reel") };
+    let stem = |i: NodeId| d.nodes[&i].kind.id();
+    let files = [format!("01_{}.png", stem(read)), format!("02_{}.png", stem(exposure)), "reel.png".into()];
+    let get = |name: &str| image_io::read(&folder.join(name), &|_| Ok(())).unwrap();
+    let all = files.each_ref().map(|n| get(n));
+    assert_eq!(all.each_ref().map(|p| p.size), [[150, 75], [150, 75], [312, 83]]);
+    let mean = |p: &Planes| p.data[0].iter().sum::<f32>() / p.data[0].len() as f32;
+    assert!(mean(&all[0]) > 10.0 * mean(&all[1]), "each file has the image of its own step");
+
+    // The next ones take no place of others, and have text.
+    d.node_mut(id).unwrap().params[at::TEXT_ON] = Value::Choice(1);
+    let Msg::Reeled { .. } = go(&d) else { panic!("expected a reel") };
+    let second = get(&files[1].replace(".png", "_2.png"));
+    assert!(get(&files[1]) == all[1] && second.data[0].iter().any(|v| *v > 0.9), "white letters");
+
+    d.node_mut(id).unwrap().inputs = vec![None];
+    let Msg::Failed { text, export: true, .. } = go(&d) else { panic!("expected a refusal") };
+    assert!(text.contains("connect"), "{text}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn a_constant_needs_no_input() {
     let e = engine(1 << 30);
     for channels in [1, 3] {

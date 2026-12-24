@@ -23,6 +23,9 @@ pub fn inputs(kind: Kind) -> String {
     if s.rows {
         names.push("one image and mask more for each row".into());
     }
+    if s.grows > 0 {
+        names = vec![format!("an image for each step, up to {}", s.grows)];
+    }
     if names.is_empty() { "none".into() } else { names.join(", ") }
 }
 
@@ -71,6 +74,7 @@ pub fn values(p: &Param) -> String {
         ParamKind::Folder => "a folder".into(),
         ParamKind::Name if p.name == "only" => "a part of the file names; empty for all images".into(),
         ParamKind::Name => "a file name".into(),
+        ParamKind::Text => "words; empty for the name of the node that comes in".into(),
         ParamKind::Curve => "a curve: points x,y from 0 to 1".into(),
         ParamKind::Hue => "a curve over the hue circle".into(),
         ParamKind::Expr => "an expression".into(),

@@ -314,6 +314,21 @@ pub fn params(
                     }
                 });
             }
+            (ParamKind::Text, Value::Expr(text)) => {
+                ui.horizontal(|ui| {
+                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let mut now = text.clone();
+                    let from = i.checked_sub(crate::nodes::io::reel::TEXTS);
+                    let hint = from.and_then(|k| crate::application::reel::source_name(doc, n, k));
+                    let field = egui::TextEdit::singleline(&mut now).hint_text(hint.unwrap_or_default());
+                    let tip = "Without a text of yours, the name of the node that comes in";
+                    ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
+                    now.retain(|c| c != '"' && !c.is_control());
+                    if now != *text {
+                        set(Value::Expr(now));
+                    }
+                });
+            }
             // All the curves of a node share one plot.
             (ParamKind::Curve, _) => {
                 if n.params[..i].iter().all(|v| !matches!(v, Value::Curve(_))) {
@@ -353,7 +368,7 @@ pub fn params(
     if n.rows() > 0 && ui.add_enabled(n.rows() < MAX_ROWS, egui::Button::new("ADD ROW")).clicked() {
         edits.push(Edit::AddRow(id));
     }
-    if n.kind == Kind::Write && ui.button("EXPORT").clicked() {
+    if n.kind.writes() && ui.button("EXPORT").clicked() {
         ask = Some(Ask::Export(id));
     }
     ask

@@ -148,6 +148,9 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     n.params.extend(n.kind.params().iter().skip(n.params.len()).map(Param::default));
                 }
                 // Open inputs are not written.
+                if n.kind.spec().grows > 0 {
+                    n.grow();
+                }
                 let want = n.sockets().len(); // none for an Input node, which may have one in a snapshot
                 if n.inputs.len() < want {
                     n.inputs.resize(want, None);

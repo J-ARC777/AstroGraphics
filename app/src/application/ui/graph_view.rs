@@ -139,6 +139,8 @@ pub struct Node {
     pub small: bool,
     /// Its images lie on top of each other, so they have letters: A below, B above it, and so on.
     pub letters: bool,
+    /// It gets a new input for every wire, so one that is dropped on it goes to an open one.
+    pub grows: bool,
 }
 
 impl Node {
@@ -409,6 +411,7 @@ impl Graph {
                 small: false,
                 outs: &[],
                 letters: false,
+                grows: false,
             });
         };
         // The graph from the Main window artboard.
@@ -767,7 +770,9 @@ impl Graph {
                 // On a node, the closest input that fits. Without one the command says what is wrong.
                 let fitting = self.node_at(p).filter(|_| self.input_at(p, false).is_none()).and_then(|n| {
                     let (a, b) = (self.index(from)?, self.index(n.id)?);
-                    let fits = (0..n.inputs.len()).filter(|k| self.can_feed(a, b, *k));
+                    let wired = |k: usize| self.wires.iter().any(|w| w.to == b && w.input == k);
+                    let open = |k: &usize| !n.grows || !wired(*k);
+                    let fits = (0..n.inputs.len()).filter(|k| open(k) && self.can_feed(a, b, *k));
                     let best = fits.min_by(|x, y| n.input(*x).distance(p).total_cmp(&n.input(*y).distance(p)))?;
                     Some((n.id, best))
                 });

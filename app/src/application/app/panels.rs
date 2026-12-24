@@ -540,8 +540,10 @@ impl App {
                 self.pick_file(&ctx, Pick::Lut(join(&self.path, id)))
             }
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
-            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, then: Then::Nothing }),
-            Some(Ask::Export(id)) => self.export(&ctx, id),
+            Some(Ask::Folder(id)) => {
+                self.pick_file(&ctx, Pick::Folder { node: join(&self.path, id), then: Then::Nothing })
+            }
+            Some(Ask::Export(id)) => self.export(&ctx, join(&self.path, id)),
             Some(Ask::ExportAll(id)) => self.export_all(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
             Some(Ask::SaveLook(id, name)) => self.save_look(id, &name),
@@ -686,6 +688,16 @@ impl App {
             };
             ui.add(egui::Label::new(small(format!("Writes {}", path.display()))).wrap());
             ui.label(quiet("If there is such a file, the new one gets a number."));
+        }
+        if node.kind == Kind::Reel {
+            let names = crate::application::reel::names(node, &self.steps(&join(&self.path, id)));
+            if names.is_empty() {
+                ui.label(quiet("Wire the steps to show into it, in their order."));
+            } else {
+                ui.label(small(format!("Writes {} image{}", names.len(), if names.len() == 1 { "" } else { "s" })));
+                names.iter().for_each(|n| _ = ui.add(egui::Label::new(quiet(n)).truncate()));
+                ui.label(quiet("If there are such files, the new ones get a number."));
+            }
         }
         let input = node.inputs.first().copied().flatten();
         if node.kind == Kind::StarNet

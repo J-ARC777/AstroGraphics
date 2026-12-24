@@ -60,6 +60,8 @@ pub struct Spec {
     pub words: &'static str,
     pub class: Class,
     pub inputs: &'static [Ty],
+    /// It has as many image inputs as it needs, up to this number: one is always open. 0 for a node with those above.
+    pub grows: usize,
     pub output: Option<Ty>,
     /// The first input only says how large the result is. Without a wire, [`Doc::lend_sizes`] finds an image for that.
     ///
@@ -100,6 +102,7 @@ pub const OP: Spec = Spec {
     words: "",
     class: Class::Live,
     inputs: &[Ty::Image, Ty::Mask],
+    grows: 0,
     output: Some(Ty::Image),
     free: false,
     outputs: None,
@@ -403,6 +406,11 @@ impl Kind {
     /// Parameters of the node, or of one row.
     pub fn params(self) -> &'static [Param] {
         self.spec().params
+    }
+
+    /// It makes files, and nothing comes out of it in the graph.
+    pub fn writes(self) -> bool {
+        matches!(self.spec().work, Work::Write)
     }
 
     /// Its image comes from a file.

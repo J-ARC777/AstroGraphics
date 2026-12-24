@@ -36,6 +36,7 @@
 <li>Read File shows what the file holds. Its "data" says whether that is linear, as from a camera, or normalized, so already stretched. Auto guesses: linear if the median brightness is below 0.1 and the file has more than 8 bits. This changes no pixel. On normalized images the viewer stays in LINEAR, and AUTOSTRETCH leaves them as they are.</li>
 <li>Read File's "debayer" turns a raw one-channel color sensor image into colors as the file loads (bilinear), with the camera's pattern (RGGB, BGGR, GRBG or GBRG). That happens before the previews are made, so they show colors too.</li>
 <li>Write never runs by itself. Press EXPORT (Ctrl+E). It saves into a folder, under the name you give, or else under the image's name with <code>_edit</code>. If there is such a file already, the new one gets a number.</li>
+<li>Process Reel Export shows how an edit came about. Wire the steps into it, in their order; a new input shows up for the next one. EXPORT writes a small, numbered image of each, from 128 to 2048 pixels, as JPG or PNG. "reel" adds one image with all of them in a row or a grid. "text" puts the name of the step, or your own words, into a corner. Linear steps are stretched so that one can see them. It works in subgraphs too.</li>
 <li>Ctrl+S saves a project (<code>.nodegraph</code>, a text file). Images are linked, not copied.</li>
 <li>Ctrl+, opens the preferences. File &gt; Open recent has the last ten projects.</li>
 </ul>

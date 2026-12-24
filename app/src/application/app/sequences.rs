@@ -289,7 +289,7 @@ impl App {
             Err(e) => return self.log(format!("error {e}"), ERROR),
         };
         if n.path().as_os_str().is_empty() {
-            return self.pick_file(ctx, Pick::Folder { node, then: Then::ExportAll });
+            return self.pick_file(ctx, Pick::Folder { node: vec![node], then: Then::ExportAll });
         }
         self.errors.remove(&vec![node]);
         self.log(format!("> export_all {}", crate::application::graph::doc::plain(&name)), TEXT);

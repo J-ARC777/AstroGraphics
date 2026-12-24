@@ -260,9 +260,9 @@ fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
 enum Pick {
     /// Into a Read File node, given by its path, or as a subgraph of its own.
     Open(Option<Vec<NodeId>>),
-    /// Where a Write node puts its files.
+    /// Where the node at this path puts its files.
     Folder {
-        node: NodeId,
+        node: Vec<NodeId>,
         then: Then,
     },
     /// The folder of a new sequence.
@@ -836,15 +836,20 @@ impl App {
             Cmd::ImportSequence => self.pick_file(ctx, Pick::Sequence),
             Cmd::Image(by) => self.step_image(ctx, by as i64),
             Cmd::Export | Cmd::ExportAll => {
-                let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
-                match selected
-                    .filter(|_| self.path.is_empty())
-                    .filter(write)
-                    .or_else(|| self.doc.nodes.keys().copied().find(write))
-                {
-                    Some(id) if cmd == Cmd::ExportAll => self.export_all(ctx, id),
-                    Some(id) => self.export(ctx, id),
-                    None => self.log("error the graph has no Write node".into(), ERROR),
+                let first = |kind| self.doc.nodes.iter().find(|(_, n)| n.kind == kind).map(|(i, _)| *i);
+                let writes = |id: &NodeId| self.level.nodes.get(id).is_some_and(|n| n.kind.writes());
+                if cmd == Cmd::ExportAll {
+                    let write = |id: &NodeId| self.path.is_empty() && self.level.nodes[id].kind == Kind::Write;
+                    match selected.filter(writes).filter(write).or_else(|| first(Kind::Write)) {
+                        Some(id) => self.export_all(ctx, id),
+                        None => self.log("error the graph has no Write node".into(), ERROR),
+                    }
+                } else {
+                    let here = selected.filter(writes).map(|id| join(&self.path, id));
+                    match here.or_else(|| first(Kind::Write).or_else(|| first(Kind::Reel)).map(|id| vec![id])) {
+                        Some(node) => self.export(ctx, node),
+                        None => self.log("error the graph has no Write node".into(), ERROR),
+                    }
                 }
             }
             Cmd::Undo => {
@@ -1493,6 +1498,10 @@ impl App {
                     self.log(format!("write {count} images to {} · {time}", folder.display()), TEXT);
                 }
             }
+            Msg::Reeled { node, key, folder, count, seconds } => {
+                self.written.insert(node, key);
+                self.log(format!("write {count} images to {} · {seconds:.2} s", folder.display()), TEXT);
+            }
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
                 self.log(format!("write {} · {seconds:.2} s", path.display()), TEXT);
@@ -1542,7 +1551,7 @@ impl App {
         self.request_plot();
         let Some((id, reference)) = self.target() else {
             (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
-            let empty = self.doc.nodes.values().all(|n| n.kind == Kind::Write);
+            let empty = self.doc.nodes.values().all(|n| n.kind.writes());
             self.hint = if empty { WELCOME } else { "Click V on a node to view it" }.into();
             return;
         };
@@ -1630,6 +1639,15 @@ impl App {
                     None => "no folder chosen".into(),
                 };
             }
+            let steps = if n.kind == Kind::Reel { self.steps(&path) } else { vec![] };
+            if n.kind == Kind::Reel {
+                let count = steps.len();
+                detail = match n.path().file_name() {
+                    _ if n.path().as_os_str().is_empty() => "no folder chosen".into(),
+                    name => name.unwrap_or(n.path().as_os_str()).to_string_lossy().into_owned(),
+                };
+                detail = format!("{count} step{} · {detail}", if count == 1 { "" } else { "s" });
+            }
             if n.is_merged() {
                 detail = format!("BAKED · {detail}");
             }
@@ -1650,6 +1668,10 @@ impl App {
             if n.kind == Kind::Write && !n.path().as_os_str().is_empty() {
                 let current = self.written.get(&id) == Some(&Keys::of(&self.live.flat, id))
                     || self.swept.get(&id).is_some_and(|k| *k == sequences::without_images(&self.live.flat, id));
+                state = if current { State::Idle } else { State::Stale };
+            }
+            if n.kind == Kind::Reel && !steps.is_empty() && !n.path().as_os_str().is_empty() {
+                let current = self.written.get(&flat) == Some(&self.reel_key(n, &steps));
                 state = if current { State::Idle } else { State::Stale };
             }
             if n.kind == Kind::StarNet && n.result.is_none() && self.starnet.as_ref().is_some_and(|p| !p.float) {
@@ -1713,6 +1735,7 @@ impl App {
                 small: n.small,
                 outs: n.outputs(),
                 letters: n.kind == Kind::Blend,
+                grows: n.kind.spec().grows > 0,
             }
         };
         let nodes = self.level.nodes.iter().map(node).collect();
@@ -2596,6 +2619,7 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         small: false,
         outs: n.outputs(),
         letters: kind == Kind::Blend,
+        grows: kind.spec().grows > 0,
         name: n.name,
     };
     Ghost { kind, node, after, feeds, now: false }

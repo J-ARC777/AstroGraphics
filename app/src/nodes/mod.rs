@@ -8,6 +8,7 @@ pub mod io {
     pub mod input;
     pub mod output;
     pub mod read;
+    pub mod reel;
     pub mod sequence;
     pub mod switch;
     pub mod write;
@@ -147,6 +148,7 @@ nodes! {
     Input = io::input,
     Output = io::output,
     Write = io::write,
+    Reel = io::reel,
     Switch = io::switch,
     Dot = io::dot,
     Frame = io::frame,

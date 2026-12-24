@@ -2,6 +2,7 @@
 use super::*;
 use crate::application::engine::starnet;
 use crate::application::io::dng;
+use crate::application::reel::{self, Step};
 
 /// How many baked nodes have no file yet.
 fn unstored(doc: &Doc) -> usize {
@@ -168,13 +169,54 @@ impl App {
         });
     }
 
-    pub(super) fn export(&mut self, ctx: &egui::Context, node: NodeId) {
-        if self.doc.nodes[&node].path().as_os_str().is_empty() {
+    /// Runs the Write or Process Reel Export node at this path.
+    pub(super) fn export(&mut self, ctx: &egui::Context, node: Vec<NodeId>) {
+        let Some((id, above)) = node.split_last() else { return };
+        let Some(n) = self.doc.level(above).and_then(|d| d.nodes.get(id)).cloned() else { return };
+        if !n.kind.writes() {
+            return self.log("error only Write and Process Reel Export nodes export".into(), ERROR);
+        }
+        if n.path().as_os_str().is_empty() {
             return self.pick_file(ctx, Pick::Folder { node, then: Then::Export });
         }
-        self.errors.remove(&vec![node]);
-        self.log(format!("> export {}", self.doc.nodes[&node].name.to_lowercase()), TEXT);
-        self.engine.export(self.live.flat.clone(), node);
+        self.errors.remove(&node);
+        self.log(format!("> export {}", crate::application::graph::doc::plain(&n.name)), TEXT);
+        if n.kind == Kind::Reel {
+            let Some(flat) = self.live.places.at.get(&node).copied() else {
+                return self.log(format!("error {} is inside a baked subgraph; open that first", n.name), ERROR);
+            };
+            let steps = self.steps(&node);
+            let key = self.reel_key(&n, &steps);
+            self.engine.reel(self.live.seen.clone(), flat, steps, key);
+        } else {
+            self.engine.export(self.live.flat.clone(), *id);
+        }
+    }
+
+    /// What the Process Reel Export node at this path shows.
+    pub(super) fn steps(&self, path: &[NodeId]) -> Vec<Step> {
+        let seen = &self.live.seen;
+        let Some((id, above)) = path.split_last() else { return vec![] };
+        let Some(level) = self.doc.level(above) else { return vec![] };
+        let flat = self.live.places.at.get(path).and_then(|i| seen.nodes.get(i));
+        let Some((n, flat)) = level.nodes.get(id).zip(flat) else { return vec![] };
+        reel::steps(level, n, &|i| {
+            let from = (*flat.inputs.get(i)?)?;
+            let mask = seen.nodes.get(&from)?.output() == Some(Ty::Mask);
+            let linear = if mask { Some(false) } else { is_linear(seen, from, &|n| self.file_linear(n)) };
+            Some((from, linear))
+        })
+    }
+
+    /// Changes when the files of such a node would.
+    pub(super) fn reel_key(&self, n: &crate::application::graph::doc::Node, steps: &[Step]) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        format!("{:?}", n.params).hash(&mut h);
+        for s in steps {
+            (Keys::of(&self.live.seen, s.node), &s.name, &s.text, s.linear).hash(&mut h);
+        }
+        h.finish()
     }
 
     /// Runs the user's StarNet on a node's input.
@@ -257,11 +299,7 @@ impl App {
     }
 
     pub(super) fn export_node(&mut self, ctx: &egui::Context, id: NodeId) {
-        if self.doc.nodes[&id].kind == Kind::Write {
-            self.export(ctx, id);
-        } else {
-            self.log("error only Write nodes export".into(), ERROR);
-        }
+        self.export(ctx, join(&self.path, id));
     }
 
     pub(super) fn finish(&mut self, ctx: &egui::Context, done: Done) {
@@ -274,12 +312,13 @@ impl App {
                 }
             }
             Done::Picked(Pick::Folder { node, then }, path) => {
-                self.edit_at(vec![], Edit::Set { id: node, param: 0, value: Value::Path(path) });
+                let Some((id, above)) = node.split_last() else { return };
+                self.edit_at(above.to_vec(), Edit::Set { id: *id, param: 0, value: Value::Path(path) });
                 match then {
-                    _ if !self.doc.nodes.contains_key(&node) => {}
+                    _ if self.doc.level(above).is_none_or(|d| !d.nodes.contains_key(id)) => {}
                     Then::Nothing => {}
                     Then::Export => self.export(ctx, node),
-                    Then::ExportAll => self.export_all(ctx, node),
+                    Then::ExportAll => self.export_all(ctx, *id),
                 }
             }
             Done::Picked(Pick::Sequence, path) => self.import_sequence(ctx, path, None),

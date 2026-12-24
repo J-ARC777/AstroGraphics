@@ -40,6 +40,8 @@ pub enum ParamKind {
     Numbers,
     /// The name of an option of some choice.
     Option,
+    /// Any words, in one line.
+    Text,
 }
 
 /// How a slider spreads out its values.
@@ -112,7 +114,7 @@ impl Param {
             ParamKind::Float { default, .. } => Value::Float(default),
             ParamKind::Choice(_) => Value::Choice(self.first),
             ParamKind::Open | ParamKind::Folder => Value::Path(PathBuf::new()),
-            ParamKind::Name | ParamKind::Option => Value::Expr(String::new()),
+            ParamKind::Name | ParamKind::Option | ParamKind::Text => Value::Expr(String::new()),
             ParamKind::Curve => Value::Curve(vec![[0.0, 0.0], [1.0, 1.0]]),
             ParamKind::Hue => Value::Curve(vec![[0.0, 0.5], [1.0, 0.5]]),
             ParamKind::Expr => Value::Expr("v".into()),
@@ -183,7 +185,9 @@ impl Param {
                 return Err("a file name cannot have any of these: < > : \" / \\ | ? *".into());
             }
             (ParamKind::Name, Value::Expr(_)) => true,
-            (ParamKind::Option, Value::Expr(s)) => !s.contains('"') && !s.chars().any(char::is_control),
+            (ParamKind::Option | ParamKind::Text, Value::Expr(s)) => {
+                !s.contains('"') && !s.chars().any(char::is_control)
+            }
             (ParamKind::Curve | ParamKind::Hue, Value::Curve(p)) => {
                 (2..=MAX_POINTS).contains(&p.len())
                     && p.iter().flatten().all(|v| v.is_finite())
@@ -220,7 +224,9 @@ impl Param {
                     .ok_or_else(|| format!("{} is one of: {}", self.name, o.join(", ").to_lowercase()))?,
             ),
             ParamKind::Open | ParamKind::Folder => Value::Path(bare.into()),
-            ParamKind::Expr | ParamKind::Numbers | ParamKind::Name | ParamKind::Option => Value::Expr(bare.into()),
+            ParamKind::Expr | ParamKind::Numbers | ParamKind::Name | ParamKind::Option | ParamKind::Text => {
+                Value::Expr(bare.into())
+            }
             ParamKind::Curve | ParamKind::Hue => {
                 let point = |p: &str| {
                     let (x, y) = p.split_once(',')?;
@@ -282,6 +288,10 @@ pub const fn choice(name: &'static str, options: &'static [&'static str]) -> Par
 }
 pub const fn param(name: &'static str, kind: ParamKind) -> Param {
     Param { name, kind, first: 0, colors: Colors::None, tip: "" }
+}
+/// Words, which are none at first.
+pub const fn text(name: &'static str) -> Param {
+    param(name, ParamKind::Text)
 }
 /// The farthest that a number of a data node goes. The user sets its real range.
 pub const FAR: f32 = 1e6;

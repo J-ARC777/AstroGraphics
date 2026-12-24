@@ -1192,14 +1192,25 @@ impl<'a> Cooker<'a> {
     /// A picture for the filmstrip, from a cook at a small size.
     pub(super) fn thumb(&mut self, doc: &Doc, id: NodeId, linear: Option<bool>) -> Cook<egui::ColorImage> {
         const SIDE: u32 = crate::application::thumbs::SIDE;
+        let all = self.cook_at(doc, id, &|most| (0..6).find(|l| most >> l <= 2 * SIDE).unwrap_or(6))?.shrunk(SIDE);
+        Ok(crate::application::ui::viewer::picture(&all.data, all.size, linear))
+    }
+
+    /// The image of a node with its longer side this long, or smaller if it is, cooked at about that size.
+    pub(super) fn small(&mut self, doc: &Doc, id: NodeId, side: u32) -> Cook<Planes> {
+        let level = |most: u32| (0..=6).rev().find(|l| most >> l >= side).unwrap_or(0);
+        Ok(self.cook_at(doc, id, &level)?.fitted(side))
+    }
+
+    /// The image of a node at the level that is chosen for its longer side.
+    fn cook_at(&mut self, doc: &Doc, id: NodeId, level: &dyn Fn(u32) -> u32) -> Cook<Planes> {
         let size = self.size(doc, id)?;
-        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 2 * SIDE).unwrap_or(6);
+        self.level = level(size[0].max(size[1]));
         self.timed = false;
         self.count(doc, &[id]);
         let img = self.cook_part(doc, id, Area::ALL)?;
         self.flush(1)?;
-        let all = self.read_back(id, &img)?.shrunk(SIDE);
-        Ok(crate::application::ui::viewer::picture(&all.data, all.size, linear))
+        self.read_back(id, &img)
     }
 
     /// The largest value of each channel, and an even sample of the pixels with its width and height.
