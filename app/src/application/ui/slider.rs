@@ -151,6 +151,7 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
             Scale::Even => (s.max - s.min) / 2000.0,
             Scale::Dark => ((s.max - s.min) / 2000.0).min(v.abs() * 0.01 + 1e-4),
             Scale::Wide => v * 0.01 + 0.01,
+            Scale::Factor => v * 0.001,
             Scale::Hue => (s.max - s.min) / 2000.0,
         };
         let speed = if fine_on { speed * FINE } else { speed };
@@ -401,6 +402,17 @@ mod tests {
                 assert!((scale.place(v, 0.0, 50.0) - t).abs() < 1e-4, "{scale:?} {t} {v}");
             }
         }
+    }
+
+    #[test]
+    fn a_factor_of_one_is_in_the_middle() {
+        let place = |v: f32| Scale::Factor.place(v, 0.5, 2.0);
+        for (v, t) in [(0.5, 0.0), (0.5f32.sqrt(), 0.25), (1.0, 0.5), (2f32.sqrt(), 0.75), (2.0, 1.0), (4.0, 1.0)] {
+            assert!((place(v) - t).abs() < 1e-6, "{v}");
+            assert!((Scale::Factor.value(t, 0.5, 2.0) - v.min(2.0)).abs() < 1e-6, "{v}");
+        }
+        let s = Slide { min: 0.5, max: 2.0, default: 1.0, decimals: 3, scale: Scale::Factor, ..S };
+        assert_eq!(s.value(0.5, false), 1.0);
     }
 
     #[test]

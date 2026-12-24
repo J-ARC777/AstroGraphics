@@ -50,6 +50,8 @@ pub enum Scale {
     Dark,
     /// Much room at the low end, and a far high end.
     Wide,
+    /// A factor: twice as much is as far from 1 as half as much. The range must be above 0.
+    Factor,
     /// Around a circle, with the first value in the middle: a hue from 0 to 360 has red there and cyan at the ends.
     Hue,
 }
@@ -77,12 +79,14 @@ impl Scale {
             Scale::Even => t,
             Scale::Dark => (t * DARK).ln_1p() / DARK.ln_1p(),
             Scale::Wide => t.sqrt().sqrt(),
+            Scale::Factor => (v.clamp(min, max) / min).ln() / (max / min).ln(),
             Scale::Hue if max > min => ((v - min) / (max - min) + 0.5).rem_euclid(1.0),
             Scale::Hue => 0.5,
         }
     }
     pub fn value(self, t: f32, min: f32, max: f32) -> f32 {
         let t = match self {
+            Scale::Factor => return min * (max / min).powf(t),
             Scale::Even => t,
             Scale::Dark => (t * DARK.ln_1p()).exp_m1() / DARK,
             Scale::Wide => t * t * t * t,

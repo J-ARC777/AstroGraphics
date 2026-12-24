@@ -501,6 +501,8 @@ mod tests {
         assert_eq!(p, [same.clone(), same.clone(), c(&[[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]]), same]);
         let p = old("mtf_stretch 0 0 B\n  set 0.1\n  set 0.2\n  set 0.9\n");
         assert_eq!(p, [f(0.1), f(0.2), f(0.9), Value::Choice(1)], "it was per channel, and new nodes are not");
+        let p = old("white_balance 0 0 B\n  set 0\n  set 0\n  set 3\n  set 1\n  set 0.25\n");
+        assert_eq!(p[2..], [f(3.0), f(1.0), f(0.25)], "the sliders end earlier now");
         let p = old("wavelet_sharpen 0 0 B\n  set -1\n  set 0.5\n  set 0.3\n  set 5\n  set 0\n  set 2\n");
         assert_eq!(p, [0.0, 1.5, 1.3, 6.0, 1.0, 1.0, 2.0].map(f));
         let p = old("hsl 0 0 B\n  set -170\n  set 0.5\n  set 1.75\n");
