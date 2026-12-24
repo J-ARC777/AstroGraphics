@@ -64,6 +64,7 @@
 <li>Orange nodes are files and baked pixels, white nodes make masks. Blue sockets and wires are RGB, grey ones are mono, white ones are masks and violet ones are data. Point at a socket to read its type. A wire that fades from grey to blue takes a mono image into a node that works on colors, such as Saturation, which then does nothing. The number on a wire is its bit depth.</li>
 <li>Shift+S makes another kind of node out of the selected one. Wires stay, and so do parameters that both have.</li>
 <li>Alt+click on a wire, or the period key with the mouse over it, puts a dot into it, to lead the wire around other nodes. Its sockets show when the mouse is near. A deleted node takes the dots that only led to it or on from it. Dots are not in the node search; the console's <code>add dot</code> and the node docs still know them.</li>
+<li>A wire that leads back to a node behind runs between the nodes, and stays there when you move the node at either end. It looks for another place when you put a node on it.</li>
 <li>Drag any part of a wire sideways to move it, and double-click that wire to let the app choose its way again.</li>
 </ul>
 

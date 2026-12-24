@@ -1045,7 +1045,11 @@ impl Doc {
                 (n.name, n.pos) = (if named { self.free_name(&n.name) } else { fresh.name.clone() }, fresh.pos);
                 self.nodes.insert(new, Arc::new(n));
             }
-            Edit::Move { id, pos } => self.node_mut(*id)?.pos = *pos,
+            Edit::Move { id, pos } => {
+                let by = *pos - self.node_mut(*id)?.pos;
+                self.shift(&[*id], by)?;
+                self.node_mut(*id)?.pos = *pos;
+            }
             Edit::Set { id, param, value } => {
                 self.unbound(*id, *param)?;
                 let n = self.node_mut(*id)?;
@@ -2915,6 +2919,30 @@ mod tests {
         assert!(d.same_nodes(&before) || d.nodes[&2] == before.nodes[&2]);
         let dot = d.add(Kind::Dot, Pos2::ZERO);
         assert!(h.run(&mut d, Edit::Small { ids: vec![dot], on: true }).is_err());
+    }
+
+    #[test]
+    fn turns_stay_where_they_are_when_a_node_moves() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Route { to: 4, input: 1, turns: vec![50.0, 90.0, 70.0, 20.0, -24.0] }).unwrap();
+        let before = d.clone();
+        let at = |d: &Doc| {
+            let (r, p) = (&d.nodes[&4].routes[&1].1, d.nodes[&3].pos);
+            [p.y + r[1], p.x + r[2], p.y + r[3]]
+        };
+        let to = d.nodes[&3].pos + vec2(36.0, 200.0);
+        h.run(&mut d, Edit::Move { id: 3, pos: to }).unwrap();
+        assert_eq!(at(&d), at(&before));
+        assert_eq!(d.nodes[&4].routes[&1].1[0], 50.0, "the turn right after the node goes along");
+        h.end_gesture();
+        h.run(&mut d, Edit::Shift { ids: vec![4], by: vec2(0.0, 72.0) }).unwrap();
+        assert_eq!(at(&d), at(&before));
+        h.end_gesture();
+        let turns = d.nodes[&4].routes.clone();
+        h.run(&mut d, Edit::Shift { ids: vec![3, 4], by: vec2(36.0, 72.0) }).unwrap();
+        assert_eq!(d.nodes[&4].routes, turns, "both ends take the wire along");
+        (0..3).for_each(|_| _ = h.undo(&mut d));
+        assert_eq!(d.nodes, before.nodes);
     }
 
     #[test]

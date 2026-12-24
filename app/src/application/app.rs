@@ -1754,6 +1754,7 @@ impl App {
         self.graph.links = links;
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
+        self.graph.level.clone_from(&self.path);
         self.graph.viewed = self.shown_here();
         let pin = self.pin.as_ref().and_then(|p| p.strip_prefix(self.path.as_slice()));
         self.graph.pinned = pin.and_then(|p| p.first().copied());

@@ -650,7 +650,20 @@ impl Doc {
         if !by.is_finite() {
             return Err("that position is not valid".into());
         }
-        ids.iter().try_for_each(|id| self.node_mut(*id).map(|n| n.pos += vec2(by.x, by.y)))
+        ids.iter().try_for_each(|id| self.node_mut(*id).map(|n| n.pos += by))?;
+        // Turns count from the start of their wire. When only that moves, those in the middle stay where they are.
+        let bent = |id: &NodeId, n: &Node| !ids.contains(id) && n.routes.values().any(|r| ids.contains(&r.0));
+        for (_, n) in self.nodes.iter_mut().filter(|(id, n)| bent(id, n)) {
+            for (_, turns) in Arc::make_mut(n).routes.values_mut().filter(|r| ids.contains(&r.0)) {
+                let last = turns.len().saturating_sub(1);
+                turns[..last]
+                    .iter_mut()
+                    .enumerate()
+                    .skip(1)
+                    .for_each(|(i, v)| *v -= if i % 2 == 1 { by.y } else { by.x });
+            }
+        }
+        Ok(())
     }
 }
 

@@ -95,6 +95,7 @@ impl App {
         self.swept.clear();
         self.graph.select(self.doc.viewed);
         self.graph.fit = true;
+        self.graph.forget();
         (self.against, self.pin, self.mask) = (None, None, None);
         self.close_menu();
         let mut reads = self.live.flat.nodes.values().filter(|n| n.kind.reads()).map(|n| n.path().to_path_buf());

@@ -2,7 +2,7 @@
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::application::ui::canvas::{Canvas, outline, round_corners};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::application::graph::doc::{Edit, GROUPS, Hook, KINDS, Kind, NodeId, accepts, bits};
 use crate::application::spec::{Class, Ty};
@@ -277,6 +277,10 @@ pub struct Graph {
     pub recipe: bool,
     /// The nodes that are being dragged together.
     moving: Vec<NodeId>,
+    /// The subgraph that is open. The app says which.
+    pub level: Vec<NodeId>,
+    /// Where the wires that lead back run, in each subgraph. They stay there when a node moves.
+    runs: HashMap<Vec<NodeId>, HashMap<Ends, Run>>,
     /// Where the wire turns whose part is being dragged, in the graph.
     turns: Vec<f32>,
     pub ghost: Option<Ghost>,
@@ -306,6 +310,17 @@ pub struct Graph {
     ask: bool,
     /// Why letting go of a wire did nothing. The app takes it.
     pub note: Option<String>,
+}
+
+/// The output and the input of a wire.
+type Ends = (NodeId, usize, NodeId, usize);
+
+/// The level part of a wire that leads back to a node behind, and where its ends were when it was last seen.
+#[derive(Clone, Copy)]
+struct Run {
+    y: f32,
+    a: Pos2,
+    b: Pos2,
 }
 
 /// How a socket is drawn while a wire is dragged.
@@ -358,6 +373,8 @@ impl Graph {
             swap: None,
             recipe: false,
             moving: vec![],
+            level: vec![],
+            runs: HashMap::new(),
             turns: vec![],
             carried: false,
             ghost: None,
@@ -1015,6 +1032,7 @@ impl Graph {
 
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<Edit> {
         let mut edits = vec![];
+        self.settle_runs();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if self.fit && !self.nodes.is_empty() {
             let b = self.bounds();
@@ -1837,12 +1855,114 @@ impl Graph {
             return way(a, b, &[x]);
         }
         if let Some(x) = self.parting(w) {
-            return route(a, b, x);
+            return self.around(w, x);
         }
         let turn = Rect::from_two_pos(a, pos2(a.x + lane + MORE, b.y)).expand(10.0);
         let blocked = |(i, n): (usize, &Node)| i != w.from && !n.is_frame() && turn.intersects(n.rect());
         let free = b.x > a.x + lane + MORE + 40.0 && !self.nodes.iter().enumerate().any(blocked);
-        route(a, b, if free { lane + MORE } else { lane })
+        self.around(w, if free { lane + MORE } else { lane })
+    }
+
+    /// As [`route`], but a wire to a node behind runs where no node is.
+    fn around(&self, w: &Wire, lane: f32) -> Vec<Pos2> {
+        let mut r = route(self.nodes[w.from].start(w.out), self.nodes[w.to].end(w.input), lane);
+        if r.len() == 6 {
+            let known = self.runs.get(&self.level).and_then(|m| m.get(&self.ends(w)));
+            let y = known.map_or_else(|| self.free_run(w, &[]), |k| k.y);
+            (r[2].y, r[3].y) = (y, y);
+        }
+        r
+    }
+
+    fn ends(&self, w: &Wire) -> Ends {
+        (self.nodes[w.from].id, w.out, self.nodes[w.to].id, w.input)
+    }
+
+    /// From where to where a wire that leads back runs level, or None for others. With some room, as wires of one
+    /// output turn one after the other.
+    fn back(&self, w: &Wire) -> Option<[f32; 2]> {
+        let (a, b) = (self.nodes[w.from].start(w.out), self.nodes[w.to].end(w.input));
+        let right = a.x + self.lane(w, self.nodes[w.from].output.unwrap_or(Ty::Image)) + 50.0;
+        (b.x <= right).then_some([b.x - 20.0, right])
+    }
+
+    /// Another project is open, so all wires look for their places again.
+    pub fn forget(&mut self) {
+        self.runs.clear();
+    }
+
+    /// Finds a place for each wire that leads back and has none. The others keep theirs, whatever moves, until a
+    /// node was put on it.
+    fn settle_runs(&mut self) {
+        const FAR: f32 = 4.0 * H;
+        let mut old = self.runs.remove(&self.level).unwrap_or_default();
+        let held = matches!(self.drag, Some(Drag::Node(..) | Drag::Many(_) | Drag::Size(..) | Drag::Run { .. }));
+        let mut runs: HashMap<Ends, Run> = HashMap::new();
+        // The level parts so far: from, to and y.
+        let mut taken: Vec<[f32; 3]> = vec![];
+        let mut open = vec![];
+        for w in &self.wires {
+            let Some([x0, x1]) = self.back(w).filter(|_| w.turns.is_empty() || held) else { continue };
+            let (a, b) = (self.nodes[w.from].start(w.out), self.nodes[w.to].end(w.input));
+            let mut run = old.remove(&self.ends(w));
+            if let Some(r) = &mut run {
+                // It goes along when both of its ends do.
+                if (a - r.a - (b - r.b)).length() < 0.01 {
+                    r.y += a.y - r.a.y;
+                }
+                (r.a, r.b) = (a, b);
+            }
+            let past = |y: f32| (a.y.min(b.y) - y).max(y - a.y.max(b.y));
+            match run.filter(|r| held || self.clear_run([x0, x1], r.y) && past(r.y) < FAR) {
+                Some(r) => {
+                    taken.push([x0, x1, r.y]);
+                    runs.insert(self.ends(w), r);
+                }
+                None if w.turns.is_empty() => open.push((w, [x0, x1], a, b)),
+                None => {}
+            }
+        }
+        for (w, [x0, x1], a, b) in open {
+            let y = self.free_run(w, &taken);
+            taken.push([x0, x1, y]);
+            runs.insert(self.ends(w), Run { y, a, b });
+        }
+        self.runs.insert(self.level.clone(), runs);
+    }
+
+    /// Whether no node is where a wire runs level.
+    fn clear_run(&self, [x0, x1]: [f32; 2], y: f32) -> bool {
+        let line = Rect::from_min_max(pos2(x0, y - 9.0), pos2(x1, y + 9.0));
+        !self.nodes.iter().any(|n| !n.is_frame() && line.intersects(n.rect()))
+    }
+
+    /// Where a wire to a node behind runs level: clear of all nodes and of the runs in `taken`, with a short way, and
+    /// up and down beside nodes rather than behind them.
+    fn free_run(&self, w: &Wire, taken: &[[f32; 3]]) -> f32 {
+        const ROOM: f32 = 18.0;
+        const STEP: f32 = 12.0;
+        let (a, b) = (self.nodes[w.from].start(w.out), self.nodes[w.to].end(w.input));
+        let usual = if (a.y - b.y).abs() > H { (a.y + b.y) * 0.5 } else { a.y.max(b.y) + H };
+        let Some([x0, x1]) = self.back(w) else { return usual };
+        let nodes: Vec<Rect> = self.nodes.iter().filter(|n| !n.is_frame()).map(|n| n.rect()).collect();
+        let on: Vec<&Rect> = nodes.iter().filter(|r| r.left() <= x1 && r.right() >= x0).collect();
+        let near: Vec<f32> = taken.iter().filter(|t| t[0] <= x1 && t[1] >= x0).map(|t| t[2]).collect();
+        let clear = |y: &f32| {
+            on.iter().all(|r| *y <= r.top() - 9.0 || *y >= r.bottom() + 9.0)
+                && near.iter().all(|t| (t - y).abs() >= STEP - 0.5)
+        };
+        let beside = on.iter().flat_map(|r| [r.top() - ROOM, r.bottom() + ROOM]);
+        let next = near.iter().flat_map(|t| [t - STEP, t + STEP]);
+        let behind = |x: f32, from: f32, to: f32| {
+            let line = Rect::from_two_pos(pos2(x, from), pos2(x, to));
+            nodes.iter().any(|r| r.intersects(line))
+        };
+        let cost = |y: f32| {
+            let up = [(x1 - 50.0, a.y), (x0, b.y)].into_iter().filter(|(x, from)| behind(*x, *from, y)).count();
+            (y - a.y).abs() + (y - b.y).abs() + (y - usual).abs() * 0.1 + 1000.0 * up as f32
+        };
+        let all = std::iter::once(usual).chain(beside).chain(next).filter(clear).map(|y| (cost(y), y));
+        all.min_by(|p, q| p.0.total_cmp(&q.0)).map_or(usual, |p| p.1)
     }
 
     /// Where a wire turns first when its output has more wires: all of them part right after the output. Those that
@@ -1855,7 +1975,7 @@ impl Graph {
         let a = self.nodes[w.from].start(w.out);
         // Up or down and how far, and whether it goes around. A wire around to a node behind turns halfway.
         let way = |o: &Wire| {
-            let r = route(a, self.nodes[o.to].end(o.input), lane);
+            let r = self.around(o, lane);
             let y = r.get(2).map_or(r[r.len() - 1].y, |p| p.y);
             (y - a.y, r.len() > 4)
         };
@@ -2091,6 +2211,48 @@ fn split_at_crossings(pts: &[Pos2], from: usize, verticals: &[(usize, f32, f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wire_that_leads_back_stays_where_it_is_and_hides_behind_nothing() {
+        let mut g = Graph::demo();
+        g.nodes.truncate(4);
+        // 0 leads back to 1, below it, with 2 and 3 between them.
+        for (n, at) in g.nodes.iter_mut().zip([(800.0, 0.0), (300.0, 900.0), (500.0, 300.0), (400.0, 460.0)]) {
+            (n.pos, n.size, n.small, n.shape) = (at.into(), vec2(W, H), false, Shape::Node);
+        }
+        g.links.clear();
+        g.wires = vec![Wire { from: 0, to: 1, input: 0, out: 0, turns: vec![] }];
+        let run = |g: &mut Graph| {
+            g.settle_runs();
+            let p = g.path(&g.wires[0]);
+            assert_eq!(p.len(), 6, "{p:?}");
+            (p[2].y, Rect::from_two_pos(p[2], p[3]))
+        };
+        let clear = |g: &Graph, r: Rect| !g.nodes.iter().any(|n| n.rect().intersects(r));
+        let (y, line) = run(&mut g);
+        assert!(clear(&g, line), "{line:?}");
+        // Up and down with either end, held or not, it stays.
+        for (i, by) in [(0, -200.0), (0, 90.0), (1, 200.0), (1, -30.0)] {
+            g.nodes[i].pos.y += by;
+            assert_eq!(run(&mut g).0, y, "node {i} by {by}");
+        }
+        // Both ends take it along.
+        g.nodes.iter_mut().for_each(|n| n.pos += vec2(36.0, 72.0));
+        assert_eq!(run(&mut g).0, y + 72.0);
+        // A node that is held over it does not push it away, but one that is put there does.
+        g.nodes[3].pos.y = y + 72.0 - 50.0;
+        g.drag = Some(Drag::Node(g.nodes[3].id, Vec2::ZERO));
+        assert_eq!(run(&mut g).0, y + 72.0);
+        g.drag = None;
+        let (moved, line) = run(&mut g);
+        assert!(moved != y + 72.0 && clear(&g, line), "{line:?}");
+        // Wires of several nodes do not lie on each other.
+        g.wires.push(Wire { from: 2, to: 1, input: 0, out: 0, turns: vec![] });
+        g.runs.clear();
+        g.settle_runs();
+        let ys: Vec<f32> = g.runs[&vec![]].values().map(|r| r.y).collect();
+        assert!(ys.len() == 2 && (ys[0] - ys[1]).abs() > 10.0, "{ys:?}");
+    }
 
     #[test]
     fn a_dot_goes_onto_its_wire() {
