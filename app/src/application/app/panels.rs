@@ -10,6 +10,9 @@ pub(super) fn rtl() -> egui::Layout {
 }
 
 // Panels.
+/// A console narrower than this has a row of its own for what runs.
+const NARROW: f32 = 640.0;
+
 impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -144,6 +147,11 @@ impl App {
             let (used, budget) = self.engine.memory();
             ui.label(quiet(format!("CACHE {:.1}/{:.0} GB", used as f32 / 1e9, budget as f32 / 1e9)));
             let fps = self.clock.fps().map_or("IDLE".into(), |f| format!("{f:.0} FPS"));
+            // One frame more, so that it says IDLE after the last one. A later frame would take the place of one that
+            // is asked for already.
+            if self.clock.fps().is_some() && !ui.ctx().has_requested_repaint() {
+                ui.ctx().request_repaint_after_secs(0.15);
+            }
             let ms = self.latency.recent().map_or("– ms".into(), |m| format!("{m:.1} ms"));
             ui.label(small(format!("{fps} · SLIDER {ms}"))).on_hover_text(
                 "Frame rate while drawing, and the median time from a slider move to the finished GPU frame that shows it.\n\
@@ -181,10 +189,14 @@ impl App {
     pub(super) fn process(&mut self, ui: &mut Ui) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            ui.label(small("PROCESS").extra_letter_spacing(1.0));
+            let narrow = ui.available_width() < NARROW;
             // Short cooks come and go with every slider move; showing them would only flicker.
             let long = |j: &&crate::application::engine::Job| j.verb != "cook" || j.started.elapsed().as_millis() > 250;
-            let Some(job) = self.status.jobs.iter().rev().flatten().find(long) else {
+            let job = self.status.jobs.iter().rev().flatten().find(long);
+            if !narrow || job.is_none() {
+                ui.label(small("PROCESS").extra_letter_spacing(1.0));
+            }
+            let Some(job) = job else {
                 ui.label(quiet("IDLE"));
                 return;
             };
@@ -194,6 +206,18 @@ impl App {
             let name = node.map_or("", |n| &n.name);
             let part = self.status.sweep.filter(|s| s.0 == job.node);
             let part = part.map_or(String::new(), |(_, done, count)| format!(" · IMAGE {} OF {count}", done + 1));
+            if narrow {
+                ui.with_layout(rtl(), |ui| {
+                    if ui.button("CANCEL").clicked() {
+                        self.engine.cancel();
+                    }
+                    ui.label(small(format!("{:3.0}%", f * 100.0)));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        cut(ui, 0.0, small(format!("{} {name}{part}", job.verb)).color(FOCUS));
+                    });
+                });
+                return;
+            }
             ui.label(small(format!("{} {name}{part} · RUNNING", job.verb)).color(FOCUS));
             ui.with_layout(rtl(), |ui| {
                 if ui.button("CANCEL").clicked() {
@@ -208,14 +232,27 @@ impl App {
         });
     }
 
+    /// Long lines wrap, and never make the panel wider.
     pub(super) fn console(&mut self, ui: &mut Ui) {
+        fixed(ui, |ui| self.console_in(ui));
+    }
+
+    fn console_in(&mut self, ui: &mut Ui) {
+        let narrow = ui.available_width() < NARROW;
         header(ui, "CONSOLE", |ui| {
-            ui.add_space(10.0);
-            self.process(ui);
+            if !narrow {
+                ui.add_space(10.0);
+                self.process(ui);
+            }
         });
-        Panel::bottom("prompt")
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 2)))
-            .show(ui, |ui| self.prompt(ui));
+        let row = Frame::NONE.inner_margin(Margin::symmetric(10, 2));
+        Panel::bottom("prompt").frame(row).show(ui, |ui| self.prompt(ui));
+        if narrow {
+            // No room for it in the header.
+            Panel::bottom("running").exact_size(28.0).frame(row).show(ui, |ui| {
+                ui.horizontal_centered(|ui| self.process(ui));
+            });
+        }
         Frame::NONE.inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).min_scrolled_height(0.0).show(
                 ui,
@@ -245,6 +282,7 @@ impl App {
         let does = if ctx.memory(|m| m.has_focus(id)) { "closes the console" } else { "comes here" };
         let hint = match key.as_str() {
             "" => "Type a command, or help.".to_owned(),
+            _ if ui.available_width() < NARROW => "Type a command, or help.".to_owned(),
             key => format!("Type a command, or help. The {key} key {does}."),
         };
         let cli = &mut self.cli;
@@ -335,6 +373,16 @@ impl App {
             if self.live.stale.contains(&path) {
                 ui.label(small("STALE: what is above it changed after it was made.").color(WARN));
             }
+            let inside = self.doc.group_at(&self.path);
+            let inside = inside.filter(|_| node.output().is_some() && node.kind != Kind::Output);
+            let output = |ui: &mut Ui, edits: &mut Vec<Edit>| {
+                let Some(g) = inside else { return };
+                let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
+                if toggle(ui, g.end() == id, "SUBGRAPH OUTPUT").on_hover_text(tip).clicked() {
+                    edits.push(Edit::Output(id));
+                }
+            };
+            let one_row = ui.available_width() > 400.0;
             ui.horizontal(|ui| {
                 let flags = [
                     (
@@ -353,16 +401,12 @@ impl App {
                         }
                     }
                 }
-            });
-            if let Some(g) =
-                self.doc.group_at(&self.path).filter(|_| node.output().is_some() && node.kind != Kind::Output)
-            {
-                let tip = "This node's output is the subgraph's. Click again to follow the last node of the stack.";
-                let out = g.end() == id;
-                let text = "SUBGRAPH OUTPUT";
-                if toggle(ui, out, text).on_hover_text(tip).clicked() {
-                    edits.push(Edit::Output(id));
+                if one_row {
+                    output(ui, &mut edits);
                 }
+            });
+            if !one_row {
+                output(ui, &mut edits);
             }
             if node.frozen.is_some() && node.group.is_none() {
                 ui.label(quiet("Frozen: changes here and upstream wait until you unfreeze it."));
@@ -385,7 +429,7 @@ impl App {
             if let (Some(to), Some(from)) = (to, from.filter(|d| to.is_some_and(|t| bits(d) < bits(t)))) {
                 ui.add(egui::Label::new(small(more_bits(from, to)).color(WARN)).wrap());
             }
-            ask = props::params(ui, &self.level, id, self.behind.as_ref(), &mut edits);
+            ask = props::params(ui, &self.level, id, self.behind.as_ref(), &self.looks, &mut edits);
             if node.kind == Kind::Write && self.sweep_button(ui, id) {
                 ask = Some(Ask::ExportAll(id));
             }
@@ -466,7 +510,11 @@ impl App {
                         starnet::show(l.as_os_str());
                     }
                 });
-                ui.label(small("16-BIT ROUND TRIP: 32F → 16 → 32F").color(WARN));
+                if found.is_some_and(|p| !p.float) {
+                    let text = "16-BIT ROUND TRIP: 32F → 16 → 32F. This version of StarNet takes no 32-bit files. \
+                                StarNet2 2.6.2 does.";
+                    ui.add(egui::Label::new(small(text).color(WARN)).wrap());
+                }
                 ui.label(quiet(
                     "StarNet2 removes the stars, as a program of its own under its own license: astrophotography only. \
                      You agree to that by using it. It needs at least 512 x 512 pixels. Mix, mask and output change \
@@ -497,10 +545,14 @@ impl App {
                 self.pick_file(&ctx, Pick::Lut(join(&self.path, id)))
             }
             Some(Ask::Open(id)) => self.pick_file(&ctx, Pick::Open(Some(join(&self.path, id)))),
-            Some(Ask::Folder(node)) => self.pick_file(&ctx, Pick::Folder { node, then: Then::Nothing }),
-            Some(Ask::Export(id)) => self.export(&ctx, id),
+            Some(Ask::Folder(id)) => {
+                self.pick_file(&ctx, Pick::Folder { node: join(&self.path, id), then: Then::Nothing })
+            }
+            Some(Ask::Export(id)) => self.export(&ctx, join(&self.path, id)),
             Some(Ask::ExportAll(id)) => self.export_all(&ctx, id),
             Some(Ask::Run(id)) => self.run_starnet(&ctx, id),
+            Some(Ask::SaveLook(id, name)) => self.save_look(id, &name),
+            Some(Ask::RemoveLook(id, name)) => self.remove_look(id, &name),
             Some(Ask::Program) => self.pick_file(&ctx, Pick::StarNet(None)),
             None => {}
         }
@@ -642,6 +694,16 @@ impl App {
             ui.add(egui::Label::new(small(format!("Writes {}", path.display()))).wrap());
             ui.label(quiet("If there is such a file, the new one gets a number."));
         }
+        if node.kind == Kind::Reel {
+            let names = crate::application::reel::names(node, &self.steps(&join(&self.path, id)));
+            if names.is_empty() {
+                ui.label(quiet("Wire the steps to show into it, in their order."));
+            } else {
+                ui.label(small(format!("Writes {} image{}", names.len(), if names.len() == 1 { "" } else { "s" })));
+                names.iter().for_each(|n| _ = ui.add(egui::Label::new(quiet(n)).truncate()));
+                ui.label(quiet("If there are such files, the new ones get a number."));
+            }
+        }
         let input = node.inputs.first().copied().flatten();
         if node.kind == Kind::StarNet
             && let Some(linear) = input.and_then(|i| self.linear(i))
@@ -776,17 +838,18 @@ impl App {
 
     /// LO and HI. True when one of them changed.
     fn stretch_sliders(&mut self, ui: &mut Ui, wide: f32) -> bool {
-        let top = self.summary.as_ref().map_or(1.0, |i| i.stats.iter().fold(1.0f32, |a, s| a.max(s.max)));
         let mut changed = false;
-        let defaults = self.stretch.defaults();
+        let [lo, _, hi] = self.stretch.defaults();
         ui.allocate_ui(vec2(wide, 40.0), |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.spacing_mut().button_padding = vec2(4.0, 1.0);
-                for (name, value) in [("LO", &mut self.stretch.lo), ("HI", &mut self.stretch.hi)] {
-                    let default = defaults[(name == "HI") as usize];
-                    let range = Slide { min: 0.0, max: top, default, decimals: 4, scale: Scale::Even, bar: Bar::None };
+                // Black is nearly always close to 0, so its slider has most of its room there.
+                let both =
+                    [("LO", &mut self.stretch.lo, lo, Scale::Dark), ("HI", &mut self.stretch.hi, hi, Scale::Even)];
+                for (name, value, default, scale) in both {
+                    let range = Slide { min: 0.0, max: 1.0, default, decimals: 4, scale, bar: Bar::None, tip: "" };
                     let to = match slider(ui, egui::Id::unique(("view stretch", name)), name, *value, range) {
                         Some(Change::To(v)) => v,
                         Some(Change::Reset) => default,
@@ -867,11 +930,13 @@ impl App {
                     }
                     ui.label(quiet("GRID"));
                 }
-                if ui.available_width() > 700.0 {
+                if ui.available_width() > 775.0 {
                     // Right to left, so listed in reverse.
                     ui.add_space(9.0);
                     ui.label(RichText::new("|").color(BORDER_STRONG));
                     ui.add_space(9.0);
+                    let (glyph, color) = Ty::Points.socket(None);
+                    legend(ui, glyph, color, "STARS");
                     legend(ui, Glyph::Diamond, ANALYSIS, "DATA");
                     let sockets = [(Ty::Mask, None, "MASK"), (Ty::Image, Some(1), "MONO"), (Ty::Image, Some(3), "RGB")];
                     for (ty, channels, name) in sockets {

@@ -19,6 +19,7 @@ As an amateur astrophotographer with a general interest in understanding image p
 - Synthetic luminance, channel combination and star recomposition
 - A filmstrip with the files of the folder and every graph in the project; drag a file in to add it
 - Image sequences: one graph for a whole folder, exported in one go
+- Process Reel Export: a small image of every step of your edit, to share how it was made
 
 **Node graph**
 - Non-destructive node graph with a large image processing library: every step stays editable, without files in between
@@ -37,6 +38,7 @@ As an amateur astrophotographer with a general interest in understanding image p
 - Masks by brightness, color, gradient or stars
 - Sharpening, blurs, local contrast, HDR, dehaze, retouching, lens corrections, crop and transform
 - Pixel Math for formulas of your own
+- Image Mastering for the final look, with looks you can save
 
 **Viewing**
 - Live histograms in the tools, plus waveform, RGB parade, vectorscope and image statistics

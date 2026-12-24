@@ -84,11 +84,19 @@ pub struct Node {
     pub group: Option<Arc<Group>>,
     /// StarNet only.
     pub result: Option<Baked>,
+    /// In a flat graph only: its input was found for it and just gives the size. Then this many channels come out.
+    pub lent: Option<u32>,
     /// Only the name and the sockets show.
     pub small: bool,
     /// Where the wires to its inputs turn, for those that were dragged. See [`Route`].
     pub routes: BTreeMap<usize, Route>,
+    /// The inputs that are fed by another output than the first one of a node: that node, and which of its outputs.
+    /// Counts only while the input still comes from that node. See [`Node::out_of`].
+    pub outs: BTreeMap<usize, Source>,
 }
+
+/// A node, and which of its outputs.
+pub type Source = (NodeId, usize);
 
 /// The node a wire comes from, and where the wire turns: x, y, x and so on, from its start. The last x of several
 /// is from the end of the wire.
@@ -112,14 +120,53 @@ impl Node {
             frozen: None,
             group: None,
             result: None,
+            lent: None,
             small: false,
             routes: BTreeMap::new(),
+            outs: BTreeMap::new(),
         };
         if kind == Kind::Group {
             n.group = Some(Arc::new(Group::empty()));
         }
         n.inputs = vec![None; n.sockets().len()];
         n
+    }
+
+    /// Leaves one open input after those with a wire, for a node that grows.
+    pub fn grow(&mut self) {
+        let used = self.inputs.iter().rposition(|i| i.is_some()).map_or(0, |i| i + 1);
+        self.inputs.resize((used + 1).min(self.kind.spec().grows), None);
+    }
+
+    /// Which output of its source an input comes from.
+    pub fn out_of(&self, input: usize) -> usize {
+        let of = self.outs.get(&input).filter(|o| self.inputs.get(input) == Some(&Some(o.0)));
+        of.map_or(0, |o| o.1)
+    }
+
+    /// The node that feeds an input, and which of its outputs does.
+    pub fn source(&self, input: usize) -> Option<Source> {
+        Some(((*self.inputs.get(input)?)?, self.out_of(input)))
+    }
+
+    /// Wires an existing input to an output, or to nothing.
+    pub fn wire(&mut self, input: usize, from: Option<Source>) {
+        self.inputs[input] = from.map(|f| f.0);
+        self.outs.remove(&input);
+        if let Some(from) = from.filter(|f| f.1 > 0) {
+            self.outs.insert(input, from);
+        }
+    }
+
+    /// The output that the choice in a node with several names, unless it is the first one or none of them.
+    pub fn chosen_output(&self) -> Option<usize> {
+        let (param, names) = self.kind.spec().outputs?;
+        Some(self.choice(param)).filter(|o| (1..names.len()).contains(o))
+    }
+
+    /// The names of the outputs, for a node that has several.
+    pub fn outputs(&self) -> &'static [&'static str] {
+        self.kind.outputs()
     }
 
     pub fn param(&self, i: usize) -> &'static Param {
@@ -145,10 +192,18 @@ impl Node {
         let image = self.group.is_some() && matches!(self.output(), Some(Ty::Image | Ty::Mask));
         self.frozen.as_ref().filter(|f| image && f.file().is_none())
     }
-    /// Bypass passes the first input on, so that must be what the node puts out.
+    /// Draws an image of its own from a list of stars, to put over another one. Bypassed, it draws nothing.
+    pub fn is_layer(&self) -> bool {
+        matches!(self.kind.spec().work, Work::Drawn(_)) && self.output() == Some(Ty::Image)
+    }
+    /// Bypass passes the first input on, so that must be what the node puts out, unless it is a layer.
     pub fn can_bypass(&self) -> bool {
+        if self.is_layer() {
+            return true;
+        }
         let first = self.sockets().first().copied();
-        !matches!(self.kind, Kind::Read | Kind::Sequence | Kind::Write | Kind::Output | Kind::Dot)
+        !matches!(self.kind, Kind::Read | Kind::Sequence | Kind::Output | Kind::Dot)
+            && !self.kind.writes()
             && first.is_some()
             && first == self.output()
     }
@@ -164,7 +219,7 @@ impl Node {
                 let wide = rest + 9.0 * self.name.chars().count() as f32;
                 vec2(
                     (wide / 10.0).ceil().clamp(13.0, 27.0) * 10.0,
-                    34.0 + 16.0 * self.inputs.len().saturating_sub(1) as f32,
+                    34.0 + 16.0 * self.inputs.len().max(self.outputs().len()).saturating_sub(1) as f32,
                 )
             }
             // Taller only when the sockets need it.
@@ -182,7 +237,7 @@ impl Node {
     }
 
     /// Has the name that the app gave it: its kind and a number.
-    fn is_numbered(&self) -> bool {
+    pub fn is_numbered(&self) -> bool {
         self.name.strip_prefix(self.kind.name()).is_some_and(|n| n.trim().parse::<u32>().is_ok())
     }
 
@@ -207,6 +262,9 @@ impl Node {
         }
         if matches!(self.kind, Kind::Output | Kind::Dot) {
             return self.output().into_iter().collect();
+        }
+        if spec.grows > 0 {
+            return vec![Ty::Image; self.inputs.len().clamp(1, spec.grows)];
         }
         let mut all = spec.inputs.to_vec();
         (0..self.rows()).for_each(|_| all.extend([Ty::Image, Ty::Mask]));
@@ -315,8 +373,8 @@ impl PartialEq for Doc {
 pub enum Hook {
     /// From a node. What that one fed now takes the new node's output, as with `Insert`.
     After(NodeId),
-    /// From a node whose other wires stay.
-    From(NodeId),
+    /// From an output of a node whose other wires stay.
+    From(NodeId, usize),
     /// Into this input of a node.
     Into(NodeId, usize),
 }
@@ -379,6 +437,8 @@ pub enum Edit {
         from: NodeId,
         to: NodeId,
         input: usize,
+        /// Which output of `from`.
+        out: usize,
     },
     /// Puts a node into the wire from one node to an input of another.
     Splice {
@@ -495,6 +555,10 @@ impl Edit {
     /// The command as the console shows it.
     pub fn text(&self, doc: &Doc) -> String {
         let name = |id: &NodeId| doc.nodes.get(id).map_or("?".into(), |n| plain(&n.name));
+        let part = |id: &NodeId, out: &usize| match doc.nodes.get(id).and_then(|n| n.outputs().get(*out)) {
+            Some(part) if *out > 0 => format!("{}.{part}", name(id)),
+            _ => name(id),
+        };
         let names = |ids: &[NodeId]| ids.iter().map(name).collect::<Vec<_>>().join(" ");
         match self {
             Edit::Add { kind, .. } => format!("add {}", kind.id()),
@@ -502,7 +566,7 @@ impl Edit {
             Edit::Place { kind, pos, hook } => {
                 let hook = match hook {
                     Hook::After(id) => format!("after {}", name(id)),
-                    Hook::From(id) => format!("from {}", name(id)),
+                    Hook::From(id, out) => format!("from {}", part(id, out)),
                     Hook::Into(id, input) => format!("into {}:{}", name(id), input + 1),
                 };
                 format!("place {} {:.0} {:.0} {hook}", kind.id(), pos.x, pos.y)
@@ -541,7 +605,9 @@ impl Edit {
                 format!("reset {}{}", name(id), params.iter().map(of).collect::<String>())
             }
             Edit::Mix { id, value } => format!("set {}.mix {value:.2}", name(id)),
-            Edit::Connect { from, to, input } => format!("connect {} {}:{}", name(from), name(to), input + 1),
+            Edit::Connect { from, to, input, out } => {
+                format!("connect {} {}:{}", part(from, out), name(to), input + 1)
+            }
             Edit::Disconnect { to, input } => format!("disconnect {}:{}", name(to), input + 1),
             Edit::Splice { id, from, to, input } => {
                 format!("splice {} {} {}:{}", name(id), name(from), name(to), input + 1)
@@ -584,10 +650,8 @@ impl Edit {
             Edit::Frame { ids, pos } if ids.is_empty() => format!("add frame {:.0} {:.0}", pos.x, pos.y),
             Edit::Frame { ids, .. } => format!("frame {}", names(ids)),
             Edit::Small { ids, on } => format!("{} {}", if *on { "shrink" } else { "expand" }, names(ids)),
-            Edit::Route { to, input, turns } => {
-                let turns: String = turns.iter().map(|v| format!(" {v}")).collect();
-                format!("route {}:{}{turns}", name(to), input + 1)
-            }
+            // Only the mouse does this, so there is no command for it.
+            Edit::Route { to, .. } => format!("move wire to {}", name(to)),
             Edit::AddRow(id) => format!("add_row {}", name(id)),
             Edit::RemoveRow { id, row } => format!("remove_row {} {}", name(id), row + 1),
         }
@@ -764,10 +828,13 @@ impl Doc {
                 return Err(wrong("the mix or position is not valid"));
             }
             let sockets = if n.kind == Kind::Input { n.output().into_iter().collect() } else { n.sockets() };
-            for (from, socket) in n.inputs.iter().zip(sockets) {
+            for (input, (from, socket)) in n.inputs.iter().zip(sockets).enumerate() {
                 let Some(from) = from else { continue };
                 if !d.nodes.get(from).and_then(|f| f.output()).is_some_and(|o| accepts(o, socket)) {
                     return Err(wrong("an input comes from a node that cannot feed it"));
+                }
+                if n.out_of(input) >= d.nodes[from].outputs().len().max(1) {
+                    return Err(wrong("an input comes from an output that is not there"));
                 }
                 if d.is_upstream(*id, *from) {
                     return Err(wrong("the wires make a loop"));
@@ -842,6 +909,12 @@ impl Doc {
 
     /// Whether a node has what it needs to show an image: a chain of first inputs up to a file.
     pub fn has_image(&self, id: NodeId) -> bool {
+        let last = self.chain(id).last().copied();
+        let free = last.filter(|i| self.nodes[i].kind.spec().free);
+        self.ends_in_image(id) || free.is_some_and(|i| self.size_for(i).is_some())
+    }
+    /// The same, but a node that finds its size by itself does not count.
+    pub(super) fn ends_in_image(&self, id: NodeId) -> bool {
         self.chain(id).last().and_then(|i| self.nodes.get(i)).is_some_and(|n| match n.kind {
             k if k.reads() => !n.path().as_os_str().is_empty(),
             Kind::Input => true,
@@ -861,8 +934,10 @@ impl Doc {
         if !stands_in(kind, from) {
             return Ok(vec![]);
         }
-        let all = self.nodes.iter().flat_map(|(i, n)| (0..n.inputs.len()).map(move |k| (*i, k, n.inputs[k])));
-        Ok(all.filter(|f| f.2 == Some(after)).map(|(i, k, _)| (i, k)).collect())
+        // A step that somebody wants to show stays the one it is.
+        let all = self.nodes.iter().filter(|(_, n)| n.kind != Kind::Reel);
+        let all = all.flat_map(|(i, n)| (0..n.inputs.len()).map(move |k| (*i, k, n.source(k))));
+        Ok(all.filter(|f| f.2 == Some((after, 0))).map(|(i, k, _)| (i, k)).collect())
     }
 
     /// Refuses to change by hand what a data node drives.
@@ -907,12 +982,12 @@ impl Doc {
                     self.viewed = Some(new);
                 }
             }
-            Edit::Place { kind, pos, hook: Hook::From(from) } => {
+            Edit::Place { kind, pos, hook: Hook::From(from, out) } => {
                 let n = self.nodes.get(from).ok_or("that node no longer exists")?;
                 let input = n.output().and_then(|o| kind.takes(o));
                 let input = input.ok_or_else(|| format!("{} cannot follow {}", kind.name(), n.name))?;
                 let to = self.add(*kind, *pos);
-                self.apply(&Edit::Connect { from: *from, to, input })?;
+                self.apply(&Edit::Connect { from: *from, to, input, out: *out })?;
             }
             Edit::Place { kind, pos, hook: Hook::Into(to, input) } => {
                 let from = self.add(*kind, *pos);
@@ -921,7 +996,7 @@ impl Doc {
                 {
                     self.node_mut(from)?.follow(ty);
                 }
-                self.apply(&Edit::Connect { from, to: *to, input: *input })?;
+                self.apply(&Edit::Connect { from, to: *to, input: *input, out: 0 })?;
             }
             Edit::Stretch { after, mtf } => {
                 self.apply(&Edit::Insert { kind: Kind::Mtf, after: *after })?;
@@ -929,6 +1004,8 @@ impl Doc {
                 for (param, v) in mtf.iter().enumerate() {
                     self.apply(&Edit::Set { id, param, value: Value::Float(*v) })?;
                 }
+                // The view shows each channel by itself.
+                self.apply(&Edit::Set { id, param: 3, value: Value::Choice(1) })?;
             }
             Edit::Delete(id) => self.delete(&[*id])?,
             Edit::DeleteAll(ids) => self.delete(ids)?,
@@ -966,7 +1043,11 @@ impl Doc {
                 (n.name, n.pos) = (if named { self.free_name(&n.name) } else { fresh.name.clone() }, fresh.pos);
                 self.nodes.insert(new, Arc::new(n));
             }
-            Edit::Move { id, pos } => self.node_mut(*id)?.pos = *pos,
+            Edit::Move { id, pos } => {
+                let by = *pos - self.node_mut(*id)?.pos;
+                self.shift(&[*id], by)?;
+                self.node_mut(*id)?.pos = *pos;
+            }
             Edit::Set { id, param, value } => {
                 self.unbound(*id, *param)?;
                 let n = self.node_mut(*id)?;
@@ -1072,7 +1153,7 @@ impl Doc {
                 }
                 n.mix = value.clamp(0.0, 1.0);
             }
-            Edit::Connect { from, to, input } => {
+            Edit::Connect { from, to, input, out } => {
                 let (a, b) = (self.nodes.get(from), self.nodes.get(to));
                 let (a, b) = a.zip(b).ok_or("that node no longer exists")?;
                 if a.kind == Kind::Output {
@@ -1087,25 +1168,27 @@ impl Doc {
                 if !a.output().is_some_and(|o| accepts(o, socket)) {
                     return Err(format!("{} cannot feed this input of {}", a.name, b.name));
                 }
+                if *out >= a.outputs().len().max(1) {
+                    return Err(format!("{} has no such output", a.name));
+                }
                 if self.is_upstream(*to, *from) {
                     return Err("that wire would make a loop".into());
                 }
                 let n = self.node_mut(*to)?;
-                n.inputs[*input] = Some(*from);
+                n.wire(*input, Some((*from, *out)));
                 if matches!(n.kind, Kind::Output | Kind::Dot) {
                     n.follow(socket);
                 }
             }
             Edit::Splice { id, from, to, input } => {
-                if self.nodes.get(to).and_then(|n| n.inputs.get(*input).copied()) != Some(Some(*from)) {
-                    return Err("that wire no longer exists".into());
-                }
+                let wire = self.nodes.get(to).and_then(|n| n.source(*input)).filter(|w| w.0 == *from);
+                let (_, out) = wire.ok_or("that wire no longer exists")?;
                 let (n, f) = (self.nodes.get(id), self.nodes.get(from));
                 let (n, f) = n.zip(f).ok_or("that node no longer exists")?;
                 let k = f.output().and_then(|o| n.kind.takes(o));
                 let k = k.ok_or_else(|| format!("{} cannot follow {}", n.name, f.name))?;
-                self.apply(&Edit::Connect { from: *from, to: *id, input: k })?;
-                self.apply(&Edit::Connect { from: *id, to: *to, input: *input })?;
+                self.apply(&Edit::Connect { from: *from, to: *id, input: k, out })?;
+                self.apply(&Edit::Connect { from: *id, to: *to, input: *input, out: 0 })?;
             }
             Edit::PlaceOn { kind, pos, from, to, input } => {
                 let id = self.add(*kind, *pos);
@@ -1158,7 +1241,7 @@ impl Doc {
             }
             Edit::Freeze(id) => {
                 let n = self.node_mut(*id)?;
-                if matches!(n.kind, Kind::Write | Kind::Output | Kind::Frame) || n.is_data() {
+                if matches!(n.kind, Kind::Output | Kind::Frame) || n.kind.writes() || n.is_data() {
                     return Err(format!("{} has no output to freeze", n.name));
                 }
                 if n.frozen.take().is_none() {
@@ -1235,6 +1318,8 @@ impl Doc {
                 n.params.drain(row * 2..row * 2 + 2);
                 n.inputs.drain(row * 2 + 1..row * 2 + 3);
                 let gone = row * 2 + 1..row * 2 + 3;
+                let left = std::mem::take(&mut n.outs).into_iter().filter(|(i, _)| !gone.contains(i));
+                n.outs = left.map(|(i, o)| (if i >= gone.end { i - 2 } else { i }, o)).collect();
                 let left = std::mem::take(&mut n.routes).into_iter().filter(|(i, _)| !gone.contains(i));
                 n.routes = left.map(|(i, r)| (if i >= gone.end { i - 2 } else { i }, r)).collect();
             }
@@ -1262,10 +1347,10 @@ impl Doc {
     /// that one wire is enough later. Results that belong to one image stay behind.
     pub fn recipe(&self, ids: &[NodeId]) -> Self {
         let mut d = self.part(|i, _| ids.contains(&i));
-        let mut feeds: BTreeMap<NodeId, Vec<(NodeId, usize)>> = BTreeMap::new();
+        let mut feeds: BTreeMap<Source, Vec<(NodeId, usize)>> = BTreeMap::new();
         for id in d.nodes.keys() {
-            for (k, from) in self.nodes[id].inputs.iter().enumerate() {
-                if let Some(f) = from.filter(|f| !ids.contains(f)) {
+            for k in 0..self.nodes[id].inputs.len() {
+                if let Some(f) = self.nodes[id].source(k).filter(|f| !ids.contains(&f.0)) {
                     feeds.entry(f).or_default().push((*id, k));
                 }
             }
@@ -1277,7 +1362,7 @@ impl Doc {
                 n.frozen = None;
             }
         }
-        for (from, sockets) in feeds.into_iter().filter(|(_, s)| s.len() > 1) {
+        for ((from, _), sockets) in feeds.into_iter().filter(|(_, s)| s.len() > 1) {
             let Some(ty) = self.nodes.get(&from).and_then(|n| n.output()) else { continue };
             // Left of all of them, at the height of the first input of the topmost one.
             let at = sockets.iter().map(|s| d.nodes[&s.0].pos).fold(Pos2::new(f32::MAX, f32::MAX), |a, p| a.min(p));
@@ -1305,12 +1390,13 @@ impl Doc {
         let feeds = |id: &NodeId| new.iter().any(|n| self.nodes[n].inputs.contains(&Some(*id)));
         let ends = new.iter().copied().filter(|i| self.nodes[i].output().is_some() && !feeds(i));
         let end = ends.max_by(|a, b| self.nodes[a].pos.x.total_cmp(&self.nodes[b].pos.x));
-        let from = match hook {
+        let (from, out) = match hook {
             Hook::Into(to, input) => {
                 let from = end.ok_or("these nodes make no image")?;
-                return self.apply(&Edit::Connect { from, to, input });
+                return self.apply(&Edit::Connect { from, to, input, out: 0 });
             }
-            Hook::After(from) | Hook::From(from) => from,
+            Hook::After(from) => (from, 0),
+            Hook::From(from, out) => (from, out),
         };
         let gives = self.nodes.get(&from).ok_or("that node no longer exists")?.output();
         let takes = |id: &NodeId| {
@@ -1327,9 +1413,9 @@ impl Doc {
         let to = start.ok_or_else(|| format!("nothing in it can follow {name}"))?;
         let fed: Vec<(NodeId, usize)> = (self.nodes.iter())
             .filter(|(i, _)| !new.contains(i))
-            .flat_map(|(i, n)| (0..n.inputs.len()).filter(|k| n.inputs[*k] == Some(from)).map(|k| (*i, k)))
+            .flat_map(|(i, n)| (0..n.inputs.len()).filter(|k| n.source(*k) == Some((from, out))).map(|k| (*i, k)))
             .collect();
-        self.apply(&Edit::Connect { from, to, input: 0 })?;
+        self.apply(&Edit::Connect { from, to, input: 0, out })?;
         // As a new node does, the last of them takes over what the one before fed.
         let Some(end) = end.filter(|e| {
             let types = (gives, self.nodes[e].output());
@@ -1340,7 +1426,7 @@ impl Doc {
             return if matches!(hook, Hook::After(_)) { self.sink(new) } else { Ok(()) };
         };
         for (to, input) in fed {
-            self.apply(&Edit::Connect { from: end, to, input })?;
+            self.apply(&Edit::Connect { from: end, to, input, out: 0 })?;
         }
         if self.viewed == Some(from) {
             self.viewed = Some(end);
@@ -1391,6 +1477,7 @@ impl Doc {
             let n = self.node_mut(*id)?;
             n.inputs.iter_mut().for_each(|i| *i = i.and_then(|i| new.get(&i).copied()));
             n.binds.retain_mut(|b| new.get(&b.from).map(|f| b.from = *f).is_some());
+            n.outs.retain(|_, o| new.get(&o.0).map(|f| o.0 = *f).is_some());
             n.routes.retain(|_, r| new.get(&r.0).map(|f| r.0 = *f).is_some());
         }
         let mut new: Vec<NodeId> = new.into_values().collect();
@@ -1401,7 +1488,7 @@ impl Doc {
     /// Whether a node can become one of another kind: its image must go in, and something must come out.
     pub fn can_swap(&self, id: NodeId, kind: Kind) -> bool {
         let fixed =
-            |k: Kind| matches!(k, Kind::Input | Kind::Output | Kind::Write | Kind::Frame) || k.class() == Class::Data;
+            |k: Kind| matches!(k, Kind::Input | Kind::Output | Kind::Frame) || k.writes() || k.class() == Class::Data;
         let Some(n) = self.nodes.get(&id).filter(|n| !fixed(n.kind) && !fixed(kind) && n.kind != kind) else {
             return false;
         };
@@ -1419,7 +1506,8 @@ impl Doc {
             let taken = |s: &String| self.nodes.values().any(|n| n.name == *s);
             n.name = (1..).map(|i| format!("{} {i}", kind.name())).find(|s| !taken(s)).unwrap();
         }
-        let had: Vec<(Ty, Option<NodeId>)> = old.sockets().into_iter().zip(old.inputs.iter().copied()).collect();
+        let had: Vec<(Ty, Option<Source>)> =
+            old.sockets().into_iter().enumerate().map(|(k, ty)| (ty, old.source(k))).collect();
         if kind == Kind::Dot
             && let Some((ty, _)) = had.first()
         {
@@ -1431,7 +1519,7 @@ impl Doc {
             let main = if k == 0 { kind.takes(ty) } else { None };
             let free = |i: &usize| sockets[*i] == ty && n.inputs[*i].is_none();
             if let Some(i) = main.or_else(|| (0..sockets.len()).find(free)) {
-                n.inputs[i] = from;
+                n.wire(i, from);
             }
         }
         let mut same = vec![];
@@ -1464,8 +1552,21 @@ impl Doc {
         Ok(())
     }
 
-    /// Forgets the turns of wires that are gone.
+    /// Forgets the outputs and the turns of wires that are gone. A node that became another kind may have fewer
+    /// outputs: its wires come from the first one then.
     fn settle_routes(&mut self) {
+        let many: HashMap<NodeId, usize> = self.nodes.iter().map(|(i, n)| (*i, n.outputs().len())).collect();
+        for n in self.nodes.values_mut().filter(|n| !n.outs.is_empty()) {
+            let there = |n: &Node, i: &usize, o: &Source| {
+                n.inputs.get(*i) == Some(&Some(o.0)) && many.get(&o.0).is_some_and(|c| o.1 < *c)
+            };
+            if !n.outs.iter().all(|(i, o)| there(n, i, o)) {
+                let n = Arc::make_mut(n);
+                let mut outs = std::mem::take(&mut n.outs);
+                outs.retain(|i, o| there(n, i, o));
+                n.outs = outs;
+            }
+        }
         for n in self.nodes.values_mut() {
             let there = |n: &Node, i: &usize, r: &Route| n.inputs.get(*i) == Some(&Some(r.0));
             if !n.routes.iter().all(|(i, r)| there(n, i, r)) {
@@ -1505,21 +1606,37 @@ impl Doc {
     /// Nodes fed by a deleted one take its first input, so a chain stays connected.
     fn take_out(&mut self, id: NodeId) -> Result<(), String> {
         let gone = self.nodes.remove(&id).ok_or("that node no longer exists")?;
-        let heir = gone.inputs.first().copied().flatten();
+        let source = gone.source(0);
+        let heir = source.map(|s| s.0);
         let fed: Vec<NodeId> =
             self.nodes.iter().filter(|(_, n)| n.inputs.contains(&Some(id))).map(|(i, _)| *i).collect();
         let gives = heir.and_then(|h| self.nodes.get(&h)).and_then(|n| n.output());
         for i in fed {
             let n = self.node_mut(i)?;
             let sockets = n.sockets();
-            for (s, ty) in n.inputs.iter_mut().zip(sockets).filter(|(s, _)| **s == Some(id)) {
-                *s = heir.filter(|_| gives.is_some_and(|o| accepts(o, ty)));
+            // The step before is another one, which may be there already.
+            let source = source.filter(|_| n.kind != Kind::Reel || gone.kind == Kind::Dot);
+            for (k, ty) in sockets.into_iter().enumerate().take(n.inputs.len()) {
+                if n.inputs[k] == Some(id) {
+                    n.wire(k, source.filter(|_| gives.is_some_and(|o| accepts(o, ty))));
+                }
             }
         }
         if self.viewed == Some(id) {
             self.viewed = heir;
         }
         Ok(())
+    }
+
+    /// See [`Node::grow`].
+    fn settle_ends(&mut self) {
+        for n in self.nodes.values_mut().filter(|n| n.kind.spec().grows > 0) {
+            let mut now = Node::clone(n);
+            now.grow();
+            if now.inputs.len() != n.inputs.len() {
+                *n = Arc::new(now);
+            }
+        }
     }
 
     /// Dots carry whatever they are wired to.
@@ -1570,7 +1687,10 @@ fn follow(mut doc: &Doc, mut id: NodeId, stored: bool) -> Option<(&Doc, NodeId, 
             };
         } else if n.kind == Kind::Switch && !n.bypass {
             id = (*n.inputs.get(n.choice(0))?)?;
-        } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output | Kind::Dot) {
+        } else if n.bypass && !n.is_layer()
+            || n.kind.writes()
+            || matches!(n.kind, Kind::Input | Kind::Output | Kind::Dot)
+        {
             id = (*n.inputs.first()?)?;
         } else {
             return Some((doc, id, n));
@@ -1689,7 +1809,7 @@ pub fn sequences(doc: &Doc, id: NodeId) -> Result<Vec<NodeId>, String> {
             vec![]
         } else if n.kind == Kind::Switch && !n.bypass {
             n.inputs.get(n.choice(0)).copied().flatten().into_iter().collect()
-        } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output | Kind::Dot) {
+        } else if n.bypass || n.kind.writes() || matches!(n.kind, Kind::Input | Kind::Output | Kind::Dot) {
             n.inputs.first().copied().flatten().into_iter().collect()
         } else {
             n.inputs.iter().flatten().copied().collect()
@@ -1769,15 +1889,23 @@ pub fn written(source: Option<&'static str>) -> &'static str {
 }
 
 /// The bit depth of the files that an image was made from. Nodes compute in 32-bit float whatever this is.
-/// Only a node whose job it is changes it. Where depths meet, the highest counts.
+/// Only a node whose job it is changes it, and a StarNet result in a file with 16 bits, which older versions make.
+/// Where depths meet, the highest counts.
 pub struct Depths<'a> {
+    /// For a file to write: what came through such a file still gets the depth of its source, as its values are no
+    /// longer those of its 16 bits. In a linear image they would be too coarse at the dark end.
+    write: bool,
     memo: HashMap<(*const Doc, NodeId), Option<&'static str>>,
     file: &'a dyn Fn(&Path) -> Option<&'static str>,
 }
 
 impl<'a> Depths<'a> {
     pub fn new(file: &'a dyn Fn(&Path) -> Option<&'static str>) -> Self {
-        Self { memo: HashMap::new(), file }
+        Self { write: false, memo: HashMap::new(), file }
+    }
+
+    pub fn to_write(file: &'a dyn Fn(&Path) -> Option<&'static str>) -> Self {
+        Self { write: true, ..Self::new(file) }
     }
 
     pub fn of(&mut self, doc: &Doc, id: NodeId) -> Option<&'static str> {
@@ -1797,6 +1925,10 @@ impl<'a> Depths<'a> {
         };
         let d = match n.kind {
             Kind::BitDepth => Some(["8", "16", "32F"][n.choice(0)]),
+            Kind::StarNet if !self.write => {
+                let result = n.result.as_ref().and_then(|r| (self.file)(&r.path));
+                d.into_iter().chain(result).min_by_key(|d| bits(d))
+            }
             _ => d,
         };
         self.memo.insert(at, d);
@@ -1845,11 +1977,19 @@ impl<'a> Keys<'a> {
             }
         }
         n.mix.to_bits().hash(&mut h);
+        if let Some(c) = n.lent.filter(|_| n.output() == Some(Ty::Image)) {
+            ("lent", c).hash(&mut h);
+        }
+        if n.bypass {
+            "empty".hash(&mut h);
+        }
         if let Some(r) = &n.result {
             (&r.path, (self.stat)(&r.path)).hash(&mut h);
         }
-        for i in &n.inputs {
+        for (k, i) in n.inputs.iter().enumerate() {
             i.map(|i| self.key(doc, i)).hash(&mut h);
+            // Never in a flat graph.
+            Some(n.out_of(k)).filter(|o| *o > 0).iter().for_each(|o| o.hash(&mut h));
         }
         let k = h.finish();
         self.memo.insert((std::ptr::from_ref(doc), id), k);
@@ -1995,6 +2135,7 @@ impl History {
         level.apply(&edit)?;
         level.drive();
         level.settle_dots();
+        level.settle_ends();
         level.settle_routes();
         if level.nodes.values().filter(|n| n.kind == Kind::Output).count() > 1 {
             return Err("this subgraph has an OUTPUT already".into());
@@ -2025,11 +2166,17 @@ impl History {
         *doc = next;
         self.redo.clear();
         let key = edit.gesture_key();
+        // A wire that became straight as a node was moved is a part of that move.
+        let straight = matches!(&edit, Edit::Route { turns, .. } if turns.is_empty());
+        let moved = |e: &Edit| straight && matches!(e, Edit::Move { .. } | Edit::Shift { .. });
+        let joins = |e: &Edit| key.is_some() && e.gesture_key() == key || moved(e);
         if self.joining
-            && key.is_some()
-            && let Some(last) = self.undo.last_mut().filter(|s| s.path == path && s.edit.gesture_key() == key)
+            && let Some(last) = self.undo.last_mut().filter(|s| s.path == path && joins(&s.edit))
         {
             last.patch.extend(patch);
+            if moved(&last.edit) {
+                return Ok(Ran::Joined(last.text.clone()));
+            }
             let edit = match (&last.edit, edit) {
                 (Edit::Shift { by: before, .. }, Edit::Shift { ids, by }) => Edit::Shift { ids, by: *before + by },
                 (_, e) => e,
@@ -2167,7 +2314,7 @@ mod tests {
     fn every_command_undoes_and_redoes_exactly() {
         let edits = [
             Edit::Add { kind: Kind::Blur, pos: pos2(5.0, 6.0) },
-            Edit::Connect { from: 2, to: 6, input: 1 },
+            Edit::Connect { from: 2, to: 6, input: 1, out: 0 },
             Edit::Move { id: 6, pos: pos2(50.0, 60.0) },
             Edit::Set { id: 1, param: 0, value: Value::Float(1.5) },
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.0, 0.1], [0.5, 0.7], [1.0, 1.0]]) },
@@ -2176,7 +2323,7 @@ mod tests {
             Edit::Bypass(2),
             Edit::Freeze(3),
             Edit::AddRow(4),
-            Edit::Connect { from: 1, to: 4, input: 3 },
+            Edit::Connect { from: 1, to: 4, input: 3, out: 0 },
             Edit::RemoveRow { id: 4, row: 0 },
             Edit::Duplicate(1),
             Edit::Disconnect { to: 5, input: 0 },
@@ -2337,7 +2484,7 @@ mod tests {
         assert_eq!([first, second].map(|i| d.nodes[&i].output()), [Some(Ty::Points); 2]);
         assert_eq!((d.nodes[&second].inputs[0], d.nodes[&mask].inputs[0]), (Some(first), Some(second)));
         // With an image in it, the dot no longer fits where stars must go in.
-        h.run(&mut d, Edit::Connect { from: 1, to: first, input: 0 }).unwrap();
+        h.run(&mut d, Edit::Connect { from: 1, to: first, input: 0, out: 0 }).unwrap();
         assert_eq!((d.nodes[&second].output(), d.nodes[&mask].inputs[0]), (Some(Ty::Image), None));
         // A dot before an open input takes its type.
         h.run(&mut d, Edit::Place { kind: Kind::Dot, pos: Pos2::ZERO, hook: Hook::Into(mask, 0) }).unwrap();
@@ -2380,7 +2527,7 @@ mod tests {
         let (mut d, mut h) = (Doc::starter(), History::default());
         let first = dot_on(&mut d, &mut h, 1, 2, 0);
         let shared = dot_on(&mut d, &mut h, first, 2, 0);
-        run(&mut d, &mut h, Edit::Connect { from: shared, to: 3, input: 0 });
+        run(&mut d, &mut h, Edit::Connect { from: shared, to: 3, input: 0, out: 0 });
         run(&mut d, &mut h, Edit::Delete(2));
         assert_eq!(
             (dots(&d), d.nodes[&3].inputs[0], &d.nodes[&4].inputs[..2]),
@@ -2392,9 +2539,9 @@ mod tests {
 
         // A mask behind a dot, and several nodes at once.
         let (mut d, mut h) = (Doc::starter(), History::default());
-        run(&mut d, &mut h, Edit::Place { kind: Kind::Luma, pos: pos2(400.0, 500.0), hook: Hook::From(0) });
+        run(&mut d, &mut h, Edit::Place { kind: Kind::Luma, pos: pos2(400.0, 500.0), hook: Hook::From(0, 0) });
         let luma = d.last_added().unwrap();
-        run(&mut d, &mut h, Edit::Connect { from: luma, to: 4, input: 2 });
+        run(&mut d, &mut h, Edit::Connect { from: luma, to: 4, input: 2, out: 0 });
         dot_on(&mut d, &mut h, luma, 4, 2);
         dot_on(&mut d, &mut h, 2, 3, 0);
         run(&mut d, &mut h, Edit::DeleteAll(vec![3, 4]));
@@ -2484,21 +2631,21 @@ mod tests {
         assert_eq!((d.nodes[&6].inputs[0], d.nodes[&2].inputs[0]), (Some(1), Some(6)));
         assert_eq!((d.viewed, d.nodes[&6].pos), (Some(6), pos));
         // A branch leaves the other wires alone; a mask goes into the socket for masks.
-        run(&mut d, &mut h, place(Kind::Levels, Hook::From(1)));
+        run(&mut d, &mut h, place(Kind::Levels, Hook::From(1, 0)));
         assert_eq!((d.nodes[&7].inputs[0], d.nodes[&6].inputs[0]), (Some(1), Some(1)));
-        run(&mut d, &mut h, place(Kind::Luma, Hook::From(0)));
-        run(&mut d, &mut h, place(Kind::Levels, Hook::From(8)));
+        run(&mut d, &mut h, place(Kind::Luma, Hook::From(0, 0)));
+        run(&mut d, &mut h, place(Kind::Levels, Hook::From(8, 0)));
         assert_eq!(d.nodes[&9].inputs, [None, Some(8)]);
         run(&mut d, &mut h, place(Kind::Luma, Hook::Into(4, 2)));
         assert_eq!(d.nodes[&4].inputs[2], Some(10));
-        assert!(h.run(&mut d, place(Kind::Read, Hook::From(1))).is_err());
+        assert!(h.run(&mut d, place(Kind::Read, Hook::From(1, 0))).is_err());
         assert!(h.run(&mut d, place(Kind::Write, Hook::Into(4, 2))).is_err());
         // The view goes along in the same step.
         assert!(!d.has_image(10) && !d.has_image(7), "the Read has no file");
         let file = Edit::Set { id: 0, param: 0, value: Value::Path("a.tif".into()) };
         run(&mut d, &mut h, file);
         assert!(!d.has_image(10) && !d.has_image(9) && d.has_image(7));
-        run(&mut d, &mut h, place(Kind::Blur, Hook::From(7)));
+        run(&mut d, &mut h, place(Kind::Blur, Hook::From(7, 0)));
         h.view_too(&mut d, &[], 11);
         assert_eq!(d.viewed, Some(11));
         h.undo(&mut d);
@@ -2551,6 +2698,22 @@ mod tests {
             assert_eq!((of(&d, round), written(of(&d, round))), (Some(want), want));
         }
         assert_eq!(written(None), "32F");
+        // StarNet keeps the depth. A result with 16 bits, from an older version, shows them, and so does what
+        // follows. The file that is written has room for more.
+        let net = d.add(Kind::StarNet, Pos2::ZERO);
+        let after = d.add(Kind::Exposure, Pos2::ZERO);
+        d.node_mut(after).unwrap().inputs[0] = Some(net);
+        for (from, shown, wrote) in [(other, "16", "32F"), (0, "16", "16")] {
+            d.node_mut(net).unwrap().inputs[0] = Some(from);
+            for (result, shown) in [(None, wrote), (Some("b"), wrote), (Some("a"), shown)] {
+                d.node_mut(net).unwrap().result = result.map(|p| Baked { path: p.into(), key: 0 });
+                assert_eq!([net, after].map(|i| of(&d, i)), [Some(shown); 2]);
+            }
+            assert_eq!(Depths::to_write(&file).of(&d, after), Some(wrote));
+        }
+        (d.node_mut(round).unwrap().inputs[0], d.node_mut(round).unwrap().params[0]) = (Some(0), Value::Choice(0));
+        d.node_mut(net).unwrap().inputs[0] = Some(round);
+        assert_eq!(of(&d, net), Some("8"), "it adds nothing");
     }
 
     #[test]
@@ -2620,14 +2783,14 @@ mod tests {
         assert_eq!(d.nodes[&1].inputs[0], Some(0), "the image still goes to Exposure");
         run(&mut d, &mut h, Edit::Insert { kind: Kind::StarMask, after: 6 });
         for e in [
-            Edit::Connect { from: 6, to: 1, input: 0 }, // stars are no image
-            Edit::Connect { from: 0, to: 7, input: 0 }, // and the other way round
+            Edit::Connect { from: 6, to: 1, input: 0, out: 0 }, // stars are no image
+            Edit::Connect { from: 0, to: 7, input: 0, out: 0 }, // and the other way round
             Edit::Bypass(6),
             Edit::Bypass(7),
         ] {
             assert!(h.run(&mut d, e.clone()).is_err(), "{e:?} was accepted");
         }
-        run(&mut d, &mut h, Edit::Connect { from: 7, to: 1, input: 1 });
+        run(&mut d, &mut h, Edit::Connect { from: 7, to: 1, input: 1, out: 0 });
         run(&mut d, &mut h, Edit::Delete(6));
         assert_eq!(d.nodes[&7].inputs[0], None, "an image cannot replace the stars");
     }
@@ -2680,10 +2843,10 @@ mod tests {
         let (mut d, mut h) = (Doc::starter(), History::default());
         let before = d.clone();
         for e in [
-            Edit::Connect { from: 4, to: 1, input: 0 }, // loop
-            Edit::Connect { from: 1, to: 1, input: 1 }, // onto itself
-            Edit::Connect { from: 5, to: 1, input: 0 }, // Write has no output
-            Edit::Connect { from: 0, to: 1, input: 7 },
+            Edit::Connect { from: 4, to: 1, input: 0, out: 0 }, // loop
+            Edit::Connect { from: 1, to: 1, input: 1, out: 0 }, // onto itself
+            Edit::Connect { from: 5, to: 1, input: 0, out: 0 }, // Write has no output
+            Edit::Connect { from: 0, to: 1, input: 7, out: 0 },
             Edit::Set { id: 1, param: 0, value: Value::Float(f32::NAN) },
             Edit::Set { id: 1, param: 0, value: Value::Choice(0) },
             Edit::Set { id: 2, param: 1, value: Value::Curve(vec![[0.5, 0.0], [0.5, 1.0]]) },
@@ -2763,6 +2926,37 @@ mod tests {
     }
 
     #[test]
+    fn turns_stay_where_they_are_when_a_node_moves() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Route { to: 4, input: 1, turns: vec![50.0, 90.0, 70.0, 20.0, -24.0] }).unwrap();
+        let before = d.clone();
+        let at = |d: &Doc| {
+            let (r, p) = (&d.nodes[&4].routes[&1].1, d.nodes[&3].pos);
+            [p.y + r[1], p.x + r[2], p.y + r[3]]
+        };
+        let to = d.nodes[&3].pos + vec2(36.0, 200.0);
+        h.run(&mut d, Edit::Move { id: 3, pos: to }).unwrap();
+        assert_eq!(at(&d), at(&before));
+        assert_eq!(d.nodes[&4].routes[&1].1[0], 50.0, "the turn right after the node goes along");
+        h.end_gesture();
+        h.run(&mut d, Edit::Shift { ids: vec![4], by: vec2(0.0, 72.0) }).unwrap();
+        assert_eq!(at(&d), at(&before));
+        h.end_gesture();
+        let turns = d.nodes[&4].routes.clone();
+        h.run(&mut d, Edit::Shift { ids: vec![3, 4], by: vec2(36.0, 72.0) }).unwrap();
+        assert_eq!(d.nodes[&4].routes, turns, "both ends take the wire along");
+        (0..3).for_each(|_| _ = h.undo(&mut d));
+        assert_eq!(d.nodes, before.nodes);
+        // A wire that becomes straight in a move comes back with it.
+        h.end_gesture();
+        h.run(&mut d, Edit::Move { id: 3, pos: to }).unwrap();
+        h.run(&mut d, Edit::Route { to: 4, input: 1, turns: vec![] }).unwrap();
+        assert!(d.nodes[&4].routes.is_empty());
+        h.undo(&mut d);
+        assert_eq!(d.nodes, before.nodes);
+    }
+
+    #[test]
     fn turns_stay_with_their_wire() {
         let (mut d, mut h) = (Doc::starter(), History::default());
         let turn = |turns: Vec<f32>| Edit::Route { to: 4, input: 1, turns };
@@ -2774,11 +2968,72 @@ mod tests {
         copy.apply(&Edit::Paste { from: Arc::new(d.clone()), at: pos2(0.0, 900.0), hook: None }).unwrap();
         let (id, n) = copy.nodes.iter().rfind(|(_, n)| n.kind == Kind::Blend).unwrap();
         assert!(*id != 4 && n.routes[&1].0 == n.inputs[1].unwrap(), "a copy has the turns too");
-        h.run(&mut d, Edit::Connect { from: 1, to: 4, input: 1 }).unwrap();
+        h.run(&mut d, Edit::Connect { from: 1, to: 4, input: 1, out: 0 }).unwrap();
         assert!(d.nodes[&4].routes.is_empty(), "another wire takes its own way");
         h.undo(&mut d);
         assert_eq!(d.nodes[&4].routes.len(), 1);
         h.run(&mut d, turn(vec![])).unwrap();
         assert!(d.nodes[&4].routes.is_empty());
+    }
+
+    #[test]
+    fn a_reel_has_an_open_input_and_keeps_its_steps() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Add { kind: Kind::Exposure, pos: pos2(0.0, 900.0) }).unwrap();
+        let exposure = d.last_added().unwrap();
+        let read = *d.nodes.iter().find(|(_, n)| n.kind == Kind::Read).unwrap().0;
+        h.run(&mut d, Edit::Add { kind: Kind::Reel, pos: pos2(900.0, 900.0) }).unwrap();
+        let id = d.last_added().unwrap();
+        let wire = |from, input| Edit::Connect { from, to: id, input, out: 0 };
+        let inputs = |d: &Doc| d.nodes[&id].inputs.clone();
+        assert_eq!(inputs(&d), [None]);
+        h.run(&mut d, Edit::Connect { from: read, to: exposure, input: 0, out: 0 }).unwrap();
+        h.run(&mut d, wire(read, 0)).unwrap();
+        h.run(&mut d, wire(exposure, 1)).unwrap();
+        assert_eq!(inputs(&d), [Some(read), Some(exposure), None]);
+        assert!(h.run(&mut d, wire(read, 3)).is_err());
+        // A project keeps it.
+        let there = crate::application::graph::project::copy(&d, &d.nodes.keys().copied().collect::<Vec<_>>());
+        let back = crate::application::graph::project::read_copy(&there).unwrap().unwrap();
+        assert_eq!(inputs(&back), inputs(&d));
+
+        // A new node goes into the chain, and the reel still shows what it did.
+        h.run(&mut d, Edit::Insert { kind: Kind::Invert, after: exposure }).unwrap();
+        assert_eq!(inputs(&d), [Some(read), Some(exposure), None]);
+        // A step that is gone leaves its place open, and does not become the one before.
+        let mut e = d.clone();
+        h.run(&mut e, Edit::Delete(exposure)).unwrap();
+        assert_eq!(inputs(&e), [Some(read), None]);
+        h.run(&mut d, Edit::Disconnect { to: id, input: 0 }).unwrap();
+        assert_eq!(inputs(&d), [None, Some(exposure), None]);
+
+        // No more than it takes.
+        for k in 0..crate::nodes::io::reel::MOST {
+            h.run(&mut d, wire(read, k)).unwrap();
+        }
+        assert_eq!(inputs(&d), vec![Some(read); 16]);
+        assert!(h.run(&mut d, wire(read, 16)).is_err());
+
+        // A subgraph takes it along, or takes the steps away from it.
+        let g = d.clone().group(&[read, exposure]);
+        assert!(g.is_ok());
+        let mut e = d.clone();
+        let g = e.group(&[read, exposure, id]).unwrap();
+        assert!(e.nodes[&g].group.as_ref().unwrap().doc.nodes[&id].inputs[0] == Some(read));
+    }
+
+    #[test]
+    fn a_reel_changes_no_pixels() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        let exposure = d.add(Kind::Exposure, pos2(0.0, 900.0));
+        let plate = d.add(Kind::Constant, pos2(0.0, 1200.0));
+        d.node_mut(exposure).unwrap().inputs = vec![Some(0), Some(plate)];
+        let read = *d.nodes.iter().find(|(_, n)| n.kind == Kind::Read).unwrap().0;
+        d.node_mut(exposure).unwrap().inputs[0] = Some(read);
+        let was = Keys::of(&d.flat().0, exposure);
+        h.run(&mut d, Edit::Add { kind: Kind::Reel, pos: pos2(900.0, 900.0) }).unwrap();
+        let id = d.last_added().unwrap();
+        h.run(&mut d, Edit::Connect { from: plate, to: id, input: 0, out: 0 }).unwrap();
+        assert_eq!(Keys::of(&d.flat().0, exposure), was);
     }
 }

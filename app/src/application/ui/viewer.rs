@@ -42,6 +42,8 @@ pub enum Mode {
 pub struct Stretch {
     pub mode: Mode,
     pub lo: f32,
+    /// The midtones, which only autostretch changes.
+    pub mid: f32,
     pub hi: f32,
     /// Statistics the stretch was set from. They stay put while parameters change, so an edit shows.
     pub stats: Vec<Stats>,
@@ -74,7 +76,7 @@ fn average(stats: &[Stats]) -> Stats {
 
 impl Stretch {
     pub fn start() -> Self {
-        Self { mode: Mode::Linear, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2], normalized: false }
+        Self { mode: Mode::Linear, lo: 0.0, mid: 0.5, hi: 1.0, stats: vec![], masks: [false; 2], normalized: false }
     }
 
     /// Whether autostretch is on and has something to do.
@@ -85,42 +87,33 @@ impl Stretch {
     /// An image with these numbers is nearly black as it is shown.
     pub fn dark(&self, stats: &[Stats]) -> bool {
         self.mode == Mode::Linear && !self.masks[0] && !stats.is_empty() && {
-            let all = average(stats);
-            (all.median - self.lo) / (self.hi - self.lo).max(1e-6) < 0.03
+            Self::shade([self.lo, self.hi, self.params()[2][0]], average(stats).median) < 0.03
         }
     }
 
-    /// Sets LO and HI to the mode's starting values for this image.
+    /// Sets LO, MID and HI to the mode's starting values for this image.
     pub fn reset(&mut self, stats: &[Stats]) {
         self.stats = stats.to_vec();
-        [self.lo, self.hi] = self.defaults();
+        [self.lo, self.mid, self.hi] = self.defaults();
     }
 
-    /// Brings HI down to an image that has become darker, unless somebody has set LO or HI by hand.
-    pub fn lower(&mut self, stats: &[Stats]) {
-        let untouched = [self.lo, self.hi] == self.defaults();
-        let new = Self { stats: stats.to_vec(), ..*self };
-        if untouched && new.defaults()[1] < self.hi {
-            self.reset(stats);
-        }
-    }
-
-    /// What LO and HI start with.
-    pub fn defaults(&self) -> [f32; 2] {
-        if self.stats.is_empty() {
-            return [0.0, 1.0];
+    /// What LO, MID and HI start with, which is all that autostretch does. They go from 0 to 1 for every image,
+    /// and what is above 1 shows as white.
+    pub fn defaults(&self) -> [f32; 3] {
+        if !self.auto() || self.stats.is_empty() {
+            return [0.0, 0.5, 1.0];
         }
         let all = average(&self.stats);
-        let lo = if self.auto() { black_point(&all) } else { 0.0 };
-        [lo, all.max.max(1.0)]
+        let lo = black_point(&all).min(1.0);
+        let x = ((all.median - lo) / (1.0 - lo).max(1e-7)).clamp(1e-5, 1.0);
+        [lo, mtf(TARGET, x), 1.0]
     }
 
-    /// Shadows, midtones and highlights of a node that shows what the view shows now.
+    /// Shadows, midtones and highlights of an MTF node that shows what the view shows now.
     /// A node has one curve for all channels.
     pub fn as_node(&self) -> [f32; 3] {
-        let one = Self { hi: self.hi.min(1.0), stats: self.stats.clone(), ..*self };
-        let [lo, hi, mid] = one.params();
-        [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0]]
+        let [lo, hi, mid] = self.params();
+        [lo[0].clamp(0.0, 1.0), mid[0].clamp(1e-4, 0.9999), hi[0].clamp(0.0, 1.0)]
     }
 
     /// Lower end, upper end and midtones of what the view does to an image, or nothing if it is a mask.
@@ -136,14 +129,7 @@ impl Stretch {
 
     /// [lo, hi, midtones] for the shader. All channels get the same, so colors stay.
     fn params(&self) -> [[f32; 4]; 3] {
-        let stats = if self.stats.is_empty() { &[Stats::default()][..] } else { &self.stats };
-        let all = average(stats);
-        let mut mid = 0.5;
-        if self.auto() {
-            let x = ((all.median - self.lo) / (self.hi - self.lo).max(1e-7)).clamp(1e-5, 1.0);
-            mid = mtf(TARGET, x).clamp(1e-5, 1.0 - 1e-5);
-        }
-        [[self.lo; 4], [self.hi; 4], [mid; 4]]
+        [[self.lo; 4], [self.hi; 4], [self.mid.clamp(1e-5, 1.0 - 1e-5); 4]]
     }
 }
 
@@ -882,25 +868,24 @@ mod tests {
     }
 
     #[test]
-    fn the_range_comes_down_after_a_bypass_unless_it_was_set_by_hand() {
-        let up_to = |max| [Stats { median: 0.2, madn: 0.1, max }];
-        let mut s = Stretch::start();
-        s.reset(&up_to(4.0));
-        s.lower(&up_to(6.0));
-        assert_eq!(s.hi, 4.0, "a brighter image shows as brighter");
-        s.lower(&up_to(1.0));
-        assert_eq!(s.hi, 1.0);
-        s.reset(&up_to(4.0));
-        s.hi = 3.0;
-        s.lower(&up_to(1.0));
-        assert_eq!(s.hi, 3.0);
+    fn white_is_1_for_every_image() {
+        for (mode, normalized) in [(Mode::Linear, false), (Mode::Linear, true), (Mode::Autostretch, true)] {
+            for max in [0.3, 1.0, 2.5] {
+                let mut s = Stretch { mode, normalized, lo: 0.1, mid: 0.2, hi: 0.4, ..Stretch::start() };
+                s.reset(&[Stats { median: 0.2, madn: 0.01, max }]);
+                assert_eq!([s.lo, s.mid, s.hi], [0.0, 0.5, 1.0]);
+            }
+        }
+        let mut s = Stretch { mode: Mode::Autostretch, ..Stretch::start() };
+        s.reset(&[Stats { median: 0.2, madn: 0.01, max: 2.5 }]);
+        assert_eq!([s.lo, s.hi], [0.2 - SHADOW_CLIP * 0.01, 1.0]);
+        assert!((Stretch::shade(s.curve().unwrap(), 0.2) - TARGET).abs() < 1e-3);
     }
 
     #[test]
     fn the_node_shows_what_the_view_shows() {
         let stats = [Stats { median: 0.012, madn: 0.0009, max: 1.0 }];
-        let mut s =
-            Stretch { mode: Mode::Autostretch, lo: 0.0, hi: 1.0, stats: vec![], masks: [false; 2], normalized: false };
+        let mut s = Stretch { mode: Mode::Autostretch, ..Stretch::start() };
         s.reset(&stats);
         let [shadows, midtones, highlights] = s.as_node().map(f64::from);
         let node = crate::application::math::Mtf { shadows, midtones, highlights };
@@ -939,8 +924,7 @@ mod tests {
     #[test]
     fn linear_is_the_identity() {
         let stats = [Stats { median: 0.1, madn: 0.01, max: 0.7 }];
-        let mut s =
-            Stretch { mode: Mode::Linear, lo: 0.3, hi: 0.4, stats: vec![], masks: [false; 2], normalized: false };
+        let mut s = Stretch { lo: 0.3, hi: 0.4, ..Stretch::start() };
         s.reset(&stats);
         let [lo, hi, mid] = s.params();
         assert_eq!((lo[0], hi[0], mid[0]), (0.0, 1.0, 0.5));

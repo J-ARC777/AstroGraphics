@@ -23,14 +23,12 @@ impl Op {
     }
 }
 
-/// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
-fn histogram(tops: impl Iterator<Item = f32>, all: &[f32]) -> Histogram {
-    let top = tops.fold(1.0f32, f32::max);
+fn histogram(all: &[f32]) -> Histogram {
     let mut bins = vec![0u32; 256];
     for v in all.iter().filter(|v| v.is_finite()) {
-        bins[((v / top * 256.0).max(0.0) as usize).min(255)] += 1;
+        bins[((v * 256.0).max(0.0) as usize).min(255)] += 1;
     }
-    Histogram { bins, top }
+    Histogram { bins }
 }
 
 /// The halvings after which an image is small enough for a histogram. A thousand pixels say enough.
@@ -38,6 +36,7 @@ pub(super) fn small_level(size: [u32; 2]) -> u32 {
     (0..6).find(|l| size[0].max(size[1]) >> l <= 1280).unwrap_or(6)
 }
 
+/// Whether a node is nothing but pixel ops, so that it can share a pass with its neighbors.
 pub(super) fn in_runs(kind: Kind) -> bool {
     matches!(kind.spec().work, Work::Pixel(_) | Work::Layers(..) | Work::StarNet(_))
 }
@@ -424,8 +423,10 @@ impl<'a> Cooker<'a> {
     }
 
     /// A look at all of a node's input, at the current size.
-    pub(super) fn measure(&mut self, doc: &Doc, input: NodeId, id: NodeId) -> Cook<Arc<Measured>> {
+    pub(super) fn measure(&mut self, doc: &Doc, input: NodeId, id: NodeId, layers: bool) -> Cook<Arc<Measured>> {
         let key = at_level(self.keys.key(doc, input), self.level);
+        // With the layers it is another measurement.
+        let key = if layers { key ^ 0x9e37_79b9_7f4a_7c15 } else { key };
         if let Some(m) = kept(&self.shared.found.lock().unwrap().measured, key) {
             return Ok(m);
         }
@@ -443,15 +444,34 @@ impl<'a> Cooker<'a> {
             self.run(id, &kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], reads)?;
             found.push(out);
         }
+        let tiles = if layers { Some(self.tiles(id, &src)?) } else { None };
         self.hold([src]);
         let planes = found.iter().map(|i| self.read_back(id, i)).collect::<Cook<Vec<_>>>()?;
         let Ok([small, some, rest]) = <[Planes; 3]>::try_from(planes) else { unreachable!("three looks") };
         let middle = |p: Planes| p.data.into_iter().map(|mut v| median(&mut v)).collect::<Vec<f32>>();
         // The middle of the sizes of a bell curve is 0.6745 of its width.
         let noise = middle(rest).iter().map(|v| v / 0.6745 / kernels::LAYER_NOISE[0]).collect();
-        let m = Arc::new(Measured { median: middle(some), noise, small });
+        let layers = match tiles {
+            Some((img, part)) => crate::application::engine::layers::noise(&self.read_back(id, &img)?, part),
+            None => vec![],
+        };
+        let m = Arc::new(Measured { median: middle(some), noise, layers, small });
         keep(&mut self.shared.found.lock().unwrap().measured, key, m.clone(), 8);
         Ok(m)
+    }
+
+    /// Some parts of an image side by side, and their size.
+    fn tiles(&mut self, id: NodeId, src: &Arc<Img>) -> Cook<(Arc<Img>, [u32; 2])> {
+        const TILE: u32 = 512;
+        let part = src.size.map(|v| v.min(TILE));
+        let [across, down] = [src.size[0].div_ceil(TILE).min(4), src.size[1].div_ceil(TILE).min(3)];
+        let (size, c) = ([part[0] * across, part[1] * down], src.channels);
+        let out = self.image(id, size, size, 0, c, Area::ALL)?;
+        let host = Host { channels: c, src_channels: c, size, ..Default::default() };
+        let kernel = self.shared.gpu.kernel(&kernels::TILES);
+        let args = [part[0], part[1], across, down].map(|v| v as f32);
+        self.run(id, &kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], c as f32)?;
+        Ok((out, part))
     }
 
     pub(super) fn cook_part(&mut self, doc: &Doc, id: NodeId, area: Area) -> Cook<Arc<Img>> {
@@ -491,7 +511,12 @@ impl<'a> Cooker<'a> {
 
         let fail = |id, text: &str| Err(Fail::Node(id, text.into()));
         let (doc, first, top) = members[0];
-        let Some(input) = top.inputs[0] else { return fail(first, "the first input is not connected") };
+        let Some(input) = top.inputs[0] else {
+            let free = top.kind.spec().free;
+            let text =
+                if free { "there is no image yet to take the size from" } else { "the first input is not connected" };
+            return fail(first, text);
+        };
         let mut need = area.grow([self.reach(node); 2]);
         let mut warp = None;
         if let Work::Geometry(f) = work {
@@ -503,8 +528,9 @@ impl<'a> Cooker<'a> {
             need = part;
             warp = Some((args, full, to));
         }
-        let looks = matches!(work, Work::Measured(..)) || self.passes(node, [1; 2], None).is_some_and(|c| c.noise);
-        let measured = if looks { Some(self.measure(doc, input, id)?) } else { None };
+        let chain = self.passes(node, [1; 2], None).unwrap_or_default();
+        let looks = matches!(work, Work::Measured(..)) || chain.noise;
+        let measured = if looks { Some(self.measure(doc, input, id, chain.layers)?) } else { None };
         let src = self.cook_part(doc, input, need)?;
         if top.sockets()[0] == Ty::Mask && src.channels != 1 {
             return fail(first, "a mask must be a mono image");
@@ -546,6 +572,7 @@ impl<'a> Cooker<'a> {
             }
             Work::Drawn(draw) => {
                 let stars = self.stars(doc, input)?;
+                let draw = if node.bypass { |_: &_, _: &_, [w, h]: [usize; 2], _| vec![0.0; w * h] } else { draw };
                 alone(self.drawn(id, draw, node, &src, &stars, area)?)
             }
             _ => unreachable!("makes no image"),
@@ -1143,14 +1170,14 @@ impl<'a> Cooker<'a> {
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         });
         stats.iter_mut().zip(top).for_each(|(s, t)| s.max = t);
-        let histogram = histogram(stats.iter().map(|s| s.max), &all);
+        let histogram = histogram(&all);
         Ok(Summary { stats, histogram, small: small(&all, size) })
     }
 
     /// Only what the scopes show, for a drag.
     pub(super) fn histogram(&mut self, img: &Arc<Img>) -> Cook<(Histogram, Arc<Small>)> {
-        let (top, all, size) = self.samples(img)?;
-        Ok((histogram(top.into_iter().take(img.channels as usize), &all), small(&all, size)))
+        let (_, all, size) = self.samples(img)?;
+        Ok((histogram(&all), small(&all, size)))
     }
 
     pub(super) fn plot(&mut self, doc: &Doc, id: NodeId) -> Cook<Plot> {
@@ -1187,14 +1214,25 @@ impl<'a> Cooker<'a> {
     /// A picture for the filmstrip, from a cook at a small size.
     pub(super) fn thumb(&mut self, doc: &Doc, id: NodeId, linear: Option<bool>) -> Cook<egui::ColorImage> {
         const SIDE: u32 = crate::application::thumbs::SIDE;
+        let all = self.cook_at(doc, id, &|most| (0..6).find(|l| most >> l <= 2 * SIDE).unwrap_or(6))?.shrunk(SIDE);
+        Ok(crate::application::ui::viewer::picture(&all.data, all.size, linear))
+    }
+
+    /// The image of a node with its longer side this long, or smaller if it is, cooked at about that size.
+    pub(super) fn small(&mut self, doc: &Doc, id: NodeId, side: u32) -> Cook<Planes> {
+        let level = |most: u32| (0..=6).rev().find(|l| most >> l >= side).unwrap_or(0);
+        Ok(self.cook_at(doc, id, &level)?.fitted(side))
+    }
+
+    /// The image of a node at the level that is chosen for its longer side.
+    fn cook_at(&mut self, doc: &Doc, id: NodeId, level: &dyn Fn(u32) -> u32) -> Cook<Planes> {
         let size = self.size(doc, id)?;
-        self.level = (0..6).find(|l| size[0].max(size[1]) >> l <= 2 * SIDE).unwrap_or(6);
+        self.level = level(size[0].max(size[1]));
         self.timed = false;
         self.count(doc, &[id]);
         let img = self.cook_part(doc, id, Area::ALL)?;
         self.flush(1)?;
-        let all = self.read_back(id, &img)?.shrunk(SIDE);
-        Ok(crate::application::ui::viewer::picture(&all.data, all.size, linear))
+        self.read_back(id, &img)
     }
 
     /// The largest value of each channel, and an even sample of the pixels with its width and height.

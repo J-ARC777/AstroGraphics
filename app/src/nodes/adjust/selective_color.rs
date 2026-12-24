@@ -22,10 +22,10 @@ const GROUPS: [&str; 9] = ["reds", "yellows", "greens", "cyans", "blues", "magen
 macro_rules! params {
     ($($g:literal)*) => {
         const PARAMS: &[Param] = &[$(
-            float(concat!($g, "_cyan"), -1.0, 1.0, 0.0, 2),
-            float(concat!($g, "_magenta"), -1.0, 1.0, 0.0, 2),
-            float(concat!($g, "_yellow"), -1.0, 1.0, 0.0, 2),
-            float(concat!($g, "_black"), -1.0, 1.0, 0.0, 2),
+            float(concat!($g, "_cyan"), -1.0, 1.0, 0.0, 2).ends(0xd06a5e, 0x5eb0b8),
+            float(concat!($g, "_magenta"), -1.0, 1.0, 0.0, 2).ends(0x6fae6a, 0xc070b8),
+            float(concat!($g, "_yellow"), -1.0, 1.0, 0.0, 2).ends(0x6c93d8, 0xc8b450),
+            float(concat!($g, "_black"), -1.0, 1.0, 0.0, 2).ends(0xd8d8d8, 0x101010),
         )*];
     };
 }

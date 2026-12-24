@@ -43,12 +43,16 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
+/// The font of the app, in some weight.
+pub fn roboto(weight: f32) -> FontData {
+    FontData::from_static(include_bytes!("../../../assets/RobotoMono.ttf"))
+        .tweak(FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() })
+}
+
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     for (name, weight) in [("regular", 400.0), ("semibold", 600.0)] {
-        let data = FontData::from_static(include_bytes!("../../../assets/RobotoMono.ttf"))
-            .tweak(FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() });
-        fonts.font_data.insert(name.into(), data.into());
+        fonts.font_data.insert(name.into(), roboto(weight).into());
     }
     let mut chains = [vec!["regular".to_owned()], vec!["semibold".to_owned()]];
     // Roboto Mono has no arrows. Borrow them from the Windows monospace font when it is there.

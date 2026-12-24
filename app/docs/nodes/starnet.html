@@ -9,17 +9,17 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-filter.html">FILTER</a></nav>
 <h1>STARNET</h1>
-<p>Supports StarNet++ CLI Integration: removes stars with StarNet++ (StarNet2), run as a separate command-line program when you press RUN. StarNet++ is not included: install it from its official site. Installed in its default folder, it is found by itself; otherwise the first RUN asks for starnet2.exe, and Edit &gt; Preferences &gt; STARNET changes it later. The image goes to StarNet as 16-bit TIFF. StarNet++ is made by Nikita Misiura; AstroGraphics is not affiliated with or endorsed by StarNet++ or its author, and StarNet++ is used under its own license, which comes with it.</p>
+<p>Supports StarNet++ CLI Integration: removes stars with StarNet++ (StarNet2), run as a separate command-line program when you press RUN. StarNet++ is not included: install it from its official site. Installed in its default folder, it is found by itself; otherwise the first RUN asks for starnet2.exe, and Edit &gt; Preferences &gt; STARNET changes it later. The image goes to StarNet and comes back as 32-bit FITS, or as 16-bit TIFF with versions that take no 32-bit files. StarNet++ is made by Nikita Misiura; AstroGraphics is not affiliated with or endorsed by StarNet++ or its author, and StarNet++ is used under its own license, which comes with it.</p>
 <dl>
 <dt>Console name</dt><dd><code>starnet</code></dd>
 <dt>In</dt><dd>image, mask (optional, where the node works)</dd>
-<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Out</dt><dd>starless and stars, each an image, with the channels of its input</dd>
 <dt>Search words</dt><dd>starless stars remove ai</dd>
 </dl>
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
 <tr><td><code>input</code></td><td>Stretched / Linear; default stretched</td></tr>
-<tr><td><code>output</code></td><td>Starless / Stars; default starless</td></tr>
+<tr><td><code>show</code></td><td>Starless / Stars; default starless<br>What the view shows of this node. Both have an output of their own, which does not depend on it.</td></tr>
 <tr><td><code>stride</code></td><td>256 / 128 / 64; default 256</td></tr>
 </table>
 <nav class="steps"><a href="gauss_blur.html">← GAUSS BLUR</a><a class="next" href="box_blur.html">BOX BLUR →</a></nav>

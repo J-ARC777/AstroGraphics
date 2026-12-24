@@ -28,6 +28,9 @@ pub enum Line {
     Recipe(String, Option<NodeId>),
     /// Saves the selected nodes under a name.
     SaveRecipe(String),
+    /// Gives a node a look, or saves its numbers as one.
+    Look(NodeId, String),
+    SaveLook(NodeId, String),
     /// Sets the selected Pixel Math node, or adds one after the selected node.
     Math(String),
 }
@@ -36,18 +39,18 @@ pub enum Line {
 const USAGE: &[&str] = &[
     "add <kind> [x y]",
     "insert <kind> <node>",
-    "place <kind> <x> <y> after | from | into <node>[:input]",
+    "place <kind> <x> <y> after | from | into <node>[.output][:input]",
     "duplicate | view | bypass | unbypass | freeze | unfreeze <node>     delete <node>…",
     "rename <node> <name>     swap <node> <kind>     frame <node>…",
     "move <node> <x> <y>     shift <node>… <dx> <dy>",
-    "shrink | expand <node>…     route <node>[:input] [x y x …]",
+    "shrink | expand <node>…",
     "merge <node>…     subgraph <node>…",
     "stretch <node> <shadows> <midtones> <highlights>",
     "unpack | unpack_as_subgraph | rerun <node>",
     "starnet <node>     result <node> <file>     starnet_program <file>",
     "set <node>.<parameter> <value>     in numbers, v is the current value: set exposure_1.exposure v + 0.5",
     "reset <node> [parameter…]",
-    "connect <node> <node>[:input]",
+    "connect <node>[.output] <node>[:input]     such as connect starnet_1.stars layer_merge_1:2",
     "bind <data node>[.part] <node>.<parameter>     unbind <node>.<parameter>",
     "disconnect <node>[:input]     splice <node> <from> <to>[:input]     place_on <type> x y <from> <to>[:input]",
     "import <image>     import \"<image>\" x y     output <node>",
@@ -55,6 +58,7 @@ const USAGE: &[&str] = &[
     "add_row <node>     remove_row <node> <row>",
     "pm \"<expression>\"     Pixel Math on the selected node",
     "recipe <name> [after <node>]     save_recipe <name>     the selected nodes",
+    "look <node> <name>     save_look <node> <name>",
     "open <file>     save <file>     export [node]     export_all [node]",
 ];
 
@@ -122,6 +126,17 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         let input: usize = input.parse().ok().filter(|i| *i > 0).ok_or_else(usage)?;
         Ok((doc.find(name)?, input - 1))
     };
+    // `starnet_1.stars` is that output of the node. Without a name it is the first.
+    let output = |s: &str| -> Result<(NodeId, usize), String> {
+        let (name, part) = match (doc.find(s), s.rsplit_once('.')) {
+            (Err(_), Some(parts)) => parts,
+            (found, _) => return Ok((found?, 0)),
+        };
+        let id = doc.find(name)?;
+        let n = &doc.nodes[&id];
+        let found = n.outputs().iter().position(|o| o.eq_ignore_ascii_case(part));
+        Ok((id, found.ok_or_else(|| format!("{} has no output \"{part}\"", n.name))?))
+    };
     let many = |words: &[&str]| -> Result<Vec<NodeId>, String> {
         if words.is_empty() { Err(usage()) } else { words.iter().map(|w| doc.find(w)).collect() }
     };
@@ -151,7 +166,10 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             count(5..=5)?;
             let hook = match words[3] {
                 "after" => Hook::After(doc.find(words[4])?),
-                "from" => Hook::From(doc.find(words[4])?),
+                "from" => {
+                    let (from, out) = output(words[4])?;
+                    Hook::From(from, out)
+                }
                 "into" => {
                     let (to, input) = socket(words[4])?;
                     Hook::Into(to, input)
@@ -210,10 +228,6 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         }
         "frame" => Edit::Frame { ids: many(&words)?, pos: middle },
         "shrink" | "expand" => Edit::Small { ids: many(&words)?, on: verb == "shrink" },
-        "route" if !words.is_empty() => {
-            let (to, input) = socket(words[0])?;
-            Edit::Route { to, input, turns: words[1..].iter().map(|w| number(w)).collect::<Result<_, _>>()? }
-        }
         "freeze" => Edit::Freeze(one()?),
         "output" => Edit::Output(one()?),
         "import" | "sequence" if !rest.is_empty() => {
@@ -239,7 +253,8 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
         "connect" => {
             count(2..=2)?;
             let (to, input) = socket(words[1])?;
-            Edit::Connect { from: doc.find(words[0])?, to, input }
+            let (from, out) = output(words[0])?;
+            Edit::Connect { from, to, input, out }
         }
         "splice" => {
             count(3..=3)?;
@@ -282,7 +297,7 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let id = doc.find(words[0])?;
             let n = &doc.nodes[&id];
             let find = |w: &&str| {
-                let found = (0..n.params.len()).find(|i| n.param_name(*i).eq_ignore_ascii_case(w));
+                let found = (0..n.params.len()).find(|i| n.param_name(*i).eq_ignore_ascii_case(today(n.kind, w)));
                 found.ok_or_else(|| format!("{} has no {w}", n.name))
             };
             Edit::Reset { id, params: words[1..].iter().map(find).collect::<Result<_, _>>()? }
@@ -294,7 +309,7 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let (mut values, words) = (vec![], words.collect::<Vec<_>>());
             for pair in words.chunks(2) {
                 let [name, v] = pair else { return Err(usage()) };
-                let found = (0..n.params.len()).find(|i| n.param(*i).name.eq_ignore_ascii_case(name));
+                let found = (0..n.params.len()).find(|i| n.param(*i).name.eq_ignore_ascii_case(today(n.kind, name)));
                 let i = found.ok_or_else(|| format!("{} has no {name}", n.name))?;
                 values.push((i, v.parse().map_err(|_| format!("{v} is not a number"))?));
             }
@@ -305,6 +320,11 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
             let after = rest.rsplit_once(" after ").and_then(|(name, node)| Some((name, doc.find(node.trim()).ok()?)));
             let (name, after) = after.map_or((rest, None), |(name, id)| (name.trim(), Some(id)));
             return Ok(Line::Recipe(unquote(name).into(), after));
+        }
+        "look" | "save_look" => {
+            let (node, name) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
+            let (id, name) = (doc.find(node)?, unquote(name.trim()).to_owned());
+            return Ok(if verb == "look" { Line::Look(id, name) } else { Line::SaveLook(id, name) });
         }
         "save_recipe" if !rest.is_empty() => return Ok(Line::SaveRecipe(unquote(rest).into())),
         "pm" if !rest.is_empty() => return Ok(Line::Math(unquote(rest).into())),
@@ -320,12 +340,25 @@ pub fn parse(doc: &Doc, line: &str, middle: Pos2) -> Result<Line, String> {
     }))
 }
 
+/// The name that a parameter has now, for one that had another before.
+fn today(kind: Kind, name: &str) -> &str {
+    let was = |old: &str| name.eq_ignore_ascii_case(old);
+    match kind {
+        // Write had one path for the folder and the name.
+        Kind::Write if was("file") => "folder",
+        Kind::Glow if was("above") => "threshold",
+        Kind::Mastering if was("split") => "split_tone",
+        _ => name,
+    }
+}
+
 /// A parameter written as `exposure_1.exposure`. `None` without a point.
 fn slot(doc: &Doc, text: &str) -> Option<Result<(NodeId, usize), String>> {
     let (node, param) = text.split_once('.')?;
     Some(doc.find(node).and_then(|id| {
         let n = &doc.nodes[&id];
         let mut all = (0..n.params.len()).chain(n.kind.has_strip().then_some(MIX));
+        let param = today(n.kind, param);
         let found = all.find(|i| n.slot_name(*i).eq_ignore_ascii_case(param));
         Ok((id, found.ok_or_else(|| format!("{} has no \"{param}\"", n.name))?))
     }))
@@ -341,8 +374,7 @@ fn set(doc: &Doc, id: NodeId, param: &str, text: &str) -> Result<Edit, String> {
             Err("mix goes from 0 to 1".into())
         };
     }
-    // Write had one path for the folder and the name. That still does.
-    let param = if n.kind == Kind::Write && param == "file" { "folder" } else { param };
+    let param = today(n.kind, param);
     let names: Vec<String> = (0..n.params.len()).map(|i| n.param_name(i)).collect();
     // `opacity` alone means row 1.
     let found = names.iter().position(|p| p == param).or_else(|| names.iter().position(|p| *p == format!("{param}1")));
@@ -369,13 +401,30 @@ mod tests {
     }
 
     #[test]
+    fn an_output_has_a_name() {
+        let mut d = Doc::starter();
+        let id = d.add(Kind::StarNet, pos2(0.0, 900.0));
+        let edit = |s: &str| parse(&d, s, pos2(0.0, 0.0));
+        let stars = Edit::Connect { from: id, to: 4, input: 1, out: 1 };
+        assert_eq!(edit("connect starnet_1.stars layer_merge_1:2"), Ok(Line::Edit(stars.clone())));
+        assert_eq!(stars.text(&d), "connect starnet_1.stars layer_merge_1:2");
+        let first = Edit::Connect { from: id, to: 4, input: 1, out: 0 };
+        assert_eq!(edit("connect starnet_1.starless layer_merge_1:2"), Ok(Line::Edit(first.clone())));
+        assert_eq!(edit("connect starnet_1 layer_merge_1:2"), Ok(Line::Edit(first)));
+        assert!(edit("connect starnet_1.moon layer_merge_1:2").unwrap_err().contains("no output"));
+        assert!(edit("connect read_file_1.stars layer_merge_1:2").is_err());
+        let place = Edit::Place { kind: Kind::Blur, pos: pos2(3.0, 4.0), hook: Hook::From(id, 1) };
+        assert_eq!(edit(&place.text(&d)), Ok(Line::Edit(place)));
+    }
+
+    #[test]
     fn the_console_text_of_every_edit_can_be_typed() {
         let d = doc();
         for e in [
             Edit::Add { kind: Kind::Blur, pos: pos2(7.0, 2000.0) },
             Edit::Insert { kind: Kind::Math, after: 1 },
             Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::After(1) },
-            Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::From(1) },
+            Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::From(1, 0) },
             Edit::Place { kind: Kind::Math, pos: pos2(3.0, -4.0), hook: Hook::Into(4, 1) },
             Edit::Delete(3),
             Edit::Duplicate(4),
@@ -393,7 +442,7 @@ mod tests {
             Edit::Reset { id: 4, params: vec![1] },
             Edit::Reset { id: 1, params: vec![] },
             Edit::SetAll { id: 1, values: vec![(0, 0.5), (1, -0.125)] },
-            Edit::Connect { from: 0, to: 4, input: 1 },
+            Edit::Connect { from: 0, to: 4, input: 1, out: 0 },
             Edit::Disconnect { to: 4, input: 1 },
             Edit::View(2),
             Edit::Bypass(2),
@@ -414,8 +463,6 @@ mod tests {
             Edit::Frame { ids: vec![1, 2], pos: pos2(7.0, 2000.0) },
             Edit::Small { ids: vec![1, 2], on: true },
             Edit::Small { ids: vec![2], on: false },
-            Edit::Route { to: 4, input: 1, turns: vec![50.0, -12.5, -24.0] },
-            Edit::Route { to: 4, input: 0, turns: vec![] },
             Edit::Unpack(1),
             Edit::Thaw(1),
             Edit::Rerun(1),
@@ -434,13 +481,31 @@ mod tests {
     }
 
     #[test]
+    fn old_names_of_parameters_work() {
+        let mut d = doc();
+        let id = d.add(Kind::Glow, pos2(0.0, 900.0));
+        for name in ["threshold", "above"] {
+            let set = Edit::Set { id, param: 2, value: Value::Float(0.3) };
+            assert_eq!(parse(&d, &format!("set glow_1.{name} 0.3"), Pos2::ZERO), Ok(Line::Edit(set)));
+            let reset = Edit::Reset { id, params: vec![2] };
+            assert_eq!(parse(&d, &format!("reset glow_1 {name}"), Pos2::ZERO), Ok(Line::Edit(reset)));
+        }
+    }
+
+    #[test]
     fn short_forms_work() {
         assert_eq!(line("UNDO"), Ok(Line::Cmd(Cmd::Undo)));
         assert_eq!(line("delete"), Ok(Line::Cmd(Cmd::Delete)));
-        assert_eq!(line("connect read_file_1 write_1"), Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0 })));
+        assert_eq!(
+            line("connect read_file_1 write_1"),
+            Ok(Line::Edit(Edit::Connect { from: 0, to: 5, input: 0, out: 0 }))
+        );
         let opacity = Edit::Set { id: 4, param: 1, value: Value::Float(0.6) };
         assert_eq!(line("set layer_merge_1.opacity v * 2"), Ok(Line::Edit(opacity)));
         assert_eq!(line("pm \"R = in2\""), Ok(Line::Math("R = in2".into())));
+        assert_eq!(line("look exposure_1 Warm Negative"), Ok(Line::Look(1, "Warm Negative".into())));
+        assert_eq!(line("save_look exposure_1 \"My sky\""), Ok(Line::SaveLook(1, "My sky".into())));
+        assert!(line("look exposure_1").is_err() && line("look nothing_1 X").is_err());
         assert_eq!(line("recipe My Look"), Ok(Line::Recipe("My Look".into(), None)));
         assert_eq!(line("recipe \"Look after dark\""), Ok(Line::Recipe("Look after dark".into(), None)));
         assert_eq!(

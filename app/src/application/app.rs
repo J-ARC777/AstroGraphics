@@ -24,8 +24,9 @@ use crate::application::graph::expr::{self, Program};
 use crate::application::graph::merge::Places;
 use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
+use crate::application::looks::Looks;
 use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT, RECIPES};
-use crate::application::metrics::{FrameClock, Latency};
+use crate::application::metrics::{FrameClock, Latency, Pace};
 use crate::application::play::{Act, Play};
 use crate::application::recipes::Shelf;
 use crate::application::settings::{Settings, TINTS, USUAL_SCALE};
@@ -115,9 +116,6 @@ pub struct App {
     /// Viewed node and its files. The view stretch is set again when these change.
     subject: (Option<NodeId>, Vec<PathBuf>),
     restretch: bool,
-    /// The bypassed nodes at the last cook. When they change, HI may have to come down again.
-    skipped: Vec<NodeId>,
-    lower: bool,
     /// What went wrong, and whether it was in an export or a StarNet run. Those stay until the next try.
     errors: HashMap<Vec<NodeId>, (String, bool)>,
     /// Key of the pixels each Write node last exported.
@@ -149,6 +147,7 @@ pub struct App {
     /// Waits for an answer about unsaved changes.
     asking: Option<Leave>,
     shelf: Shelf,
+    looks: Looks,
     naming: Option<recipes::Naming>,
     /// Whether the preferences are open.
     prefs: bool,
@@ -193,6 +192,7 @@ pub struct App {
     frame_start: Instant,
     latency: Arc<Latency>,
     clock: FrameClock,
+    pace: Pace,
     memory: Option<(f32, f32)>,
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
@@ -261,9 +261,9 @@ fn join(path: &[NodeId], id: NodeId) -> Vec<NodeId> {
 enum Pick {
     /// Into a Read File node, given by its path, or as a subgraph of its own.
     Open(Option<Vec<NodeId>>),
-    /// Where a Write node puts its files.
+    /// Where the node at this path puts its files.
     Folder {
-        node: NodeId,
+        node: Vec<NodeId>,
         then: Then,
     },
     /// The folder of a new sequence.
@@ -382,6 +382,7 @@ impl App {
             level: Doc::default(),
             live: Live::default(),
             shelf: Shelf::new(settings.recipes.clone()),
+            looks: Looks::new(settings.looks.clone()),
             settings,
             prefs: false,
             clip: Default::default(),
@@ -414,8 +415,6 @@ impl App {
             looked: None,
             subject: Default::default(),
             restretch: true,
-            skipped: vec![],
-            lower: false,
             errors: HashMap::new(),
             written: HashMap::new(),
             swept: HashMap::new(),
@@ -459,6 +458,7 @@ impl App {
             changed_at: None,
             frame_start: Instant::now(),
             clock: FrameClock::default(),
+            pace: Pace::default(),
             memory,
             memory_at: Instant::now(),
             log: vec![],
@@ -574,16 +574,21 @@ impl App {
         let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.channels);
         let (seen, mut all) = (&self.live.seen, Channels::new(&file));
         let file = |p: &std::path::Path| Some(self.files.get(p).copied()??.depth);
-        let mut each = Depths::new(&file);
-        self.depths = seen.nodes.keys().filter_map(|i| Some((*i, each.of(seen, *i)?))).collect();
+        let (mut each, mut out) = (Depths::new(&file), Depths::to_write(&file));
+        let depth = |(i, n): (&NodeId, &Arc<crate::application::graph::doc::Node>)| {
+            let depths = if n.kind == Kind::Write { &mut out } else { &mut each };
+            Some((*i, depths.of(seen, *i)?))
+        };
+        self.depths = seen.nodes.iter().filter_map(depth).collect();
         self.channels = seen.nodes.keys().filter_map(|i| Some((*i, all.of(seen, *i)?))).collect();
     }
 
     /// Reads the headers of files that are new in the graph, on another thread.
     fn look_at_files(&mut self, ctx: &egui::Context) {
         let reads = self.live.seen.nodes.values().filter(|n| n.kind.reads()).map(|n| n.path().to_path_buf());
+        let results = self.live.seen.nodes.values().filter_map(|n| Some(n.result.as_ref()?.path.clone()));
         let new = |p: &PathBuf| !p.as_os_str().is_empty() && !self.files.contains_key(p);
-        for path in reads.filter(new).collect::<std::collections::HashSet<_>>() {
+        for path in reads.chain(results).filter(new).collect::<std::collections::HashSet<_>>() {
             self.files.insert(path.clone(), None);
             self.background(ctx, move || {
                 let info = image_io::info(&path).ok();
@@ -833,27 +838,32 @@ impl App {
             Cmd::ImportSequence => self.pick_file(ctx, Pick::Sequence),
             Cmd::Image(by) => self.step_image(ctx, by as i64),
             Cmd::Export | Cmd::ExportAll => {
-                let write = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|n| n.kind == Kind::Write);
-                match selected
-                    .filter(|_| self.path.is_empty())
-                    .filter(write)
-                    .or_else(|| self.doc.nodes.keys().copied().find(write))
-                {
-                    Some(id) if cmd == Cmd::ExportAll => self.export_all(ctx, id),
-                    Some(id) => self.export(ctx, id),
-                    None => self.log("error the graph has no Write node".into(), ERROR),
+                let first = |kind| self.doc.nodes.iter().find(|(_, n)| n.kind == kind).map(|(i, _)| *i);
+                let writes = |id: &NodeId| self.level.nodes.get(id).is_some_and(|n| n.kind.writes());
+                if cmd == Cmd::ExportAll {
+                    let write = |id: &NodeId| self.path.is_empty() && self.level.nodes[id].kind == Kind::Write;
+                    match selected.filter(writes).filter(write).or_else(|| first(Kind::Write)) {
+                        Some(id) => self.export_all(ctx, id),
+                        None => self.log("error the graph has no Write node".into(), ERROR),
+                    }
+                } else {
+                    let here = selected.filter(writes).map(|id| join(&self.path, id));
+                    match here.or_else(|| first(Kind::Write).or_else(|| first(Kind::Reel)).map(|id| vec![id])) {
+                        Some(node) => self.export(ctx, node),
+                        None => self.log("error the graph has no Write node".into(), ERROR),
+                    }
                 }
             }
             Cmd::Undo => {
                 if let Some((text, path)) = self.history.undo(&mut self.doc) {
                     self.show_step(path);
-                    self.log(format!("> undo ({text})"), TEXT);
+                    self.log(format!("> undo ({})", brief(&text)), TEXT);
                 }
             }
             Cmd::Redo => {
                 if let Some((text, path)) = self.history.redo(&mut self.doc) {
                     self.show_step(path);
-                    self.log(format!("> redo ({text})"), TEXT);
+                    self.log(format!("> redo ({})", brief(&text)), TEXT);
                 }
             }
             Cmd::Copy => _ = self.copy(ctx),
@@ -923,11 +933,14 @@ impl App {
             Cmd::ApplyView => {
                 if let Some(after) = self.shown_here().filter(|_| self.shown.is_some())
                     && self.edit(Edit::Stretch { after, mtf: self.stretch.as_node() })
-                    // Or the image would be stretched twice. Where it is known to be linear, the view finds out
-                    // by itself that it no longer is.
-                    && self.linear(after) != Some(true)
                 {
-                    self.stretch.mode = Mode::Linear;
+                    // Or the image would be stretched twice. The new node can take the place of the viewed one, as
+                    // the output of a subgraph does, and then nothing else sets the sliders again.
+                    self.restretch = true;
+                    // Where the image is known to be linear, the view finds out by itself that it no longer is.
+                    if self.linear(after) != Some(true) {
+                        self.stretch.mode = Mode::Linear;
+                    }
                 }
             }
             Cmd::Add(kind) => {
@@ -1318,6 +1331,8 @@ impl App {
             Ok(Line::Run(id)) => self.run_starnet(ctx, id),
             Ok(Line::Recipe(name, after)) => self.recipe_line(ctx, &name, after),
             Ok(Line::SaveRecipe(name)) => self.save_recipe(&name),
+            Ok(Line::Look(id, name)) => self.set_look(ctx, id, &name),
+            Ok(Line::SaveLook(id, name)) => self.save_look(id, &name),
             Ok(Line::Tool(p)) => _ = self.set_starnet(p),
             Ok(Line::Math(text)) => {
                 if let Err(e) = Program::parse(&text) {
@@ -1415,8 +1430,6 @@ impl App {
                 // A mask says nothing about the stretch of the images around it.
                 if std::mem::take(&mut self.restretch) && !self.stretch.masks[0] {
                     self.stretch.reset(&s.stats);
-                } else if std::mem::take(&mut self.lower) && !self.stretch.masks[0] {
-                    self.stretch.lower(&s.stats);
                 }
                 self.summary = Some(s);
             }
@@ -1437,7 +1450,7 @@ impl App {
                 }
                 self.errors.insert(path, (text, export));
             }
-            Msg::Ran { node, path, key, cut, seconds } => {
+            Msg::Ran { node, path, key, made, seconds } => {
                 self.history.end_gesture();
                 let Some(at) = self.live.places.place.get(&node).cloned() else { return };
                 let (id, above) = at.split_last().unwrap();
@@ -1445,6 +1458,10 @@ impl App {
                     self.errors.remove(&at);
                     self.log(format!("starnet done · {seconds:.1} s"), TEXT);
                     self.took.insert(node, seconds);
+                    if let Some(why) = made.coarse {
+                        self.log(format!("warn  the image went through StarNet at 16 bits: {why}"), WARN);
+                    }
+                    let cut = made.cut;
                     if cut > 0 {
                         let text = format!("warn  {cut} values outside 0 to 1 were cut off; stretch the input less");
                         self.log(text, WARN);
@@ -1483,6 +1500,10 @@ impl App {
                     self.log(format!("write {count} images to {} · {time}", folder.display()), TEXT);
                 }
             }
+            Msg::Reeled { node, key, folder, count, seconds } => {
+                self.written.insert(node, key);
+                self.log(format!("write {count} images to {} · {seconds:.2} s", folder.display()), TEXT);
+            }
             Msg::Exported { node, key, path, seconds } => {
                 self.written.insert(node, key);
                 self.log(format!("write {} · {seconds:.2} s", path.display()), TEXT);
@@ -1492,9 +1513,13 @@ impl App {
 
     /// Asks for what the properties of the selected node show about its input.
     fn request_plot(&mut self) {
-        let node = self.graph.selected.and_then(|id| self.level.nodes.get(&id));
-        let input = node.filter(|n| n.kind.shows_input()).and_then(|n| n.inputs[0]);
-        let input = input.map(|i| self.flat_id(i)).filter(|i| self.live.seen.nodes.contains_key(i));
+        let node = self.graph.selected.and_then(|id| Some((id, self.level.nodes.get(&id)?)));
+        let input = node.filter(|(_, n)| n.kind.shows_input()).and_then(|(id, n)| match n.inputs[0] {
+            // One that works without a wire has an image in the flat graph.
+            None if n.kind.spec().free => self.live.seen.nodes.get(&self.flat_id(id))?.inputs[0],
+            from => from.map(|i| self.flat_id(i)),
+        });
+        let input = input.filter(|i| self.live.seen.nodes.contains_key(i));
         let ready = |i: &NodeId| {
             let files = sources(&self.live.seen, *i);
             !files.is_empty() && files.iter().all(|f| !f.as_os_str().is_empty())
@@ -1528,7 +1553,7 @@ impl App {
         self.request_plot();
         let Some((id, reference)) = self.target() else {
             (self.shown, self.part, self.summary, self.asked) = (None, None, None, None);
-            let empty = self.doc.nodes.values().all(|n| n.kind == Kind::Write);
+            let empty = self.doc.nodes.values().all(|n| n.kind.writes());
             self.hint = if empty { WELCOME } else { "Click V on a node to view it" }.into();
             return;
         };
@@ -1577,9 +1602,6 @@ impl App {
         let subject = (Some(id), files);
         let fresh = self.shown.is_none() || self.subject != subject;
         self.restretch |= self.subject != subject;
-        let skipped: Vec<NodeId> = flat.nodes.iter().filter(|n| n.1.bypass).map(|n| *n.0).collect();
-        self.lower |= skipped != self.skipped;
-        self.skipped = skipped;
         self.subject = subject;
         // Opening a file or another node is no slider move.
         let at = (!fresh).then_some(self.frame_start);
@@ -1619,6 +1641,15 @@ impl App {
                     None => "no folder chosen".into(),
                 };
             }
+            let steps = if n.kind == Kind::Reel { self.steps(&path) } else { vec![] };
+            if n.kind == Kind::Reel {
+                let count = steps.len();
+                detail = match n.path().file_name() {
+                    _ if n.path().as_os_str().is_empty() => "no folder chosen".into(),
+                    name => name.unwrap_or(n.path().as_os_str()).to_string_lossy().into_owned(),
+                };
+                detail = format!("{count} step{} · {detail}", if count == 1 { "" } else { "s" });
+            }
             if n.is_merged() {
                 detail = format!("BAKED · {detail}");
             }
@@ -1629,10 +1660,6 @@ impl App {
             }
             let quiet = matches!(n.kind, Kind::Dot | Kind::Frame);
             let mut tip = if quiet { String::new() } else { format!("{}\n{detail}", n.name) };
-            if let Some(c) = cooked.filter(|_| !quiet && !matches!(n.kind, Kind::Write | Kind::Input | Kind::Output)) {
-                let about = if c.shared { "about " } else { "" };
-                tip += &format!("\nlast took {about}{:.0} ms", c.ms);
-            }
             // Only what makes one wait is worth a place on the node.
             let took = self.took.get(&flat).copied().filter(|_| n.result.is_some());
             let slow = took.or(cooked.filter(|_| !n.kind.reads()).map(|c| c.ms / 1e3).filter(|s| *s >= 1.0));
@@ -1645,7 +1672,11 @@ impl App {
                     || self.swept.get(&id).is_some_and(|k| *k == sequences::without_images(&self.live.flat, id));
                 state = if current { State::Idle } else { State::Stale };
             }
-            if n.kind == Kind::StarNet && n.result.is_none() {
+            if n.kind == Kind::Reel && !steps.is_empty() && !n.path().as_os_str().is_empty() {
+                let current = self.written.get(&flat) == Some(&self.reel_key(n, &steps));
+                state = if current { State::Idle } else { State::Stale };
+            }
+            if n.kind == Kind::StarNet && n.result.is_none() && self.starnet.as_ref().is_some_and(|p| !p.float) {
                 state = State::DepthWarn;
             }
             let no_tool = n.kind == Kind::StarNet && self.starnet_sought && self.starnet.is_none();
@@ -1704,7 +1735,9 @@ impl App {
                 bound: n.binds.len(),
                 colors: n.kind.spec().only_color,
                 small: n.small,
+                outs: n.outputs(),
                 letters: n.kind == Kind::Blend,
+                grows: n.kind.spec().grows > 0,
             }
         };
         let nodes = self.level.nodes.iter().map(node).collect();
@@ -1713,7 +1746,7 @@ impl App {
             let from = n.inputs.iter().enumerate().filter_map(|(k, f)| Some((k, *index.get(&(*f)?)?)));
             from.map(move |(input, from)| {
                 let turns = n.routes.get(&input).filter(|r| n.inputs[input] == Some(r.0));
-                Wire { from, to, input, turns: turns.map_or(vec![], |r| r.1.clone()) }
+                Wire { from, to, input, out: n.out_of(input), turns: turns.map_or(vec![], |r| r.1.clone()) }
             })
         });
         let binds = self.level.nodes.iter().flat_map(|(id, n)| n.binds.iter().map(|b| (b.from, *id)));
@@ -1723,6 +1756,7 @@ impl App {
         self.graph.links = links;
         self.graph.wires = wires.collect();
         self.graph.nodes = nodes;
+        self.graph.level.clone_from(&self.path);
         self.graph.viewed = self.shown_here();
         let pin = self.pin.as_ref().and_then(|p| p.strip_prefix(self.path.as_slice()));
         self.graph.pinned = pin.and_then(|p| p.first().copied());
@@ -1938,8 +1972,15 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.changed_at.take().is_some() {
+            self.pace.moved(self.frame_start);
+        }
+        // Scripts go as fast as they can, except where they count the frames.
+        if !self.args.bench && self.play.as_ref().is_none_or(|p| p.counting()) {
+            std::thread::sleep(self.pace.rest(Instant::now()));
+        }
+        self.pace.begun(Instant::now());
         let dt = self.clock.tick();
-        self.changed_at = None;
         // Typing in one field is one step too, as a drag is. So are the clicks of a double-click.
         let (down, time) = ctx.input(|i| (i.pointer.any_down(), i.time));
         if down {
@@ -1987,7 +2028,8 @@ impl eframe::App for App {
         let window = ui.available_size();
         let right =
             self.show[1] || self.show[3] || self.show[4] || self.settings.graph_first && self.graph_only.is_none();
-        let sides = [self.show[0], right];
+        let left = self.show[0] || self.show[2] && self.settings.graph_first;
+        let sides = [left, right];
         self.sizes.follow(window);
         if sides != std::mem::replace(&mut self.sizes.sides, sides) {
             self.sizes.set = 2; // so that both fit
@@ -2053,21 +2095,26 @@ impl App {
         });
     }
 
-    /// The layout with the graph in the middle: filmstrip at the left, properties and image at the right.
+    /// The layout with the graph in the middle: filmstrip and console at the left, properties and image at the
+    /// right.
     fn around_graph(&mut self, ui: &mut Ui) {
         let plain = |fill| Frame::NONE.fill(fill);
-        if self.show[2] {
-            let range = self.sizes.range(CONSOLE);
-            Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
-                self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
-                self.console(ui);
-            });
-        }
         self.process_bar(ui);
-        if self.show[0] {
+        if self.show[0] || self.show[2] {
             let range = self.sizes.range(FILMSTRIP);
             Panel::left("left").resizable(true).size_range(range).frame(plain(PANEL)).show(ui, |ui| {
                 self.sizes.keep(ui, FILMSTRIP, ui.max_rect().width());
+                if !self.show[0] {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
+                    return self.console(ui);
+                }
+                if self.show[2] {
+                    let range = self.sizes.range(CONSOLE);
+                    Panel::bottom("console").resizable(true).size_range(range).frame(plain(BG)).show(ui, |ui| {
+                        self.sizes.keep(ui, CONSOLE, ui.max_rect().height());
+                        self.console(ui);
+                    });
+                }
                 self.filmstrip(ui);
             });
         }
@@ -2444,7 +2491,7 @@ impl App {
                 if let Some((hook, end)) = loose {
                     self.graph.fit = false; // keep the view still around the cursor
                     let output = match hook {
-                        Hook::From(id) | Hook::After(id) => self.level.nodes.get(&id).and_then(|n| n.output()),
+                        Hook::From(id, _) | Hook::After(id) => self.level.nodes.get(&id).and_then(|n| n.output()),
                         Hook::Into(..) => None,
                     };
                     let pos = Graph::at_end(kind, hook, output, end);
@@ -2462,13 +2509,13 @@ impl App {
     /// Whether an edit would put an image with colors into an input for masks.
     fn colors_a_mask(&self, edit: &Edit) -> bool {
         let (from, socket) = match edit {
-            Edit::Connect { from, to, input } => {
+            Edit::Connect { from, to, input, .. } => {
                 (from, self.level.nodes.get(to).and_then(|n| n.sockets().get(*input).copied()))
             }
             Edit::Insert { kind, after } | Edit::Place { kind, hook: Hook::After(after), .. } => {
                 (after, kind.spec().inputs.first().copied())
             }
-            Edit::Place { kind, hook: Hook::From(from), .. } => {
+            Edit::Place { kind, hook: Hook::From(from, _), .. } => {
                 let out = self.level.nodes.get(from).and_then(|n| n.output());
                 (from, out.and_then(|o| kind.takes(o)).and_then(|i| kind.spec().inputs.get(i).copied()))
             }
@@ -2476,7 +2523,11 @@ impl App {
         };
         let dot = matches!(edit, Edit::Connect { to, .. }
             if self.level.nodes.get(to).is_some_and(|n| n.kind == Kind::Dot));
-        !dot && socket == Some(Ty::Mask) && self.channels.get(&self.flat_id(*from)).is_some_and(|c| *c > 1)
+        // One that found its size by itself turns mono when it feeds masks only.
+        let turns = |n: &crate::application::graph::doc::Node| n.lent.is_some();
+        let (seen, from) = (&self.live.seen, self.flat_id(*from));
+        let mono = seen.nodes.get(&from).is_some_and(|n| turns(n)) && seen.masks_only(from) != Some(false);
+        !dot && !mono && socket == Some(Ty::Mask) && self.channels.get(&from).is_some_and(|c| *c > 1)
     }
 
     /// Asks which parameter a data node is to drive, after its wire was let go on a node.
@@ -2513,7 +2564,7 @@ impl App {
     fn fits(&self, kind: Kind, hook: Hook) -> bool {
         let node = |id: &NodeId| self.level.nodes.get(id);
         match hook {
-            Hook::From(id) | Hook::After(id) => {
+            Hook::From(id, _) | Hook::After(id) => {
                 let fits = node(&id).and_then(|n| n.output()).and_then(|o| kind.takes(o)).is_some();
                 fits && !self.colors_a_mask(&Edit::Place { kind, pos: egui::Pos2::ZERO, hook })
             }
@@ -2553,6 +2604,15 @@ fn belongs(kind: Kind, inside: bool) -> bool {
     !matches!((kind, inside), (Kind::Write, true) | (Kind::Input | Kind::Output, false))
 }
 
+/// What undo says about a step: of nodes that were moved, not where to.
+fn brief(text: &str) -> &str {
+    match text.split(' ').next() {
+        Some("move") if !text.starts_with("move wire to ") => "move",
+        Some("shift") => "move",
+        _ => text,
+    }
+}
+
 /// How a node looks before it is placed.
 fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId, usize)>) -> Ghost {
     let n = crate::application::graph::doc::Node::new(kind, kind.name().into(), pos);
@@ -2576,7 +2636,9 @@ fn ghost(kind: Kind, pos: egui::Pos2, after: Option<NodeId>, feeds: Vec<(NodeId,
         bound: 0,
         colors: false,
         small: false,
+        outs: n.outputs(),
         letters: kind == Kind::Blend,
+        grows: kind.spec().grows > 0,
         name: n.name,
     };
     Ghost { kind, node, after, feeds, now: false }

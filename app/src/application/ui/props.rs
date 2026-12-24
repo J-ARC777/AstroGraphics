@@ -5,6 +5,7 @@ use crate::application::engine::Histogram;
 use crate::application::graph::data::{MIX, parts};
 use crate::application::graph::doc::{Doc, Edit, Kind, MAX_ROWS, Node, NodeId, ParamKind, Value};
 use crate::application::graph::expr::{self, Program};
+use crate::application::looks::{self, Looks};
 use crate::application::params::{Colors, OFF_ON, Scale, in_name};
 use crate::application::spec::Behind;
 use crate::application::ui::plots;
@@ -23,16 +24,87 @@ pub enum Ask {
     Run(NodeId),
     /// Choose the StarNet program.
     Program,
+    /// Keep the numbers of a node as a look with this name, or delete that.
+    SaveLook(NodeId, String),
+    RemoveLook(NodeId, String),
+}
+
+/// The list of looks, and a row to save one or delete it.
+fn looks(ui: &mut Ui, n: &Node, id: NodeId, all: &Looks, edits: &mut Vec<Edit>) -> Option<Ask> {
+    let mut ask = None;
+    let now = all.of(n);
+    let own = |name: &str| all.saved(n.kind).iter().any(|s| s.name.to_lowercase() == name.trim().to_lowercase());
+    ui.horizontal(|ui| {
+        ui.label(quiet(format!("{:<10}", "look"))).on_hover_text("Sets all sliders below at once.");
+        let mut pick = None;
+        egui::ComboBox::from_id_salt(("look", id))
+            .width(ui.available_width().min(200.0))
+            .height(420.0)
+            .truncate()
+            .selected_text(now.unwrap_or(looks::CUSTOM))
+            .show_ui(ui, |ui| {
+                for (i, name) in all.names(n.kind).into_iter().enumerate() {
+                    if i == n.kind.spec().looks.len() {
+                        ui.separator();
+                    }
+                    if ui.selectable_label(now == Some(name), name).clicked() {
+                        pick = all.values(n, name);
+                    }
+                }
+            });
+        edits.extend(pick.map(|values| Edit::SetAll { id, values }));
+    });
+    let key = Id::unique(("look name", n.kind.name()));
+    let mut name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let old = own(&name);
+        let wrong = looks::checked(n.kind, &name).err();
+        // The buttons keep their width, so that nothing moves while one types.
+        let field = egui::TextEdit::singleline(&mut name).hint_text("new look");
+        let field = ui.add(field.desired_width((ui.available_width() - 158.0).max(60.0)));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let label = if old { "REPLACE" } else { "SAVE" };
+        let button = egui::Button::new(label).min_size(vec2(76.0, 0.0));
+        let tip = "Saves the sliders as they are, for every project.";
+        let save = ui.add_enabled(wrong.is_none(), button).on_hover_text(tip);
+        let save = if let Some(e) = wrong.as_ref() { save.on_disabled_hover_text(e) } else { save };
+        if save.clicked() || enter && wrong.is_none() {
+            ask = Some(Ask::SaveLook(id, name.trim().into()));
+            name.clear();
+        }
+        let mine = now.filter(|l| own(l));
+        let tip = "Deletes the saved look that is chosen. Nodes that have it stay as they are.";
+        if ui.add_enabled(mine.is_some(), egui::Button::new("DELETE")).on_hover_text(tip).clicked() {
+            ask = mine.map(|l| Ask::RemoveLook(id, l.into()));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(key, name));
+    ask
 }
 
 /// `behind` is what is known about the node's input.
-pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits: &mut Vec<Edit>) -> Option<Ask> {
+pub fn params(
+    ui: &mut Ui,
+    doc: &Doc,
+    id: NodeId,
+    behind: Option<&Behind>,
+    all_looks: &Looks,
+    edits: &mut Vec<Edit>,
+) -> Option<Ask> {
     let n = &doc.nodes[&id];
     let mut ask = None;
     if n.kind.has_strip() {
         Frame::NONE.stroke(Stroke::new(1.0, BORDER)).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let range = Slide { min: 0.0, max: 100.0, default: 100.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
+            let range = Slide {
+                min: 0.0,
+                max: 100.0,
+                default: 100.0,
+                decimals: 0,
+                scale: Scale::Even,
+                bar: Bar::None,
+                tip: "",
+            };
             let free = n.bound(MIX).is_none();
             let mix = |ui: &mut Ui| slider(ui, Id::unique(("mix", id)), "MIX       ", n.mix * 100.0, range);
             match ui.add_enabled_ui(free, mix).inner {
@@ -42,6 +114,9 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             mask(ui, doc, n.inputs[1]);
         });
+    }
+    if !n.kind.spec().looks.is_empty() {
+        ask = looks(ui, n, id, all_looks, edits);
     }
     if let Some(panel) = n.kind.spec().panel {
         let limit = |(i, v): (usize, f32)| match n.param(i).kind {
@@ -103,7 +178,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     }
                     Colors::Ends(a, b) => Bar::Ends(hex(a), hex(b)),
                 };
-                let mut range = Slide { min, max, default, decimals, scale, bar };
+                let mut range = Slide { min, max, default, decimals, scale, bar, tip: p.tip };
                 if let Some([min, max]) = n.limits() {
                     range = Slide { min, max, ..range };
                 }
@@ -126,7 +201,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             (ParamKind::Choice(options), Value::Choice(v)) if *options == OFF_ON => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let name = ui.label(quiet(format!("{:<10}", p.name)));
+                    if !p.tip.is_empty() {
+                        name.on_hover_text(p.tip);
+                    }
                     if toggle(ui, *v == 1, options[*v]).clicked() {
                         set(Value::Choice(1 - v));
                     }
@@ -134,7 +212,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             (ParamKind::Choice(options), Value::Choice(v)) => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let name = ui.label(quiet(format!("{:<10}", p.name)));
+                    if !p.tip.is_empty() {
+                        name.on_hover_text(p.tip);
+                    }
                     let mut pick = *v;
                     egui::ComboBox::from_id_salt((id, i))
                         .width(ui.available_width().min(150.0))
@@ -187,7 +268,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     });
             }
             (ParamKind::Numbers, Value::Expr(text)) => {
-                ui.label(quiet(format!("{:<10}", p.name)));
+                let name = ui.label(quiet(format!("{:<10}", p.name)));
+                if !p.tip.is_empty() {
+                    name.on_hover_text(p.tip);
+                }
                 let key = Id::unique(("numbers", id, i));
                 let mut now = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| text.clone());
                 let field = egui::TextEdit::multiline(&mut now).desired_rows(3).font(egui::TextStyle::Monospace);
@@ -208,7 +292,10 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
             }
             (ParamKind::Name, Value::Expr(text)) => {
                 ui.horizontal(|ui| {
-                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let name = ui.label(quiet(format!("{:<10}", p.name)));
+                    if !p.tip.is_empty() {
+                        name.on_hover_text(p.tip);
+                    }
                     let mut now = text.clone();
                     let (hint, tip) = match n.kind {
                         Kind::Sequence => (
@@ -222,6 +309,21 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
                     let field = egui::TextEdit::singleline(&mut now).hint_text(hint);
                     ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
                     now.retain(in_name);
+                    if now != *text {
+                        set(Value::Expr(now));
+                    }
+                });
+            }
+            (ParamKind::Text, Value::Expr(text)) => {
+                ui.horizontal(|ui| {
+                    ui.label(quiet(format!("{:<10}", p.name)));
+                    let mut now = text.clone();
+                    let from = i.checked_sub(crate::nodes::io::reel::TEXTS);
+                    let hint = from.and_then(|k| crate::application::reel::source_name(doc, n, k));
+                    let field = egui::TextEdit::singleline(&mut now).hint_text(hint.unwrap_or_default());
+                    let tip = "Without a text of yours, the name of the node that comes in";
+                    ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tip);
+                    now.retain(|c| c != '"' && !c.is_control());
                     if now != *text {
                         set(Value::Expr(now));
                     }
@@ -266,7 +368,7 @@ pub fn params(ui: &mut Ui, doc: &Doc, id: NodeId, behind: Option<&Behind>, edits
     if n.rows() > 0 && ui.add_enabled(n.rows() < MAX_ROWS, egui::Button::new("ADD ROW")).clicked() {
         edits.push(Edit::AddRow(id));
     }
-    if n.kind == Kind::Write && ui.button("EXPORT").clicked() {
+    if n.kind.writes() && ui.button("EXPORT").clicked() {
         ask = Some(Ask::Export(id));
     }
     ask
@@ -302,7 +404,10 @@ fn driven(ui: &mut Ui, doc: &Doc, id: NodeId, param: usize, edits: &mut Vec<Edit
     let n = &doc.nodes[&id];
     let Some((b, (p, v))) = n.bound(param).zip(n.slot(param)) else { return };
     ui.horizontal(|ui| {
-        ui.label(quiet(format!("{:<10}", p.name)));
+        let name = ui.label(quiet(format!("{:<10}", p.name)));
+        if !p.tip.is_empty() {
+            name.on_hover_text(p.tip);
+        }
         let Some(from) = doc.nodes.get(&b.from) else { return };
         let part = if parts(from.kind) > 1 { format!(" {}", from.param(b.part).name) } else { String::new() };
         let value = match (&v, &p.kind) {
@@ -439,11 +544,11 @@ fn expression(ui: &mut Ui, key: (NodeId, usize), text: &str) -> Option<String> {
 
 pub fn histogram(ui: &mut Ui, all: Option<&Histogram>) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
-    let Some(Histogram { bins, top }) = all else {
+    let Some(Histogram { bins }) = all else {
         ui.painter().text(r.left_top(), egui::Align2::LEFT_TOP, "No image", regular(13.0), QUIET);
         return;
     };
-    crate::application::ui::plots::marks(ui.painter(), r, *top, 0.0);
+    crate::application::ui::plots::marks(ui.painter(), r, 1.0, 0.0);
     // Logarithmic height: linear astro data has nearly every pixel in the first few bins.
     let log = |v: u32| (v as f32 + 1.0).ln();
     let top = log(*bins.iter().max().unwrap_or(&1)).max(1.0);
@@ -467,7 +572,7 @@ mod tests {
         let _ = ctx.run_ui(Default::default(), |ui| {
             let to = Rect::from_min_size(pos2(0.0, 0.0), vec2(room, 2000.0));
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(to));
-            params(&mut ui, doc, id, behind, &mut vec![]);
+            params(&mut ui, doc, id, behind, &Looks::new(Default::default()), &mut vec![]);
             size = ui.min_rect().size();
         });
         size

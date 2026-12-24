@@ -19,6 +19,7 @@
 <li data-words="input subgraph in"><a href="nodes/input.html">INPUT</a> <span>Inside a subgraph: brings in an image, mask or stars from outside.</span></li>
 <li data-words="output subgraph out result null"><a href="nodes/output.html">OUTPUT</a> <span>Inside a subgraph: what is wired to it comes out of the subgraph.</span></li>
 <li data-words="write save export output file jpeg quality compression lzw deflate alpha icc color profile exif metadata"><a href="nodes/write.html">WRITE</a> <span>Saves its input as TIFF, FITS, PNG or JPG in a folder when you press EXPORT.</span></li>
+<li data-words="process reel export breakdown contact sheet thumbnails steps demo small images before after tutorial label caption"><a href="nodes/process_reel_export.html">PROCESS REEL EXPORT</a> <span>Shows an edit step by step: saves a small image of every node that you wire into it when you press EXPORT.</span></li>
 <li data-words="switch select choose alternative version utility"><a href="nodes/switch.html">SWITCH</a> <span>Passes on one of its four inputs.</span></li>
 <li data-words="dot wire route reroute elbow point"><a href="nodes/dot.html">DOT</a> <span>A point that a wire goes through.</span></li>
 <li data-words="frame backdrop group box comment note color title"><a href="nodes/frame.html">FRAME</a> <span>A titled frame around nodes.</span></li>
@@ -49,6 +50,7 @@
 <li data-words="invert negative"><a href="nodes/invert.html">INVERT</a> <span>Turns the image into its negative.</span></li>
 <li data-words="gradient map tone split toning colorize duotone false color"><a href="nodes/gradient_map.html">GRADIENT MAP</a> <span>Colors the image by its brightness, from the shadow color to the highlight color.</span></li>
 <li data-words="lut cube lookup table look film grade color"><a href="nodes/lut.html">LUT</a> <span>Changes colors as a lookup table in a .cube file says, 1D or 3D, such as a film look.</span></li>
+<li data-words="image mastering look preset film emulation analog negative slide print master finish grade lift tone fade matte black white decontrast split toning"><a href="nodes/image_mastering.html">IMAGE MASTERING</a> <span>The last touch on a finished, stretched image, near the end of the graph.</span></li>
 <li data-words="background extract gradient removal light pollution dbe abe flatten"><a href="nodes/background_extract.html">BACKGROUND EXTRACT</a> <span>Fits a smooth sky to dark places in the image and takes it off.</span></li>
 <li data-words="background neutral neutralize color cast"><a href="nodes/background_neutral.html">BACKGROUND NEUTRAL</a> <span>Makes the sky grey by shifting the channels to one level.</span></li>
 <li data-words="vignette falloff edges finish"><a href="nodes/vignette.html">VIGNETTE</a> <span>Darkens or brightens the edges, also to correct a lens.</span></li>
@@ -99,9 +101,9 @@
 <ul class="nodes">
 <li data-words="banding reduction posterize steps gradient dither smooth deband"><a href="nodes/banding_reduction.html">BANDING REDUCTION</a> <span>Smooths the steps of a gradient, such as a sky after a strong stretch of 8 or 16 bit data, and adds a little dither so that they do not come back.</span></li>
 <li data-words="cosmetic correction hot pixels cold dead defect outlier clean"><a href="nodes/cosmetic_correction.html">COSMETIC CORRECTION</a> <span>Replaces hot and cold pixels with the middle of their eight neighbors, and leaves every other pixel as it is, unlike MEDIAN.</span></li>
-<li data-words="noise reduction denoise wavelet smooth luminance chroma"><a href="nodes/noise_reduction.html">NOISE REDUCTION</a> <span>Takes off noise on each scale.</span></li>
+<li data-words="noise reduction denoise wavelet smooth luminance chroma blotches mottle grain"><a href="nodes/noise_reduction.html">NOISE REDUCTION</a> <span>Takes off noise on each scale.</span></li>
 <li data-words="median despeckle cosmetic"><a href="nodes/median.html">MEDIAN</a> <span>Takes the middle value nearby.</span></li>
-<li data-words="add noise grain film dither"><a href="nodes/add_noise.html">ADD NOISE</a> <span>Adds grain.</span></li>
+<li data-words="add noise grain film dither analog texture"><a href="nodes/add_noise.html">ADD NOISE</a> <span>Adds noise or film grain.</span></li>
 </ul>
 </section>
 <section>
@@ -116,7 +118,7 @@
 <section>
 <h2><a href="nodes/group-channel.html">CHANNEL</a></h2>
 <ul class="nodes">
-<li data-words="constant solid fill color plate flat value"><a href="nodes/constant.html">CONSTANT</a> <span>One color everywhere, at the size of its input, as a plate to blend over or a mask of one value.</span></li>
+<li data-words="constant solid fill color plate flat value"><a href="nodes/constant.html">CONSTANT</a> <span>One color everywhere, as a plate to blend over or a mask of one value.</span></li>
 <li data-words="layer merge layer blend merge composite screen add multiply layers"><a href="nodes/layer_merge.html">LAYER MERGE</a> <span>Stacks layers on a base image: B lies over A, C over both.</span></li>
 <li data-words="channel extract extract split separate channel to mask"><a href="nodes/channel_extract.html">CHANNEL EXTRACT</a> <span>One channel comes out as a mono image, which can be a mask.</span></li>
 <li data-words="rgb to luminance luma grey gray average mono convert maximum"><a href="nodes/rgb_to_luminance.html">RGB TO LUMINANCE</a> <span>Makes a mono image from the brightness of a color image, with the weights you choose.</span></li>
@@ -134,7 +136,7 @@
 <li data-words="combine mask mask merge combine screen product union"><a href="nodes/combine_mask.html">COMBINE MASK</a> <span>Adds, intersects or subtracts two masks.</span></li>
 <li data-words="mask refine blur invert dilate erode levels"><a href="nodes/mask_refine.html">MASK REFINE</a> <span>Grows or shrinks, feathers, tightens and inverts a mask.</span></li>
 <li data-words="linear gradient graduated ramp"><a href="nodes/linear_gradient.html">LINEAR GRADIENT</a> <span>A mask that fades from one point to another.</span></li>
-<li data-words="radial gradient ellipse circle vignette"><a href="nodes/radial_gradient.html">RADIAL GRADIENT</a> <span>An oval mask with a soft edge.</span></li>
+<li data-words="radial gradient ellipse circle vignette rotate rotation angle"><a href="nodes/radial_gradient.html">RADIAL GRADIENT</a> <span>An oval mask with a soft edge, turned to any angle.</span></li>
 <li data-words="color range hue select"><a href="nodes/color_range.html">COLOR RANGE</a> <span>Selects pixels by their hue.</span></li>
 </ul>
 </section>

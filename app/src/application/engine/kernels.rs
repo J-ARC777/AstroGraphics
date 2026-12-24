@@ -44,6 +44,41 @@ static LAYER: Kernel = Kernel {
 }",
 };
 
+/// What is between two sizes of an image, without its noise, added to `sum`. Whether something is noise depends on how
+/// strong the layer is all around, so that a star stays whole, with what belongs to it on both sides of zero.
+static QUIET: Kernel = Kernel {
+    names: &["bright", "color", "grey", "r", "g", "b", "step"],
+    reach: |a| 2 * a[6] as u32,
+    code: "fn kernel(p: vec2u) -> vec3f {
+    var taps = array<f32, 3>(0.375, 0.25, 0.0625);
+    let noise = max(vec3f($r, $g, $b), vec3f(1e-12));
+    let last = vec2i(host.size) - 1;
+    var strong = vec2f(0.0);
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let q = vec2u(clamp(vec2i(p) + vec2i(x, y) * i32($step), vec2i(0), last));
+            let w = load_third(q) - load_extra3(q);
+            let m = (w.x + w.y + w.z) / 3.0;
+            let c = (w - m) / noise;
+            let g = m / max($grey, 1e-12);
+            strong += vec2f(g * g, dot(c, c) / 3.0) * taps[abs(x)] * taps[abs(y)];
+        }
+    }
+    let limit = vec2f($bright, $color);
+    let keep = max(1.0 - limit * limit / max(strong, vec2f(1e-12)), vec2f(0.0));
+    let w = load_third(p) - load_extra3(p);
+    let m = vec3f((w.x + w.y + w.z) / 3.0);
+    return load_src(p) + (m * keep.x + (w - m) * keep.y - w);
+}",
+};
+
+/// Cuts off what is brighter than another image by more than a limit.
+static CAP: Kernel = Kernel {
+    names: &["r", "g", "b"],
+    reach: |_| 0,
+    code: "fn kernel(p: vec2u) -> vec3f { return min(load_src(p), load_third(p) + vec3f($r, $g, $b)); }",
+};
+
 /// Largest value along a line, or smallest with sign -1.
 static LINE: Kernel = Kernel {
     code: "fn kernel(p: vec2u) -> vec3f {
@@ -119,6 +154,18 @@ pub static PICK: Kernel = Kernel {
     reach: |_| 0,
 };
 
+/// Parts of an image side by side, evenly spread over it.
+pub static TILES: Kernel = Kernel {
+    code: "fn kernel(p: vec2u) -> vec3f {
+    let part = vec2u(u32($w), u32($h));
+    let last = max(vec2u(u32($across), u32($down)), vec2u(2u)) - 1u;
+    let start = (textureDimensions(src) - part) * (p / part) / last;
+    return load_src(start + p % part);
+}",
+    names: &["w", "h", "across", "down"],
+    reach: |_| 0,
+};
+
 /// How much of the noise of an image is left in each wavelet layer (B3 spline, two dimensions).
 pub(super) const LAYER_NOISE: [f32; 6] = [0.8908, 0.2007, 0.0856, 0.0413, 0.0205, 0.0103];
 
@@ -127,6 +174,8 @@ pub(super) const LAYER_NOISE: [f32; 6] = [0.8908, 0.2007, 0.0856, 0.0413, 0.0205
 pub struct Noise {
     channels: [f32; 3],
     pub grey: f32,
+    /// As it is in each layer, if that was measured: see [`Measured::layers`](crate::application::spec::Measured).
+    layers: Option<Vec<[f32; 4]>>,
 }
 
 impl Noise {
@@ -135,7 +184,13 @@ impl Noise {
         let channels = c.noise(at);
         let mono = at.look.is_some_and(|m| m.noise.len() == 1);
         let all = (channels[0].powi(2) + channels[1].powi(2) + channels[2].powi(2)).sqrt() / 3.0;
-        Self { channels, grey: if mono { channels[0] } else { all } }
+        Self { channels, grey: if mono { channels[0] } else { all }, layers: None }
+    }
+
+    /// Asks for a measurement of each layer. Stacked and aligned images have blotches, so that their noise is far
+    /// stronger in the coarse layers than the fine one tells.
+    pub fn of_each_layer(c: &mut Chain, at: &At) -> Self {
+        Self { layers: Some(c.layers(at)), ..Self::default() }
     }
 }
 
@@ -159,6 +214,25 @@ impl Chain {
         lines.fold(from, |from, ([x, y], r)| self.add(&LINE, vec![x, y, r, sign], from, &[], r * 2.0 + 1.0))
     }
 
+    /// The image with its stars cut off a little above what is around them, so that they do not hide the noise. For
+    /// noise that was measured in each layer. `scale` is how many pixels of the full image one is.
+    pub fn without_stars(&mut self, noise: &Noise, scale: f32) -> usize {
+        // Half as wide as the largest stars that go.
+        const HALF: f32 = 24.0;
+        let half = (HALF / scale).round().max(2.0);
+        let fine = self.atrous(0, 1.0);
+        let fine = self.atrous(fine, 2.0);
+        // The smallest value nearby, and the largest of those: what is narrower is gone.
+        let low = self.grow(fine, half, -1.0);
+        let around = self.grow(low, half, 1.0);
+        let around = self.atrous(around, (half / 8.0).round().max(1.0));
+        let around = self.atrous(around, (half / 4.0).round().max(1.0));
+        let all = noise.layers.iter().flatten();
+        let sums = all.fold([0.0; 3], |s, l| [0, 1, 2].map(|i| s[i] + l[0].powi(2) + l[i + 1].powi(2)));
+        // The smallest values are below the middle of the noise, so this is about three times its width above it.
+        self.add(&CAP, sums.map(|s: f32| s.sqrt() * 4.5).into(), 0, &[around], 2.0)
+    }
+
     /// Smooths with gaps of `step` pixels between the five taps.
     pub fn atrous(&mut self, from: usize, step: f32) -> usize {
         let mid = self.add(&ATROUS, vec![step, 0.0], from, &[], 5.0);
@@ -177,7 +251,13 @@ impl Chain {
         noise: &Noise,
     ) -> usize {
         // The noise was measured at this size, so count layers from here.
-        let left = LAYER_NOISE[step.log2().round() as usize];
+        let layer = step.log2().round() as usize;
+        if let Some(all) = &noise.layers {
+            let [grey, r, g, b] = all.get(layer).copied().unwrap_or_default();
+            let args = vec![limits[0], limits[1], grey, r, g, b, step.round()];
+            return self.add(&QUIET, args, sum, &[fine, coarse], 52.0);
+        }
+        let left = LAYER_NOISE[layer];
         let ([r, g, b], [bright, color]) = (noise.channels, limits);
         let sharpen = gain.is_some() as u32 as f32;
         let args = vec![gain.unwrap_or(1.0), bright * left * noise.grey, color * left, r, g, b, sharpen];

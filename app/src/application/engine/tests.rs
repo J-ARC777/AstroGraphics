@@ -133,11 +133,11 @@ fn exposure_matches_the_formula_with_mix_and_mask() {
     };
     let mixed = |v: f32, m: f32| v * (1.0 - m) + wet(v) * m;
     close(&render(&e, &d, 1).unwrap(), |c, i| mixed(img.data[c][i], 0.7), 2e-5);
-    let d = with(&d, &[Edit::Connect { from: 6, to: 1, input: 1 }]);
+    let d = with(&d, &[Edit::Connect { from: 6, to: 1, input: 1, out: 0 }]);
     let m = |i: usize| 0.7 * mask.data[0][i].clamp(0.0, 1.0);
     close(&render(&e, &d, 1).unwrap(), |c, i| mixed(img.data[c][i], m(i)), 2e-5);
     // A color image is no mask.
-    let d = with(&d, &[Edit::Connect { from: 0, to: 1, input: 1 }]);
+    let d = with(&d, &[Edit::Connect { from: 0, to: 1, input: 1, out: 0 }]);
     assert!(render(&e, &d, 1).unwrap_err().contains("mono"));
 }
 
@@ -195,7 +195,7 @@ fn every_blend_mode_and_mono_layers_work() {
         &[
             Edit::Add { kind: Kind::Read, pos: Default::default() },
             set(6, 0, Value::Path(g.0.clone())),
-            Edit::Connect { from: 6, to: 4, input: 1 },
+            Edit::Connect { from: 6, to: 4, input: 1, out: 0 },
             set(4, 1, Value::Float(0.35)),
         ],
     );
@@ -222,11 +222,11 @@ fn every_blend_mode_and_mono_layers_work() {
     let d = with(
         &base,
         &[
-            Edit::Connect { from: 6, to: 4, input: 0 },
-            Edit::Connect { from: 0, to: 4, input: 1 },
+            Edit::Connect { from: 6, to: 4, input: 0, out: 0 },
+            Edit::Connect { from: 0, to: 4, input: 1, out: 0 },
             set(4, 0, Value::Choice(1)),
             Edit::AddRow(4),
-            Edit::Connect { from: 6, to: 4, input: 3 },
+            Edit::Connect { from: 6, to: 4, input: 3, out: 0 },
             set(4, 2, Value::Choice(3)),
         ],
     );
@@ -242,7 +242,7 @@ fn every_blend_mode_and_mono_layers_work() {
 /// Starter graph plus a Pixel Math node (6) after the file.
 fn math(f: &File, text: &str) -> Doc {
     let add = Edit::Add { kind: Kind::Math, pos: Default::default() };
-    let wire = Edit::Connect { from: 0, to: 6, input: 0 };
+    let wire = Edit::Connect { from: 0, to: 6, input: 0, out: 0 };
     with(&open(f), &[add, wire, set(6, 0, Value::Expr(text.into()))])
 }
 
@@ -298,8 +298,8 @@ fn pixel_math_combines_images_and_makes_masks() {
     let more = [
         Edit::Add { kind: Kind::Read, pos: Default::default() },
         set(7, 0, Value::Path(m.0.clone())),
-        Edit::Connect { from: 7, to: 6, input: 2 },
-        Edit::Connect { from: 0, to: 6, input: 3 },
+        Edit::Connect { from: 7, to: 6, input: 2, out: 0 },
+        Edit::Connect { from: 0, to: 6, input: 3, out: 0 },
     ];
     let d = with(&math(&f, "G = in2 * 0.5 + in3.r"), &more);
     let got = render(&e, &d, 6).unwrap();
@@ -309,7 +309,7 @@ fn pixel_math_combines_images_and_makes_masks() {
     // Three mono images become one in color.
     let d = with(
         &d,
-        &[Edit::Connect { from: 7, to: 6, input: 0 }, set(6, 0, Value::Expr("R = in1; G = in2; B = 0".into()))],
+        &[Edit::Connect { from: 7, to: 6, input: 0, out: 0 }, set(6, 0, Value::Expr("R = in1; G = in2; B = 0".into()))],
     );
     let got = render(&e, &d, 6).unwrap();
     assert_eq!(got.data.len(), 3);
@@ -317,8 +317,10 @@ fn pixel_math_combines_images_and_makes_masks() {
     assert!(got.data[2].iter().all(|v| *v == 0.0));
 
     // K gives a mono image that works as a mask.
-    let d =
-        with(&math(&f, "K = R > 0.5"), &[Edit::Connect { from: 6, to: 1, input: 1 }, set(1, 1, Value::Float(0.25))]);
+    let d = with(
+        &math(&f, "K = R > 0.5"),
+        &[Edit::Connect { from: 6, to: 1, input: 1, out: 0 }, set(1, 1, Value::Float(0.25))],
+    );
     assert_eq!(render(&e, &d, 6).unwrap().data.len(), 1);
     let offset = |i: usize| if img.data[0][i] > 0.5 { 0.25 } else { 0.0 };
     close(&render(&e, &d, 1).unwrap(), |c, i| img.data[c][i] + offset(i), 1e-6);
@@ -380,7 +382,7 @@ fn errors_name_the_node_and_the_cause() {
         &[
             Edit::Add { kind: Kind::Read, pos: Default::default() },
             set(6, 0, Value::Path(g.0.clone())),
-            Edit::Connect { from: 6, to: 4, input: 1 },
+            Edit::Connect { from: 6, to: 4, input: 1, out: 0 },
         ],
     );
     assert!(render(&e, &d, 4).unwrap_err().contains("41 x 24"));
@@ -709,7 +711,7 @@ fn cancel_and_newer_requests_interrupt_a_slow_cook() {
     for i in 6..11 {
         let from = if i == 6 { 3 } else { i - 1 };
         let blur = Edit::Add { kind: Kind::Blur, pos: Default::default() };
-        d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0 }, set(i, 0, Value::Float(99.0))]);
+        d = with(&d, &[blur, Edit::Connect { from, to: i, input: 0, out: 0 }, set(i, 0, Value::Float(99.0))]);
     }
     let d = Arc::new(d);
     e.view(d.clone(), 0, None, None, None, true);
@@ -819,13 +821,14 @@ fn stretches_match_the_formulas_and_are_neutral_at_first() {
     let num = |v: f32| Value::Float(v);
     let at = |c: usize, i: usize| img.data[c][i] as f64;
 
-    let d = node(&f, Kind::Mtf, &[(0, num(0.1)), (1, num(0.02)), (2, num(0.9))]);
+    let d = node(&f, Kind::Mtf, &[(0, num(0.1)), (1, num(0.02)), (2, num(0.9)), (3, Value::Choice(1))]);
     let t = Mtf { shadows: 0.1f32 as f64, midtones: 0.02f32 as f64, highlights: 0.9f32 as f64 };
     close(&render(&e, &d, 6).unwrap(), |c, i| t.at(at(c, i)) as f32, 2e-5);
 
     for b in [-3.0, -1.0, 0.0, 1.5, 8.0] {
         let p = [3.0, b, 0.2, 0.05, 0.7];
-        let edits: Vec<_> = p.iter().enumerate().map(|(i, v)| (i, num(*v))).filter(|e| e.1 != num(0.0)).collect();
+        let mut edits: Vec<_> = p.iter().enumerate().map(|(i, v)| (i, num(*v))).filter(|e| e.1 != num(0.0)).collect();
+        edits.push((5, Value::Choice(0)));
         let d = node(&f, Kind::Ghs, &edits);
         let g = Ghs::new(3.0, b as f64, 0.2, 0.05, 0.7);
         close(&render(&e, &d, 6).unwrap(), |c, i| g.at(at(c, i)) as f32, 3e-5);
@@ -849,12 +852,50 @@ fn stretches_match_the_formulas_and_are_neutral_at_first() {
 }
 
 #[test]
+fn an_mtf_stretch_keeps_hues() {
+    // Orange, a red with nearly no blue, a pale sky, one below the black point, one below 0, and a bright orange star.
+    let colors = [
+        [0.06, 0.03, 0.01],
+        [0.05, 0.02, 0.001],
+        [0.021, 0.02, 0.019],
+        [0.012, 0.008, 0.004],
+        [-0.01, 0.002, -0.004],
+        [0.9, 0.5, 0.1f32],
+        [3.0, 1.5, 0.5],
+    ];
+    let (f, _) = painted("hues", [7, 1], 3, |c, x, _| colors[x as usize][c]);
+    let e = engine(1 << 30);
+    for (shadows, midtones) in [(0.0, 0.02), (0.01, 0.02), (0.01, 0.5), (0.002, 0.8)] {
+        let (d, id) = only(&f, Kind::Mtf, &[("shadows", F(shadows)), ("midtones", F(midtones))]);
+        let got = render(&e, &d, id).unwrap();
+        let t = Mtf { shadows: shadows as f64, midtones: midtones as f64, highlights: 1.0 };
+        for (i, from) in colors.into_iter().enumerate() {
+            let to = [0, 1, 2].map(|c| got.data[c][i]);
+            let what = format!("{from:?} became {to:?} with {shadows} and {midtones}");
+            let cpu = t.color(from);
+            assert!((0..3).all(|c| (to[c] - cpu[c]).abs() < 1e-4 * cpu[c].abs().max(1.0)), "{what}, not {cpu:?}");
+            let light = crate::application::math::luminance;
+            let want = t.at(light(from) as f64) as f32;
+            assert!((light(to) - want).abs() < 1e-4 * want.abs().max(1.0), "{what}: the brightness");
+            // The hue is where the middle channel lies between the other two.
+            let hue = |v: [f32; 3]| (v[1] - v[2]) / (v[0] - v[2]);
+            if light(from) > shadows {
+                assert!((hue(to) - hue(from)).abs() < 2e-3, "{what}: the hue");
+            }
+            if from[0] <= 1.0 {
+                assert!(to[0] <= 1.0001, "{what}: brighter than white");
+            }
+        }
+    }
+}
+
+#[test]
 fn masks_match_the_cpu() {
     let (a, pa) = image("mask-a", [90, 70], 3);
     let (b, pb) = image("mask-b", [90, 70], 1);
     let e = engine(1 << 30);
     let new = |kind| Edit::Add { kind, pos: Default::default() };
-    let join = |from, to, input| Edit::Connect { from, to, input };
+    let join = |from, to, input| Edit::Connect { from, to, input, out: 0 };
     let d = with(
         &open(&a),
         &[
@@ -911,7 +952,7 @@ fn mask_refine_grows_round_and_undoes_nothing_else() {
     image_io::write(&f.0, &Planes { size, data: vec![data], depth: "32F" }, "32F", &|_| Ok(())).unwrap();
     let e = engine(1 << 30);
     let d = with(&open(&f), &[Edit::Add { kind: Kind::MaskRefine, pos: Default::default() }]);
-    let d = with(&d, &[Edit::Connect { from: 0, to: 6, input: 0 }]);
+    let d = with(&d, &[Edit::Connect { from: 0, to: 6, input: 0, out: 0 }]);
     let at = |p: &Planes, x: usize, y: usize| p.data[0][y * 101 + x];
     let plain = render(&e, &d, 6).unwrap();
     assert!((at(&plain, 50, 50), at(&plain, 47, 50)) == (1.0, 0.0), "neutral at first");
@@ -944,7 +985,7 @@ fn stars_become_points_and_a_mask() {
             data[y as usize * 3000 + x as usize] += 0.5 * (-d / 18.0).exp();
         }
     }
-    let f = File(std::env::temp_dir().join(format!("node-editor-{}-stars.tif", std::process::id())));
+    let f = File(std::env::temp_dir().join(format!("node-editor-{}-star-grid.tif", std::process::id())));
     let planes = Planes { size, data: vec![data.clone(), data.clone(), data], depth: "32F" };
     image_io::write(&f.0, &planes, "32F", &|_| Ok(())).unwrap();
     let e = engine(2 << 30);
@@ -953,7 +994,11 @@ fn stars_become_points_and_a_mask() {
         &[Edit::Insert { kind: Kind::Stars, after: 0 }, Edit::Insert { kind: Kind::StarMask, after: 6 }],
     );
     e.view(Arc::new(d.clone()), 6, None, None, None, true);
-    let Msg::Image { img, stars: Some(stars), .. } = next(&e, LONG) else { panic!("expected stars") };
+    let (img, stars) = match next(&e, LONG) {
+        Msg::Image { img, stars: Some(stars), .. } => (img, stars),
+        Msg::Failed { text, .. } => panic!("expected stars, but {text}"),
+        _ => panic!("expected stars"),
+    };
     assert_eq!((img.full, img.channels, stars.list.len()), (size, 3, 60), "the image itself, with its stars");
     for (x, y) in &places {
         assert!(stars.list.iter().any(|s| (s.x - x).hypot(s.y - y) < 0.3 && (s.fwhm / 7.06 - 1.0).abs() < 0.1));
@@ -1025,21 +1070,21 @@ fn a_bake_is_a_file_that_needs_nothing_else() {
 
 #[test]
 fn starnet_runs_in_the_queue_and_its_result_stays() {
-    use crate::application::engine::starnet::tests::{NAMED, SLOW, stand_in};
+    use crate::application::engine::starnet::tests::{FLOAT, SLOW, stand_in};
     let (f, img) = image("starnet", [80, 60], 3);
     let e = engine(1 << 30);
-    // The offset pushes some values beyond white, which 16 bits cannot hold.
+    // The offset pushes some values beyond white, which StarNet does not take.
     let d = with(&open(&f), &[set(1, 1, Value::Float(0.2)), Edit::Insert { kind: Kind::StarNet, after: 1 }]);
     assert!(render(&e, &d, 6).unwrap_err().contains("has not run"));
-    let (program, dir) = stand_in("starnet2", NAMED);
+    let (program, dir) = stand_in("starnet2", FLOAT);
     let results = program.with_file_name("results");
     let tool = Tool { program, results };
     e.starnet(Arc::new(d.clone()), 6, tool.clone());
     assert_eq!(e.status().queue, [6]);
     let (path, key) = loop {
         match next(&e, LONG) {
-            Msg::Ran { node: 6, path, key, cut, .. } => {
-                assert!(cut > 0, "the test image goes beyond white");
+            Msg::Ran { node: 6, path, key, made, .. } => {
+                assert!(made.cut > 0 && made.coarse.is_none(), "the test image goes beyond white: {made:?}");
                 break (path, key);
             }
             Msg::Failed { text, .. } => panic!("{text}"),
@@ -1414,8 +1459,51 @@ fn noise_goes_and_detail_stays() {
     let (before, after) = (error(&render(&e, &d, 0).unwrap()), error(&render(&e, &d, id).unwrap()));
     assert!((before - 0.02).abs() < 1e-3 && after < before * 0.45, "from {before} to {after}");
     let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
-    let m = k.measure(&d, 0, id).unwrap();
+    let m = k.measure(&d, 0, id, true).unwrap();
     assert!(m.noise.iter().all(|n| (n - 0.02).abs() < 2e-3), "{:?}", m.noise);
+    // Even grain is in the layers as the numbers for it say. The coarser ones have the waves of the image.
+    for (l, left) in kernels::LAYER_NOISE.iter().enumerate().take(3) {
+        let want = 0.02 * left / 3f32.sqrt();
+        assert!((m.layers[l][0] / want - 1.0).abs() < 0.25, "layer {l}: {} not {want}", m.layers[l][0]);
+    }
+}
+
+#[test]
+fn blotches_go_too_and_stars_stay() {
+    // Noise as in a stacked image: fine grain, and stronger blotches some pixels wide.
+    let mut seed = 7u64;
+    let mut random = |_: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+    };
+    let (w, h) = (700usize, 600usize);
+    let grain: Vec<f32> = (0..w * h).map(&mut random).collect();
+    let dots: Vec<f32> = (0..w * h).map(&mut random).collect();
+    let near = |v: &[f32], i: usize, step: usize| {
+        (0..9).map(|k| v[(i + k * step).saturating_sub(4 * step).min(v.len() - 1)]).sum::<f32>() / 9.0
+    };
+    let row: Vec<f32> = (0..w * h).map(|i| near(&dots, i, 1)).collect();
+    let blotch: Vec<f32> = (0..w * h).map(|i| near(&row, i, w)).collect();
+    let star = |x: u32, y: u32| 0.5 * (-((x as f32 - 350.0).powi(2) + (y as f32 - 300.0).powi(2)) / 18.0).exp();
+    let (f, _) = painted("blotches", [w as u32, h as u32], 3, |_, x, y| {
+        let i = y as usize * w + x as usize;
+        0.2 + 0.01 * grain[i] + 0.2 * blotch[i] + star(x, y)
+    });
+    let e = engine(1 << 30);
+    let left = |measure: usize, limit: f32| {
+        let params = [("luminance", F(limit)), ("color", F(limit)), ("scales", F(6.0)), ("measure", C(measure))];
+        let (d, id) = only(&f, Kind::Denoise, &params);
+        let got = render(&e, &d, id).unwrap();
+        let sky = got.data[0].iter().enumerate().filter(|(i, _)| i / w > 20 && i / w < 220);
+        let (n, sum) = sky.fold((0, 0.0), |(n, s), (_, v)| (n + 1, s + (v - 0.2).powi(2)));
+        ((sum / n as f32).sqrt(), got.data[0][300 * w + 350])
+    };
+    let (none, peak) = left(0, 0.0);
+    let (finest, _) = left(1, 7.0);
+    let (each, kept) = left(0, 3.0);
+    println!("{none} finest {finest} each {each}, peak {peak} to {kept}");
+    assert!(each < none * 0.35 && each < finest * 0.6, "{none} finest {finest} each {each}");
+    assert!((kept - peak).abs() < 0.03, "{peak} became {kept}");
 }
 
 #[test]
@@ -1476,8 +1564,26 @@ fn masks_have_their_shape() {
     };
     at(Kind::LinearGradient, &[], &[(10, 5, 0.0), (190, 50, 0.5), (100, 95, 1.0)]);
     at(Kind::RadialGradient, &[], &[(100, 50, 1.0), (100, 1, 0.0), (5, 50, 0.0)]);
+    // Its long side goes from the upper left to the lower right.
+    let turned = [("width", F(0.9)), ("height", F(0.2)), ("softness", F(0.1)), ("angle", F(45.0))];
+    at(Kind::RadialGradient, &turned, &[(125, 75, 1.0), (75, 25, 1.0), (125, 25, 0.0), (75, 75, 0.0), (140, 50, 0.0)]);
     at(Kind::ColorRange, &[], &[(20, 50, 1.0), (180, 50, 0.0)]);
     at(Kind::ColorRange, &[("invert", C(1))], &[(20, 50, 0.0), (180, 50, 1.0)]);
+}
+
+#[test]
+fn a_turned_oval_keeps_its_shape() {
+    let (f, _) = image("turned", [200, 120], 3);
+    let e = engine(1 << 30);
+    let oval = |w, h, angle| {
+        let params = [("width", F(w)), ("height", F(h)), ("x", F(0.4)), ("angle", F(angle))];
+        let (d, id) = only(&f, Kind::RadialGradient, &params);
+        render(&e, &d, id).unwrap()
+    };
+    let same = |a: Planes, b: Planes| close(&a, |c, i| b.data[c][i], 1e-4);
+    same(oval(0.8, 0.3, 90.0), oval(0.3, 0.8, 0.0));
+    same(oval(0.8, 0.3, 180.0), oval(0.8, 0.3, 0.0));
+    same(oval(0.5, 0.5, 33.0), oval(0.5, 0.5, 0.0)); // a circle
 }
 
 #[test]
@@ -1638,7 +1744,10 @@ fn the_histogram_of_a_stretch_that_keeps_colors_is_what_it_makes() {
     let bent = |v: f32| ghs.at(v as f64) as f32;
     let arc = |v: f32| asinh(3.0, ((v - 0.05) / 0.95) as f64) as f32;
     let of = [("stretch", F(2.0)), ("focus", F(1.0)), ("symmetry", F(0.3)), ("color", Value::Choice(1))];
+    let mtf = Mtf { shadows: 0.05, midtones: 0.2, highlights: 1.0 };
+    let (whole, each) = (|v: [f32; 3]| mtf.color(v), |_: usize, v: f32| mtf.at(v as f64) as f32);
     for (kind, set, live) in [
+        (Kind::Mtf, &[("shadows", F(0.05)), ("midtones", F(0.2))][..], Live::Color(&whole, &each)),
         (Kind::Ghs, &of[..], Live::Ratio(&bent, 0.0)),
         (Kind::Asinh, &[("stretch", F(3.0)), ("black", F(0.05))][..], Live::Ratio(&arc, 0.05)),
     ] {
@@ -1664,6 +1773,28 @@ fn the_histogram_of_a_stretch_that_keeps_colors_is_what_it_makes() {
             }
         }
     }
+}
+
+#[test]
+fn a_star_above_1_leaves_the_histogram_of_the_rest() {
+    let bins = |star: f32| {
+        let (f, _) =
+            painted(
+                &format!("scope-{star}"),
+                [64, 48],
+                3,
+                move |_, x, y| {
+                    if x < 2 && y < 2 { star } else { x as f32 / 80.0 }
+                },
+            );
+        let e = engine(1 << 30);
+        e.view(Arc::new(open(&f)), 1, None, None, None, true);
+        let Msg::Image { summary: Some(s), .. } = next(&e, LONG) else { panic!("expected an image") };
+        s.histogram.bins
+    };
+    let plain = bins(1.0);
+    assert_eq!(plain[255], 12);
+    assert_eq!(bins(2.8), plain);
 }
 
 #[test]
@@ -2025,6 +2156,159 @@ fn a_bypass_above_levels_gives_the_pixels_of_a_graph_without_that_node() {
 }
 
 #[test]
+fn gradients_need_no_input() {
+    let ((f, _), (small, _)) = (image("free", [160, 90], 3), image("free-small", [60, 50], 3));
+    let e = engine(1 << 30);
+    for kind in [Kind::RadialGradient, Kind::LinearGradient] {
+        // The first file is another one, of another size.
+        let mut d = Doc::default();
+        let other = d.add(Kind::Read, Default::default());
+        let read = d.add(Kind::Read, Default::default());
+        let mask = d.add(kind, Default::default());
+        assert!(!d.has_image(mask) && render(&e, &d.flat().0, mask).unwrap_err().contains("no image yet"));
+        d.node_mut(other).unwrap().params[0] = Value::Path(small.0.clone());
+        d.node_mut(read).unwrap().params[0] = Value::Path(f.0.clone());
+        assert!(d.has_image(mask));
+        assert_eq!(render(&e, &d.flat().0, mask).unwrap().size, [60, 50], "it masks nothing yet");
+        // Through another mask node into the mask input.
+        let refine = d.add(Kind::MaskRefine, Default::default());
+        d.node_mut(refine).unwrap().inputs[0] = Some(mask);
+        let exposure = d.add(Kind::Exposure, Default::default());
+        let n = d.node_mut(exposure).unwrap();
+        (n.inputs[0], n.inputs[1], n.params[0]) = (Some(read), Some(refine), F(1.0));
+        let mut wired = d.clone();
+        wired.node_mut(mask).unwrap().inputs[0] = Some(read);
+        for id in [mask, exposure] {
+            let [a, b] = [&d, &wired].map(|d| render(&e, &d.flat().0, id).unwrap());
+            assert_eq!((a.size, &a.data), ([160, 90], &b.data), "{kind:?}");
+        }
+        assert_eq!(d.nodes[&mask].inputs, [None], "the graph of the user has no new wire");
+        // Where the image is made with the mask, it cannot give the size.
+        let mut round = d.clone();
+        round.node_mut(exposure).unwrap().inputs[0] = Some(mask);
+        assert_eq!(render(&e, &round.flat().0, exposure).unwrap().size, [60, 50]);
+    }
+}
+
+#[test]
+fn a_reel_shows_every_step() {
+    use crate::nodes::io::reel as at;
+    let e = engine(1 << 30);
+    let (f, _) = image("reel", [600, 300], 3);
+    let folder = std::env::temp_dir().join(format!("astrographics-{}-reel", std::process::id()));
+    let (mut d, exposure) = only(&f, Kind::Exposure, &[("exposure", F(-8.0))]);
+    let read = d.nodes[&exposure].inputs[0].unwrap();
+    let id = d.add(Kind::Reel, Default::default());
+    let n = d.node_mut(id).unwrap();
+    n.params[0] = Value::Path(folder.clone());
+    n.params[at::SIZE] = F(150.0);
+    n.params[at::FORMAT] = Value::Choice(1);
+    n.params[at::REEL] = Value::Choice(1);
+    n.inputs = vec![Some(read), None, Some(exposure), None]; // with a gap
+    let go = |d: &Doc| {
+        let steps =
+            crate::application::reel::steps(d, &d.nodes[&id], &|i| Some((d.nodes[&id].inputs[i]?, Some(false))));
+        e.reel(Arc::new(d.clone()), id, steps, 7);
+        next(&e, LONG)
+    };
+    let Msg::Reeled { key: 7, count: 3, .. } = go(&d) else { panic!("expected a reel") };
+    let stem = |i: NodeId| d.nodes[&i].kind.id();
+    let files = [format!("01_{}.png", stem(read)), format!("02_{}.png", stem(exposure)), "reel.png".into()];
+    let get = |name: &str| image_io::read(&folder.join(name), &|_| Ok(())).unwrap();
+    let all = files.each_ref().map(|n| get(n));
+    assert_eq!(all.each_ref().map(|p| p.size), [[150, 75], [150, 75], [312, 83]]);
+    let mean = |p: &Planes| p.data[0].iter().sum::<f32>() / p.data[0].len() as f32;
+    assert!(mean(&all[0]) > 10.0 * mean(&all[1]), "each file has the image of its own step");
+
+    // The next ones take no place of others, and have text.
+    d.node_mut(id).unwrap().params[at::TEXT_ON] = Value::Choice(1);
+    let Msg::Reeled { .. } = go(&d) else { panic!("expected a reel") };
+    let second = get(&files[1].replace(".png", "_2.png"));
+    assert!(get(&files[1]) == all[1] && second.data[0].iter().any(|v| *v > 0.9), "white letters");
+
+    d.node_mut(id).unwrap().inputs = vec![None];
+    let Msg::Failed { text, export: true, .. } = go(&d) else { panic!("expected a refusal") };
+    assert!(text.contains("connect"), "{text}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_constant_needs_no_input() {
+    let e = engine(1 << 30);
+    for channels in [1, 3] {
+        let (f, img) = image(&format!("plate-{channels}"), [160, 90], channels);
+        let (mut d, exposure) = only(&f, Kind::Exposure, &[("exposure", F(1.0))]);
+        let read = d.nodes[&exposure].inputs[0];
+        let plate = d.add(Kind::Constant, Default::default());
+        let n = d.node_mut(plate).unwrap();
+        (n.params[0], n.params[1], n.params[2]) = (F(0.1), F(0.2), F(0.3));
+        let get = |d: &Doc, id| render(&e, &d.flat().0, id).unwrap();
+        let is = |got: Planes, want: &[f32]| {
+            assert_eq!((got.size, got.data.len()), ([160, 90], want.len()));
+            close(&got, |c, _| want[c], 1e-6);
+        };
+        is(get(&d, plate), &[0.1, 0.2, 0.3]); // a color, also beside a mono image
+
+        // The image that gives the size does not show through.
+        d.node_mut(plate).unwrap().mix = 0.5;
+        is(get(&d, plate), &[0.05, 0.1, 0.15]);
+        d.node_mut(plate).unwrap().bypass = true;
+        is(get(&d, plate), &[0.0; 3]);
+        d.node_mut(plate).unwrap().bypass = false;
+        let round = d.add(Kind::RadialGradient, Default::default());
+        d.node_mut(plate).unwrap().inputs[1] = Some(round);
+        assert_eq!(get(&d, plate).data[2][0], 0.0, "black outside of the mask");
+        let n = d.node_mut(plate).unwrap();
+        (n.mix, n.inputs[1]) = (1.0, None);
+
+        // Below another layer, which gives the size.
+        let merge = d.add(Kind::Blend, Default::default());
+        let n = d.node_mut(merge).unwrap();
+        (n.inputs[0], n.inputs[1]) = (Some(plate), read);
+        assert_eq!(get(&d, merge).size, [160, 90]);
+
+        // For masks alone it is mono.
+        let mut mask = d.clone();
+        mask.node_mut(merge).unwrap().inputs[0] = None;
+        mask.node_mut(exposure).unwrap().inputs[1] = Some(plate);
+        is(get(&mask, plate), &[0.1]);
+        let got = get(&mask, exposure);
+        close(&got, |c, i| img.data[c][i] * 1.1, 1e-5);
+
+        // With a wire it is as it was.
+        d.node_mut(plate).unwrap().inputs[0] = read;
+        is(get(&d, plate), &[0.1, 0.2, 0.3][..channels]);
+    }
+}
+
+#[test]
+fn a_bypassed_layer_is_empty() {
+    let (f, img) = painted("layer-off", [200, 150], 3, |_, x, y| {
+        let r = (x as f32 - 100.0).powi(2) + (y as f32 - 75.0).powi(2);
+        0.1 + 0.7 * (-r / 8.0).exp()
+    });
+    let e = engine(1 << 30);
+    for kind in [Kind::Spikes, Kind::SyntheticStars] {
+        let (mut d, find) = only(&f, Kind::Stars, &[]);
+        let read = d.nodes[&find].inputs[0];
+        let layer = d.add(kind, Default::default());
+        d.node_mut(layer).unwrap().inputs[0] = Some(find);
+        let merge = d.add(Kind::Blend, Default::default());
+        let n = d.node_mut(merge).unwrap();
+        (n.inputs[0], n.inputs[1]) = (read, Some(layer));
+        assert_eq!(n.param(0).name, "mode");
+        n.params[0] = Value::Choice(4); // screen
+        let lit = render(&e, &d, merge).unwrap().data;
+        assert!(lit != img.data, "{kind:?} draws something");
+        d = with(&d, &[Edit::Bypass(layer)]);
+        assert!(render(&e, &d, layer).unwrap().data.iter().flatten().all(|v| *v == 0.0), "{kind:?}");
+        close(&render(&e, &d, merge).unwrap(), |c, i| img.data[c][i], 1e-6);
+        d = with(&d, &[Edit::Bypass(layer)]);
+        assert_eq!(render(&e, &d, merge).unwrap().data, lit);
+    }
+}
+
+#[test]
 fn bypass_and_back_makes_nothing_again() {
     let (f, _) = image("bypass-hdr", [1500, 1000], 3);
     let (mut d, hdr) = only(&f, Kind::Hdr, &[]);
@@ -2310,4 +2594,198 @@ fn calibrate_takes_dark_and_flat() {
     let out = render(&e, &d, cal).unwrap();
     // (0.35 - 0.05) / 0.25 * 0.5
     assert!((out.data[1][5] - 0.6).abs() < 1e-5, "{}", out.data[1][5]);
+}
+
+#[test]
+fn a_view_stretch_applied_as_a_node_looks_the_same() {
+    use crate::application::ui::viewer::{Mode, Stretch};
+    let (f, img) = image("apply-view", [64, 48], 3);
+    let e = engine(1 << 30);
+    for (mode, lo, mid, hi) in
+        [(Mode::Linear, 0.0, 0.5, 0.2), (Mode::Linear, 0.1, 0.3, 0.35), (Mode::Autostretch, 0.02, 0.05, 0.95)]
+    {
+        let stats = img.data.iter().map(|p| image_io::stats(p)).collect();
+        let mut view = Stretch { mode, lo, mid, hi, stats, ..Stretch::start() };
+        let before = view.curve().unwrap();
+        let d = with(&open(&f), &[Edit::Stretch { after: 0, mtf: view.as_node() }]);
+        let kind = d.nodes[&d.last_added().unwrap()].kind;
+        assert_eq!(kind, Kind::Mtf);
+        let got = render(&e, &d, d.last_added().unwrap()).unwrap();
+        view.mode = Mode::Linear;
+        view.reset(&got.data.iter().map(|p| image_io::stats(p)).collect::<Vec<_>>());
+        let after = view.curve().unwrap();
+        for (old, new) in img.data.iter().flatten().zip(got.data.iter().flatten()) {
+            let (old, new) = (Stretch::shade(before, *old), Stretch::shade(after, *new));
+            assert!((old - new).abs() < 2e-3, "{lo} to {hi}: {old} became {new}");
+        }
+    }
+}
+
+#[test]
+fn both_outputs_of_a_node_come_from_the_same_run() {
+    let e = engine(1 << 30);
+    let (f, img) = image("outputs", [90, 70], 3);
+    let mut d = with(
+        &open(&f),
+        &[
+            Edit::Insert { kind: Kind::Background, after: 0 },
+            Edit::Add { kind: Kind::Dot, pos: egui::pos2(0.0, 900.0) },
+            Edit::Add { kind: Kind::Dot, pos: egui::pos2(0.0, 1100.0) },
+            Edit::Connect { from: 6, to: 7, input: 0, out: 0 },
+            Edit::Connect { from: 6, to: 8, input: 0, out: 1 },
+        ],
+    );
+    let get = |d: &Doc, id| render(&e, &d.flat().0, id).unwrap();
+    let (corrected, sky) = (get(&d, 7), get(&d, 8));
+    // What was taken off, and the mean of the sky put back.
+    for c in 0..3 {
+        let left: Vec<f32> =
+            (0..img.data[c].len()).map(|i| corrected.data[c][i] + sky.data[c][i] - img.data[c][i]).collect();
+        assert!(left.iter().all(|v| (v - left[0]).abs() < 1e-4), "channel {c}");
+    }
+    assert_ne!(corrected.data, sky.data);
+    // The view shows what the node says; the wires stay as they are.
+    assert_eq!(get(&d, 6).data, corrected.data);
+    d = with(&d, &[set(6, 6, Value::Choice(1))]);
+    assert_eq!((get(&d, 6).data, get(&d, 7).data, get(&d, 8).data), (sky.data.clone(), corrected.data, sky.data));
+}
+
+fn file_of(name: &str, size: [u32; 2], data: Vec<Vec<f32>>) -> File {
+    let path = std::env::temp_dir().join(format!("node-editor-{}-{name}.tif", std::process::id()));
+    image_io::write(&path, &Planes { size, data, depth: "32F" }, "32F", &|_| Ok(())).unwrap();
+    File(path)
+}
+
+#[test]
+fn mastering_is_gentle_and_cuts_nothing_off() {
+    let e = engine(1 << 30);
+    // Greys from -0.2 to 1.4, 1000 to a step of 1.
+    let ramp: Vec<f32> = (0..1601).map(|i| (i as f32 - 200.0) / 1000.0).collect();
+    let f = file_of("master", [1601, 1], vec![ramp.clone(); 3]);
+    let (c, colors) = image("master-color", [64, 64], 3);
+    let names: Vec<&str> = Kind::Mastering.params().iter().map(|p| p.name).collect();
+    let mut all: Vec<(&str, Vec<f32>)> = Kind::Mastering.spec().looks.iter().map(|l| (l.0, l.1.to_vec())).collect();
+    for contrast in [-0.4, 0.35] {
+        for (pivot, tint, low) in [(0.0, 1.0, 200.0), (0.05, -1.0, 0.0), (0.5, 1.0, 40.0), (0.9, -1.0, 300.0)] {
+            all.push(("", vec![0.08, contrast, pivot, 0.85, 0.3, tint, 1.0, low, 40.0]));
+            all.push(("", vec![0.0, contrast, pivot, 1.0, 0.3, tint, 1.0, low, 240.0]));
+        }
+    }
+    let light = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    for (name, values) in all {
+        let params: Vec<_> = names.iter().copied().zip(values.iter().map(|v| F(*v))).collect();
+        let (d, id) = only(&f, Kind::Mastering, &params);
+        let got = render(&e, &d, id).unwrap();
+        let y: Vec<f32> = (0..1601).map(|i| light([0, 1, 2].map(|c| got.data[c][i]))).collect();
+        // Far above white the steps get smaller than the numbers can tell.
+        assert!(y[..=1200].windows(2).all(|w| w[1] > w[0]), "{name} {values:?} turns tones around");
+        let back = y[1200..].windows(2).map(|w| w[0] - w[1]).fold(0.0, f32::max);
+        assert!(back < 1e-6 && y[1600] >= y[1200], "{name} {values:?} goes back by {back} above white");
+        let most = y[..=1200].iter().zip(&ramp).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.151, "{name} {values:?} moves a grey by {most}");
+        println!("{name} moves a grey by {most:.3} at most");
+        for p in &got.data {
+            assert!((p[200] - values[0]).abs() < 1e-5 && (p[1200] - values[3]).abs() < 1e-5, "{name}: black, white");
+        }
+        if name == "Neutral" {
+            assert_eq!(got.data, vec![ramp.clone(); 3]);
+        }
+        // What was between black and white stays there, whatever its color.
+        let (d, id) = only(&c, Kind::Mastering, &params);
+        let got = render(&e, &d, id).unwrap();
+        for i in 0..64 * 64 {
+            let [was, now] = [&colors, &got].map(|p| [0, 1, 2].map(|c| p.data[c][i]));
+            if was.iter().all(|v| (0.0..=1.0).contains(v)) {
+                assert!(now.iter().all(|v| (-1e-5..=1.00001).contains(v)), "{name} {values:?}: {was:?} became {now:?}");
+            }
+            if values[4] == -1.0 && values[5] == 0.0 && values[6] == 0.0 {
+                assert!((now[0] - now[1]).abs() < 1e-5 && (now[1] - now[2]).abs() < 1e-5, "{name} has a color");
+            }
+            if values[4..7] == [0.0; 3] {
+                assert!((now[0] - now[1] - was[0] + was[1]).abs() < 1e-5, "the tone sliders keep the colors");
+            }
+        }
+    }
+    // Split tone colors the shadows and the highlights with the hues that were chosen, and nothing without strength.
+    for (strength, low, high) in [(1.0, 120.0, 240.0), (1.0, 240.0, 0.0), (0.0, 120.0, 240.0)] {
+        let params = names.iter().copied().zip([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, strength, low, high].map(F));
+        let (d, id) = only(&f, Kind::Mastering, &params.collect::<Vec<_>>());
+        let got = render(&e, &d, id).unwrap();
+        for (i, hue) in [(300, low), (780, high)] {
+            let v = [0, 1, 2].map(|c| got.data[c][i]);
+            let most = (0..3).max_by(|a, b| v[*a].total_cmp(&v[*b])).unwrap();
+            assert!(if strength > 0.0 { most as f32 * 120.0 == hue } else { v == [ramp[i]; 3] }, "{hue}: {v:?}");
+        }
+    }
+    // White alone: the highlights come down visibly, the midtones hardly, and nothing brighter than white is left.
+    let params: Vec<_> = names.iter().copied().zip([0.0, 0.0, 0.0, 0.85, 0.0, 0.0, 0.0, 200.0, 40.0].map(F)).collect();
+    let (d, id) = only(&f, Kind::Mastering, &params);
+    let got = render(&e, &d, id).unwrap().data.remove(0);
+    let down = |i: usize| ramp[i] - got[i];
+    assert!((ramp[1000] - 0.8).abs() < 1e-3 && down(1000) > 0.05 && down(700) < 0.012, "{} {}", down(1000), down(700));
+    assert!((0..1601).all(|i| down(i) > -1e-6) && got[1600] < 0.89, "{}", got[1600]);
+    // The pivot is the median of the image, and stays where it is.
+    let params: Vec<_> = names.iter().copied().zip([0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0, 200.0, 40.0].map(F)).collect();
+    let (d, id) = only(&f, Kind::Mastering, &params);
+    let got = render(&e, &d, id).unwrap().data.remove(0);
+    assert!((got[800] - 0.6).abs() < 1e-3 && got[900] > ramp[900] + 0.01 && got[700] < ramp[700] - 0.01);
+}
+
+#[test]
+fn film_grain_is_even_repeats_and_spares_black_and_white() {
+    let e = engine(1 << 30);
+    let flat = |name: &str, v: f32| file_of(name, [256, 256], vec![vec![v; 65536]; 3]);
+    let spread = |p: &[f32]| {
+        let mean = p.iter().sum::<f32>() / p.len() as f32;
+        (mean, (p.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / p.len() as f32).sqrt())
+    };
+    let grey = flat("grain", 0.5);
+    let make = |f: &File, size: f32, rough: f32, color: usize, seed: f32| {
+        let all = [
+            ("amount", F(0.05)),
+            ("shape", C(2)),
+            ("size", F(size)),
+            ("roughness", F(rough)),
+            ("color", C(color)),
+            ("seed", F(seed)),
+        ];
+        only(f, Kind::AddNoise, &all)
+    };
+    for (size, rough, color) in [(1.0, 0.0, 0), (2.0, 0.4, 0), (2.0, 1.0, 1), (4.0, 0.5, 1)] {
+        let (d, id) = make(&grey, size, rough, color, 1.0);
+        let got = render(&e, &d, id).unwrap();
+        for p in &got.data {
+            let (mean, s) = spread(p);
+            // As much as asked for, whatever the grain is like.
+            assert!((mean - 0.5).abs() < 0.004 && (s - 0.05).abs() < 0.006, "{size} {rough} {color}: {mean} {s}");
+        }
+        assert_eq!(got.data[0] == got.data[1], color == 0);
+        assert_eq!(render(&e, &d, id).unwrap().data, got.data);
+        let (d, id) = make(&grey, size, rough, color, 2.0);
+        assert_ne!(render(&e, &d, id).unwrap().data, got.data);
+    }
+    // Larger grain: neighbors are more alike.
+    let alike = |size: f32| {
+        let (d, id) = make(&grey, size, 0.0, 0, 1.0);
+        let p = render(&e, &d, id).unwrap().data.remove(0);
+        (0..65535).map(|i| (p[i] - 0.5) * (p[i + 1] - 0.5)).sum::<f32>() / 65535.0 / 0.0025
+    };
+    let (small, large) = (alike(1.0), alike(4.0));
+    assert!(small < 0.5 && large > 0.8, "{small} {large}");
+    // A preview at half size is about as grainy as the full image made half as large.
+    let (d, id) = make(&grey, 3.0, 0.3, 0, 1.0);
+    let full = render(&e, &d, id).unwrap().data.remove(0);
+    let half: Vec<f32> = (0..128 * 128)
+        .map(|i| [0, 1, 256, 257].map(|k| full[i / 128 * 512 + i % 128 * 2 + k]).iter().sum::<f32>() / 4.0)
+        .collect();
+    let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
+    k.level = 1;
+    let quick = k.render(&d, id).map_err(|f| format!("{f:?}")).unwrap().data.remove(0);
+    let (a, b) = (spread(&half).1, spread(&quick).1);
+    assert!((a / b - 1.0).abs() < 0.25, "half size {a}, preview {b}");
+    for (name, v) in [("grain-black", 0.0), ("grain-white", 1.0)] {
+        let f = flat(name, v);
+        let (d, id) = make(&f, 2.0, 0.5, 1, 1.0);
+        assert!(render(&e, &d, id).unwrap().data.iter().flatten().all(|x| *x == v), "{name}");
+    }
 }

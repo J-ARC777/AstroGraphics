@@ -8,6 +8,7 @@ pub mod io {
     pub mod input;
     pub mod output;
     pub mod read;
+    pub mod reel;
     pub mod sequence;
     pub mod switch;
     pub mod write;
@@ -32,6 +33,7 @@ pub mod adjust {
     pub mod levels;
     pub mod local_contrast;
     pub mod lut;
+    pub mod mastering;
     pub mod math;
     pub mod neutralize;
     pub mod relight;
@@ -146,6 +148,7 @@ nodes! {
     Input = io::input,
     Output = io::output,
     Write = io::write,
+    Reel = io::reel,
     Switch = io::switch,
     Dot = io::dot,
     Frame = io::frame,
@@ -177,6 +180,7 @@ nodes! {
     Invert = adjust::invert,
     GradientMap = adjust::gradient_map,
     Lut = adjust::lut,
+    Mastering = adjust::mastering,
     Background = adjust::background,
     Neutralize = adjust::neutralize,
     Vignette = adjust::vignette,
@@ -264,6 +268,7 @@ mod tests {
         let m = Measured {
             median: vec![0.1; 3],
             noise: vec![0.01; 3],
+            layers: vec![[0.01; 4]; 6],
             small: Planes { size: [8, 6], data: vec![vec![0.1; 48]; 3], depth: "32F" },
         };
         for kind in KINDS {

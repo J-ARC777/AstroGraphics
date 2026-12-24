@@ -18,6 +18,8 @@ pub struct Slide {
     pub decimals: usize,
     pub scale: Scale,
     pub bar: Bar,
+    /// What it does, or nothing.
+    pub tip: &'static str,
 }
 
 /// The colors along a slider.
@@ -122,7 +124,8 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
         let changed = v != s.default;
         let text = quiet(name).color(if changed { TEXT } else { QUIET });
         let label = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click()));
-        let tip = format!("Double-click: back to {}", round(s.default, s.decimals.max(4)));
+        let back = format!("Double-click: back to {}", round(s.default, s.decimals.max(4)));
+        let tip = if s.tip.is_empty() { back } else { format!("{}\n{back}", s.tip) };
         if label.on_hover_text(&tip).double_clicked() {
             change = Some(Change::Reset);
         }
@@ -148,6 +151,7 @@ pub fn slider(ui: &mut Ui, key: Id, name: &str, v: f32, s: Slide) -> Option<Chan
             Scale::Even => (s.max - s.min) / 2000.0,
             Scale::Dark => ((s.max - s.min) / 2000.0).min(v.abs() * 0.01 + 1e-4),
             Scale::Wide => v * 0.01 + 0.01,
+            Scale::Factor => v * 0.001,
             Scale::Hue => (s.max - s.min) / 2000.0,
         };
         let speed = if fine_on { speed * FINE } else { speed };
@@ -271,7 +275,8 @@ pub fn rail(ui: &mut Ui, width: f32, v: f32, s: Slide, fine: bool) -> Option<Cha
 mod tests {
     use super::*;
 
-    const S: Slide = Slide { min: -5.0, max: 5.0, default: 0.0, decimals: 2, scale: Scale::Even, bar: Bar::None };
+    const S: Slide =
+        Slide { min: -5.0, max: 5.0, default: 0.0, decimals: 2, scale: Scale::Even, bar: Bar::None, tip: "" };
 
     /// Runs frames of input over a slider that fills the top of the window. Returns its value after each.
     fn play(start: f32, s: Slide, fine: bool, steps: &[(f32, bool, bool)]) -> Vec<f32> {
@@ -400,12 +405,36 @@ mod tests {
     }
 
     #[test]
+    fn a_factor_of_one_is_in_the_middle() {
+        let place = |v: f32| Scale::Factor.place(v, 0.5, 2.0);
+        for (v, t) in [(0.5, 0.0), (0.5f32.sqrt(), 0.25), (1.0, 0.5), (2f32.sqrt(), 0.75), (2.0, 1.0), (4.0, 1.0)] {
+            assert!((place(v) - t).abs() < 1e-6, "{v}");
+            assert!((Scale::Factor.value(t, 0.5, 2.0) - v.min(2.0)).abs() < 1e-6, "{v}");
+        }
+        let s = Slide { min: 0.5, max: 2.0, default: 1.0, decimals: 3, scale: Scale::Factor, ..S };
+        assert_eq!(s.value(0.5, false), 1.0);
+    }
+
+    #[test]
+    fn black_points_have_most_of_their_slider_near_zero() {
+        use crate::nodes::Kind;
+        for (kind, name) in [(Kind::Mtf, "shadows"), (Kind::Ghs, "shadows"), (Kind::Ghs, "symmetry")] {
+            let p = kind.params().iter().find(|p| p.name == name).unwrap();
+            let crate::application::params::ParamKind::Float { min, max, scale, .. } = p.kind else {
+                panic!("{name} is no slider")
+            };
+            // On a track of 150 points: linear data has its black below 0.01.
+            assert!(scale.place(0.01, min, max) * 150.0 > 45.0, "{kind:?} {name}");
+        }
+    }
+
+    #[test]
     fn a_hue_slider_has_red_in_the_middle_and_cyan_at_the_ends() {
         let s = Scale::Hue;
         assert_eq!([0.0, 90.0, 180.0, 270.0].map(|v| s.place(v, 0.0, 360.0)), [0.5, 0.75, 0.0, 0.25]);
         assert_eq!([0.0, 0.25, 0.5, 0.75, 1.0].map(|t| s.value(t, 0.0, 360.0)), [180.0, 270.0, 0.0, 90.0, 180.0]);
         // Fine control around red goes on across 0.
-        let h = Slide { min: 0.0, max: 360.0, default: 0.0, decimals: 0, scale: s, bar: Bar::Hue(0.0) };
+        let h = Slide { min: 0.0, max: 360.0, default: 0.0, decimals: 0, scale: s, bar: Bar::Hue(0.0), tip: "" };
         let [a, b] = h.window(h.place(0.0));
         assert_eq!([h.value(a, true), h.value(0.5, true), h.value(b, true)], [342.0, 0.0, 18.0]);
         let red = h.bar.at(0.0, 0.5).unwrap();

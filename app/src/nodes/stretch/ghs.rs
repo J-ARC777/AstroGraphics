@@ -14,7 +14,7 @@ pub const NODE: Spec = Spec {
         dark("symmetry", 0.0, 1.0, 0.0, 4),
         dark("shadows", 0.0, 1.0, 0.0, 4),
         float("highlights", 0.0, 1.0, 1.0, 4),
-        choice("color", &["Per channel", "Keep color"]),
+        choice("color", &["Per channel", "Keep color"]).first(1),
     ],
     work: Work::Pixel(Pixel {
         names: &["keep", "d", "b", "sp", "lp", "hp", "low", "low_slope", "high", "high_slope", "first", "scale"],

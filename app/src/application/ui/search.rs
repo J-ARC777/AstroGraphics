@@ -82,8 +82,10 @@ fn find(text: &str, offer: &[Item]) -> Vec<Item> {
 
 impl Search {
     pub fn new(at: Pos2, away: bool, fits: impl Fn(Kind) -> bool) -> Self {
-        // A dot is placed with Alt+click on a wire, not picked from a list.
-        let offer = KINDS.into_iter().filter(|k| *k != Kind::Dot && fits(*k)).map(Item::Node).collect();
+        // A dot is placed with Alt+click on a wire, and a frame goes around the selected nodes: neither is picked
+        // from a list.
+        let listed = |k: &Kind| !matches!(k, Kind::Dot | Kind::Frame);
+        let offer = KINDS.into_iter().filter(|k| listed(k) && fits(*k)).map(Item::Node).collect();
         Self { text: String::new(), pick: 0, group: None, in_groups: false, offer, at, away, opened: false, swap: None }
     }
 
@@ -385,7 +387,7 @@ fn detail(ui: &mut Ui, k: Kind) {
             let (glyph, color) = ty.socket(None);
             match sockets.iter().filter(|s| **s == ty).count() {
                 0 => {}
-                1 if ty == Ty::Points => legend(ui, glyph, color, "POINTS"),
+                1 if ty == Ty::Points => legend(ui, glyph, color, "STARS"),
                 1 => legend(ui, glyph, color, name),
                 n => legend(ui, glyph, color, &format!("{n} {name}S")),
             }
@@ -401,7 +403,7 @@ fn detail(ui: &mut Ui, k: Kind) {
         Some(ty) => {
             let (channels, name) = match (ty, k.spec().channels.of_new(k)) {
                 (Ty::Mask, _) => (None, "MASK"),
-                (Ty::Points, _) => (None, "POINTS"),
+                (Ty::Points, _) => (None, "STARS"),
                 (_, Some(1)) => (Some(1), "MONO"),
                 (_, Some(_)) => (Some(3), "RGB"),
                 _ => (None, "IMAGE"),
@@ -493,6 +495,8 @@ mod tests {
             assert_eq!(k, first(GROUPS[1]));
         }
         assert!(matches!(press(&mut menu(), &[ArrowLeft, Escape]), Did::Close));
+        let all = Search::new(Pos2::ZERO, false, |_| true);
+        assert!(!all.offer.iter().any(|i| i.name() == "FRAME" || i.name() == "DOT"));
         let masks = Search::new(Pos2::ZERO, false, |k| k.takes(Ty::Points).is_some());
         assert!(
             Search::new(Pos2::ZERO, false, |_| true).first(|k| k == Kind::Luma).offer[0].name() == Kind::Luma.name()

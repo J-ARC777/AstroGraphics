@@ -203,8 +203,15 @@ impl App {
         }
         let mut to = None;
         if count > 1 {
-            let range =
-                Slide { min: 1.0, max: count as f32, default: 1.0, decimals: 0, scale: Scale::Even, bar: Bar::None };
+            let range = Slide {
+                min: 1.0,
+                max: count as f32,
+                default: 1.0,
+                decimals: 0,
+                scale: Scale::Even,
+                bar: Bar::None,
+                tip: "",
+            };
             let now = at.map_or(1.0, |a| (a + 1) as f32);
             to = match slider(ui, egui::Id::unique(("image", id)), &format!("{:<10}", "image"), now, range) {
                 Some(Change::To(v)) => Some(v.round().clamp(1.0, count as f32) as usize - 1),
@@ -282,7 +289,7 @@ impl App {
             Err(e) => return self.log(format!("error {e}"), ERROR),
         };
         if n.path().as_os_str().is_empty() {
-            return self.pick_file(ctx, Pick::Folder { node, then: Then::ExportAll });
+            return self.pick_file(ctx, Pick::Folder { node: vec![node], then: Then::ExportAll });
         }
         self.errors.remove(&vec![node]);
         self.log(format!("> export_all {}", crate::application::graph::doc::plain(&name)), TEXT);

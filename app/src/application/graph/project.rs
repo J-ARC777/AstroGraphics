@@ -15,7 +15,8 @@ use crate::application::graph::merge::{Group, Socket};
 
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
-const VERSION: u32 = 12;
+/// Until version 12, every node had one output, and a choice in some of them said which one that was.
+const VERSION: u32 = 15;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -48,7 +49,8 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         }
         for (i, from) in n.inputs.iter().enumerate() {
             if let Some(from) = from {
-                own += &format!("  in {i} {from}\n");
+                let out = Some(n.out_of(i)).filter(|o| *o > 0).map_or(String::new(), |o| format!(" {o}"));
+                own += &format!("  in {i} {from}{out}\n");
             }
         }
         for b in &n.binds {
@@ -60,6 +62,9 @@ fn write_graph(doc: &Doc, dir: &Path, done: &mut Vec<*const Doc>, out: &mut Stri
         }
         if n.small {
             own += "  small\n";
+        }
+        if let Some(c) = n.lent {
+            own += &format!("  lent {c}\n"); // in what a baked node was made from
         }
         for (i, (_, turns)) in n.routes.iter().filter(|(i, r)| n.inputs.get(**i) == Some(&Some(r.0))) {
             own += &format!("  route {i}{}\n", turns.iter().map(|v| format!(" {v}")).collect::<String>());
@@ -143,6 +148,9 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     n.params.extend(n.kind.params().iter().skip(n.params.len()).map(Param::default));
                 }
                 // Open inputs are not written.
+                if n.kind.spec().grows > 0 {
+                    n.grow();
+                }
                 let want = n.sockets().len(); // none for an Input node, which may have one in a snapshot
                 if n.inputs.len() < want {
                     n.inputs.resize(want, None);
@@ -155,7 +163,18 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
             match word {
                 "" => return Ok(()),
                 "graph" => {
-                    if let Some((nodes, viewed)) = open.replace(Default::default()) {
+                    if let Some((mut nodes, viewed)) = open.replace(Default::default()) {
+                        if version <= 12 {
+                            let chosen: BTreeMap<NodeId, usize> =
+                                nodes.iter().filter_map(|(i, n)| Some((*i, n.chosen_output()?))).collect();
+                            for n in nodes.values_mut() {
+                                let n = Arc::make_mut(n);
+                                for k in 0..n.inputs.len() {
+                                    let from = n.inputs[k].and_then(|f| Some((f, *chosen.get(&f)?)));
+                                    from.into_iter().for_each(|f| n.wire(k, Some(f)));
+                                }
+                            }
+                        }
                         graphs.push(Arc::new(Doc::build(nodes, viewed)?));
                     }
                     return Ok(());
@@ -190,6 +209,7 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                 "mix" => n.mix = number(rest)?,
                 "bypass" => n.bypass = true,
                 "small" => n.small = true,
+                "lent" => n.lent = Some(if rest == "1" { 1 } else { 3 }),
                 "route" => {
                     let (socket, turns) = rest.split_once(' ').ok_or("a route line is incomplete")?;
                     let socket: usize = socket.parse().map_err(|_| "an input number is wrong")?;
@@ -211,7 +231,9 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                     if n.inputs.len() <= socket {
                         n.inputs.resize(socket + 1, None);
                     }
-                    n.inputs[socket] = Some(id(from)?);
+                    let (from, out) = from.split_once(' ').unwrap_or((from, "0"));
+                    let out = out.parse().map_err(|_| "an output number is wrong")?;
+                    n.wire(socket, Some((id(from)?, out)));
                 }
                 "frozen" => {
                     // Files from before M3 leave the number out when it is the node's own.
@@ -238,6 +260,11 @@ fn from_text(text: &str, dir: &Path) -> Result<Doc, String> {
                         let feeds = words.iter().map(|w| w.split('+').map(socket).collect());
                         Arc::make_mut(&mut doc).add_doors(&feeds.collect::<Result<Vec<_>, String>>()?)?;
                     }
+                    let chosen = doc.nodes.get(&out).filter(|_| version <= 12).and_then(|n| n.chosen_output());
+                    let (out, fixed) = match chosen {
+                        Some(o) => (Arc::make_mut(&mut doc).add_end((out, o))?, false),
+                        None => (out, fixed),
+                    };
                     let g = Group { doc, out, fixed };
                     g.check()?;
                     n.group = Some(Arc::new(g));
@@ -320,7 +347,7 @@ mod tests {
             Edit::AddRow(4),
             Edit::Insert { kind: Kind::Math, after: 2 },
             Edit::Set { id: 6, param: 0, value: Value::Expr("R = in2; G = R * \"1".replace('"', "")) },
-            Edit::Connect { from: 0, to: 6, input: 3 },
+            Edit::Connect { from: 0, to: 6, input: 3, out: 0 },
             Edit::Duplicate(4),
             Edit::View(4),
             Edit::Insert { kind: Kind::StarNet, after: 1 },
@@ -479,6 +506,10 @@ mod tests {
         let same = c(&[[0.0, 0.0], [1.0, 1.0]]);
         let p = old("curves 0 0 B\n  set g\n  set 0,0 0.5,0.7 1,1\n");
         assert_eq!(p, [same.clone(), same.clone(), c(&[[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]]), same]);
+        let p = old("mtf_stretch 0 0 B\n  set 0.1\n  set 0.2\n  set 0.9\n");
+        assert_eq!(p, [f(0.1), f(0.2), f(0.9), Value::Choice(1)], "it was per channel, and new nodes are not");
+        let p = old("white_balance 0 0 B\n  set 0\n  set 0\n  set 3\n  set 1\n  set 0.25\n");
+        assert_eq!(p[2..], [f(3.0), f(1.0), f(0.25)], "the sliders end earlier now");
         let p = old("wavelet_sharpen 0 0 B\n  set -1\n  set 0.5\n  set 0.3\n  set 5\n  set 0\n  set 2\n");
         assert_eq!(p, [0.0, 1.5, 1.3, 6.0, 1.0, 1.0, 2.0].map(f));
         let p = old("hsl 0 0 B\n  set -170\n  set 0.5\n  set 1.75\n");
@@ -515,6 +546,61 @@ mod tests {
     }
 
     #[test]
+    fn an_older_split_keeps_its_colors() {
+        for (split, want) in [("-0.3", [0.3, 40.0, 200.0]), ("0.25", [0.25, 200.0, 40.0])] {
+            let sets: String = ["0", "0", "0", "1", "0", "0", split].map(|v| format!("set {v}\n")).concat();
+            let text = format!("{HEAD} 14\ngraph\nnode 0 image_mastering 0 0 M\n{sets}");
+            let d = from_text(&text, Path::new("")).unwrap();
+            assert_eq!(d.nodes[&0].params[6..], want.map(Value::Float));
+        }
+    }
+
+    #[test]
+    fn an_older_noise_reduction_works_as_it_did() {
+        let of = |version: u32, sets: &str| {
+            let text = format!("{HEAD} {version}\ngraph\nnode 0 noise_reduction 0 0 N\n{sets}");
+            from_text(&text, Path::new("")).unwrap().nodes[&0].params.clone()
+        };
+        assert_eq!(of(14, "set 2\nset 3\nset 4\n")[3], Value::Choice(1));
+        assert_eq!(of(VERSION, "set 2\nset 3\nset 4\nset each scale\n")[3], Value::Choice(0));
+    }
+
+    #[test]
+    fn an_older_oval_lies_level() {
+        let mut d = Doc::default();
+        let id = d.add(Kind::RadialGradient, Default::default());
+        d.node_mut(id).unwrap().params[6] = Value::Float(30.0);
+        let text = to_text(&d, Path::new(""));
+        let of = |t: &str| from_text(t, Path::new("")).map(|d| d.nodes[&id].params.clone());
+        assert_eq!(of(&text).unwrap()[6], Value::Float(30.0));
+        let last = text.lines().rfind(|l| l.trim().starts_with("set ")).unwrap();
+        let old = text.replace(last, "").replacen(&format!("{HEAD} {VERSION}"), &format!("{HEAD} 14"), 1);
+        assert_ne!(old.lines().next(), text.lines().next());
+        assert_eq!(of(&old).unwrap()[6], Value::Float(0.0));
+    }
+
+    #[test]
+    fn a_baked_plate_without_an_input_stays_as_it_is() {
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        h.run(&mut d, Edit::Add { kind: Kind::Constant, pos: pos2(0.0, 0.0) }).unwrap();
+        let plate = d.last_added().unwrap();
+        d.node_mut(0).unwrap().params[0] = Value::Path(dir().join("a.tif"));
+        h.run(&mut d, Edit::Mix { id: plate, value: 0.5 }).unwrap();
+        for to_mask in [false, true] {
+            if to_mask {
+                h.run(&mut d, Edit::Connect { from: plate, to: 1, input: 1, out: 0 }).unwrap();
+            }
+            let mut baked = d.clone();
+            h.run(&mut baked, Edit::Merge { ids: vec![plate], bake: true }).unwrap();
+            let back = from_text(&to_text(&baked, &dir()), &dir()).unwrap();
+            let id = baked.last_added().unwrap();
+            let key = |d: &Doc| Keys::of(&d.flat().0, id);
+            assert_eq!((key(&back), back.stale()), (key(&baked), baked.stale()));
+            assert!(back.stale().is_empty(), "{to_mask}");
+        }
+    }
+
+    #[test]
     fn a_baked_node_remembers_its_file() {
         let (mut d, mut h) = (Doc::starter(), History::default());
         h.run(&mut d, Edit::Merge { ids: vec![1, 2], bake: true }).unwrap();
@@ -532,5 +618,52 @@ mod tests {
         assert!(d.nodes[&id].unstored().is_none());
         std::fs::remove_file(&file).unwrap();
         assert!(from_text(&text, &dir()).unwrap().nodes[&id].unstored().is_some(), "made again without its file");
+    }
+
+    #[test]
+    fn outputs_are_saved_and_old_choices_become_wires() {
+        let key = |d: &Doc, id: NodeId| Keys::of(&d.flat().0, id);
+        let (mut d, mut h) = (Doc::starter(), History::default());
+        for e in [
+            Edit::Insert { kind: Kind::Background, after: 1 },
+            Edit::Connect { from: 6, to: 4, input: 1, out: 1 },
+            Edit::Insert { kind: Kind::StarNet, after: 0 },
+        ] {
+            h.run(&mut d, e).unwrap();
+        }
+        let text = to_text(&d, &dir());
+        assert!(text.contains("  in 1 6 1\n") && text.contains("  in 0 6\n"), "{text}");
+        assert_eq!(from_text(&text, &dir()).unwrap().nodes, d.nodes);
+        assert!(from_text(&text.replace("  in 1 6 1\n", "  in 1 6 2\n"), &dir()).is_err(), "there is no third");
+        // Until version 12, the choice said what came out. The same images must go through the wires now.
+        let old = |d: &Doc| {
+            let text = to_text(d, &dir()).replacen(&format!("{HEAD} {VERSION}"), &format!("{HEAD} 12"), 1);
+            from_text(&text, &dir()).unwrap_or_else(|e| panic!("{e}\n{text}"))
+        };
+        h.run(&mut d, Edit::Connect { from: 6, to: 4, input: 1, out: 0 }).unwrap();
+        assert_eq!(old(&d).nodes, d.nodes, "nothing changes where the first one was chosen");
+        for (id, param, to) in [(6, 6, 2), (7, 1, 1)] {
+            let mut before = d.clone();
+            h.run(&mut before, Edit::Set { id, param, value: Value::Choice(1) }).unwrap();
+            let now = old(&before);
+            assert_eq!(now.nodes[&to].source(0), Some((id, 1)));
+            // As the old app did it: whatever the node showed went into the wire.
+            assert_eq!(key(&now, 5), Keys::of(&before, 5));
+        }
+        // A subgraph that ends in such a node.
+        let mut inner = Doc::default();
+        let door = inner.add(Kind::Input, pos2(0.0, 0.0));
+        let stars = inner.add(Kind::StarNet, pos2(360.0, 0.0));
+        let n = inner.node_mut(stars).unwrap();
+        (n.inputs[0], n.params[1]) = (Some(door), Value::Choice(1));
+        let mut d = Doc::starter();
+        let group = d.add(Kind::Group, pos2(0.0, 900.0));
+        let n = d.node_mut(group).unwrap();
+        n.group = Some(Arc::new(Group { doc: Arc::new(inner), out: stars, fixed: true }));
+        n.inputs = vec![Some(1)];
+        d.node_mut(5).unwrap().inputs[0] = Some(group);
+        let (flat, _) = old(&d).flat();
+        let shown = crate::application::graph::doc::origin(&flat, 5).unwrap().2;
+        assert_eq!((shown.kind, shown.choice(1)), (Kind::StarNet, 1));
     }
 }

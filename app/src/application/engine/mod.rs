@@ -11,6 +11,7 @@ mod cache;
 mod cook;
 mod gpu;
 pub mod kernels;
+mod layers;
 pub mod starnet;
 pub mod stars;
 /// The key that a bypassed node has when it is on.
@@ -41,6 +42,7 @@ use crate::application::graph::expr::Program;
 use crate::application::io::image_io::{self, Format, Planes, Save, Stats};
 use crate::application::io::{color, meta};
 use crate::application::math::{Mtf, median};
+use crate::application::reel::{self, Step};
 use crate::application::sequence::numbered;
 use crate::application::spec::{At, Chain, Channels, Drawing, Kernel, Measured, Ty, Warp, Work};
 
@@ -181,10 +183,8 @@ pub struct Cooked {
 /// All channels together.
 #[derive(Clone)]
 pub struct Histogram {
-    /// They go from 0 to `top`.
+    /// They go from 0 to 1 for every image. The last one has all that is brighter too.
     pub bins: Vec<u32>,
-    /// The largest value, but at least 1.
-    pub top: f32,
 }
 
 #[derive(Clone)]
@@ -285,8 +285,15 @@ pub enum Msg {
         node: NodeId,
         path: PathBuf,
         key: u64,
-        /// Values that were outside 0 to 1.
-        cut: usize,
+        made: starnet::Made,
+        seconds: f32,
+    },
+    /// A reel is done: how many images, and where they are.
+    Reeled {
+        node: NodeId,
+        key: u64,
+        folder: PathBuf,
+        count: usize,
         seconds: f32,
     },
     Exported {
@@ -359,6 +366,8 @@ struct Mailbox {
 /// What the thread for long jobs does.
 enum Task {
     Export,
+    /// Small images of these. The number comes back.
+    Reel(Vec<Step>, u64),
     /// Exports for each image of the sequences: the file of every Read Sequence node. The number comes back.
     All(Vec<Turn>, u64),
     StarNet(Tool),
@@ -369,7 +378,7 @@ enum Task {
 impl Task {
     fn name(&self) -> &'static str {
         match self {
-            Task::Export | Task::All(..) => "export",
+            Task::Export | Task::All(..) | Task::Reel(..) => "export",
             Task::StarNet(_) => "StarNet",
             Task::Bake(..) => "bake",
         }
@@ -628,14 +637,21 @@ impl Worker {
                     path,
                     seconds: seconds(),
                 }),
-                Task::StarNet(tool) => self.starnet(&job, tool, &stop).map(|(key, path, cut)| Msg::Ran {
+                Task::StarNet(tool) => self.starnet(&job, tool, &stop).map(|(key, path, made)| Msg::Ran {
                     node: job.node,
                     path,
                     key,
-                    cut,
+                    made,
                     seconds: seconds(),
                 }),
                 Task::All(turns, key) => Ok(self.sweep(&job, turns, *key, &stop)),
+                Task::Reel(steps, key) => self.reel(&job, steps, &stop).map(|(folder, count)| Msg::Reeled {
+                    node: job.node,
+                    key: *key,
+                    folder,
+                    count,
+                    seconds: seconds(),
+                }),
                 Task::Export => (self.export(&job, None, &stop)).map(|(key, path)| Msg::Exported {
                     node: job.node,
                     key,
@@ -689,7 +705,7 @@ impl Worker {
     }
 
     /// Runs StarNet on the node's input. Returns the key of what it worked on, and the file it made.
-    fn starnet(&self, job: &ExportJob, tool: &Tool, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf, usize)> {
+    fn starnet(&self, job: &ExportJob, tool: &Tool, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf, starnet::Made)> {
         if stop() {
             return Err(Fail::Cancelled);
         }
@@ -712,7 +728,7 @@ impl Worker {
             if stop() { Err("cancelled".into()) } else { Ok(()) }
         };
         match starnet::run(starnet::Job { program: &tool.program, planes, linear, stride, to: &to }, &report) {
-            Ok(cut) => Ok((key, to, cut)),
+            Ok(made) => Ok((key, to, made)),
             Err(_) if stop() => Err(Fail::Cancelled),
             Err(e) => fail(&e),
         }
@@ -749,6 +765,63 @@ impl Worker {
         }
     }
 
+    /// Writes a small image of every step. Returns the folder and the number of files.
+    fn reel(&self, job: &ExportJob, steps: &[Step], stop: &dyn Fn() -> bool) -> Cook<(PathBuf, usize)> {
+        use crate::nodes::io::reel as at;
+        let fail = |text: &str| Err(Fail::Node(job.node, text.into()));
+        let Some(node) = job.doc.nodes.get(&job.node) else { return fail("that node no longer exists") };
+        let folder = node.path();
+        if folder.as_os_str().is_empty() {
+            return fail("no folder chosen");
+        }
+        if steps.is_empty() {
+            return fail("connect the steps to show first");
+        }
+        let names = reel::names(node, steps);
+        let total = (steps.len() + names.len()) as f32;
+        let report = |done: usize| self.report(1, "export", job.node, Some(done as f32 / total), None);
+        let load = |_: &Path| stop();
+        // All of them first, so that a step that fails leaves no files.
+        let mut pictures = vec![];
+        let mut pen = (node.choice(at::TEXT_ON) == 1).then(reel::Pen::new);
+        for (i, s) in steps.iter().enumerate() {
+            if stop() {
+                return Err(Fail::Cancelled);
+            }
+            report(i);
+            let quiet = |_, _, _| ();
+            let mut k = Cooker::new(&self.shared, Stop { cook: stop, load: &load }, &quiet);
+            let small = k.small(&job.doc, s.node, node.float(at::SIZE).round() as u32)?;
+            let linear = if node.choice(at::LINEAR) == 1 { Some(false) } else { s.linear };
+            let mut picture = crate::application::ui::viewer::picture(&small.data, small.size, linear);
+            if let Some(pen) = &mut pen {
+                pen.write(&mut picture, &s.text, node.float(at::TEXT_SIZE), node.choice(at::POSITION));
+            }
+            pictures.push(picture);
+        }
+        if names.len() > pictures.len() {
+            pictures.push(reel::sheet(&pictures, node.choice(at::REEL) == 2));
+        }
+        if let Err(e) = std::fs::create_dir_all(folder) {
+            return fail(&format!("{}: {e}", folder.display()));
+        }
+        for (i, (path, p)) in reel::free(folder, &names).iter().zip(&pictures).enumerate() {
+            report(steps.len() + i);
+            let plane = |c: usize| p.pixels().iter().map(|v| v[c] as f32 / 255.0).collect();
+            let mut planes =
+                Planes { size: p.resolution().map(|v| v as u32), data: (0..3).map(plane).collect(), depth: "8" };
+            let profile = color::to_file(&mut planes, 0);
+            let how = Save { quality: node.float(at::QUALITY).round() as u8, profile, ..Save::plain("8") };
+            let go = |_| if stop() { Err("cancelled".into()) } else { Ok(()) };
+            match image_io::save(path, &planes, &how, &go) {
+                Ok(()) => {}
+                Err(e) if e == "cancelled" => return Err(Fail::Cancelled),
+                Err(e) => return fail(&e),
+            }
+        }
+        Ok((folder.to_path_buf(), names.len()))
+    }
+
     /// `number` is the place of the image and the number of images, for names that would all be the same.
     fn export(&self, job: &ExportJob, number: Option<(usize, usize)>, stop: &dyn Fn() -> bool) -> Cook<(u64, PathBuf)> {
         if stop() {
@@ -774,7 +847,7 @@ impl Worker {
         // No file is ever written over: not the sources, and not what was exported before.
         let path = image_io::free(&path);
         let file = |p: &Path| image_io::info(p).ok().map(|i| i.depth);
-        let depth = written(Depths::new(&file).of(&job.doc, job.node));
+        let depth = written(Depths::to_write(&file).of(&job.doc, job.node));
         let (from, moved) = heritage(&job.doc, job.node);
         let format = node.format();
         let meta = from.as_deref().and_then(|f| meta::read(f).for_export(node.choice(7), moved));
@@ -883,6 +956,11 @@ impl Engine {
 
     pub fn export(&self, doc: Arc<Doc>, node: NodeId) {
         self.queue(ExportJob { doc, node, task: Task::Export });
+    }
+
+    /// Writes small images of these. The answer is [`Msg::Reeled`], with this key.
+    pub fn reel(&self, doc: Arc<Doc>, node: NodeId, steps: Vec<Step>, key: u64) {
+        self.queue(ExportJob { doc, node, task: Task::Reel(steps, key) });
     }
 
     /// Exports a node once for each of these. The answer is [`Msg::Swept`], with this key.

@@ -9,9 +9,9 @@ pub const NODE: Spec = Spec {
     params: &[
         float("temperature", -100.0, 100.0, 0.0, 1).ends(0x4f7fd0, 0xe0a040),
         float("tint", -100.0, 100.0, 0.0, 1).ends(0x50b050, 0xc050c0),
-        float("red", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
-        float("green", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
-        float("blue", 0.25, 3.0, 1.0, 3).was(0.1, 4.0),
+        gain("red"),
+        gain("green"),
+        gain("blue"),
     ],
     only_color: true,
     work: Work::Pixel(Pixel {
@@ -21,6 +21,13 @@ pub const NODE: Spec = Spec {
     }),
     ..OP
 };
+
+/// From half to twice as much. Temperature and tint are for more than that.
+const fn gain(name: &'static str) -> Param {
+    scaled(name, 0.5, 2.0, 1.0, 3, Scale::Factor)
+        .was(0.1, 4.0)
+        .tip("How much this channel counts beside the other two. The brightness of grey stays.")
+}
 
 fn args(n: &Node, _: &At) -> Option<Vec<f32>> {
     // One step of 100 is a stop between red and blue, or half a stop of green.

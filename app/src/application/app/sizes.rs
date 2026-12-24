@@ -12,7 +12,7 @@ pub(super) struct Sizes {
     pub(super) seen: [f32; 6],
     /// Frames for which the panels must take their size from here.
     pub(super) set: u8,
-    /// Whether the panels at the sides show: FILMSTRIP and the one at the right.
+    /// Whether the panels at the sides show: FILMSTRIP, which the console can share, and the one at the right.
     pub(super) sides: [bool; 2],
 }
 
@@ -41,17 +41,18 @@ impl Default for Sizes {
 }
 
 impl Sizes {
-    /// For the layout with the graph in the middle. There, GRAPH is the height of the image.
+    /// For the layout with the graph in the middle. There, GRAPH is the height of the image, and the console is
+    /// below the filmstrip.
     pub(super) fn graph_first() -> Self {
         let limits = [
             ([180.0, 700.0], 0.3),
             ([300.0, 1400.0], 0.5),
-            ([128.0, 500.0], 0.35),
+            ([150.0, 1400.0], 0.7),
             ([180.0, 1200.0], 0.7),
             ([140.0, 600.0], 0.3),
             ([120.0, 500.0], 0.3),
         ];
-        Self { limits, shares: [0.17, 0.3, 0.16, 0.5, 0.18, 0.22], ..Self::default() }
+        Self { limits, shares: [0.17, 0.3, 0.36, 0.5, 0.18, 0.22], ..Self::default() }
     }
 }
 

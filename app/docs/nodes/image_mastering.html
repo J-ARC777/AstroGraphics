@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMAGE MASTERING · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-adjust.html">ADJUST</a></nav>
+<h1>IMAGE MASTERING</h1>
+<p>The last touch on a finished, stretched image, near the end of the graph. Every slider moves little over its whole length, so a lifted black or a slightly lower contrast is easy to set exactly. Nothing gets cut off, and the tone sliders keep the colors. A look sets all sliders at once, and your own looks can be saved. Use MIX for less of all of it. For strong changes there are <a href="levels.html">LEVELS</a>, <a href="curves.html">CURVES</a> and <a href="color_balance.html">COLOR BALANCE</a>.</p>
+<dl>
+<dt>Console name</dt><dd><code>image_mastering</code></dd>
+<dt>In</dt><dd>image, mask (optional, where the node works)</dd>
+<dt>Out</dt><dd>image, with the channels of its input</dd>
+<dt>Search words</dt><dd>look preset film emulation analog negative slide print master finish grade lift tone fade matte black white decontrast split toning</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>lift</code></td><td>0.0000 to 0.0800, default 0.0100<br>How bright black becomes. It fades out softly before the midtones.</td></tr>
+<tr><td><code>contrast</code></td><td>-0.400 to 0.350, default 0.060<br>Steeper or flatter around the pivot. Black and white stay.</td></tr>
+<tr><td><code>pivot</code></td><td>0.000 to 0.900, default 0.000<br>The tone that contrast leaves alone. At 0 it is the median of the image.</td></tr>
+<tr><td><code>white</code></td><td>0.8500 to 1.0000, default 0.9900<br>How bright white becomes. The highlights come down with it softly, and star cores brighter than white, too.</td></tr>
+<tr><td><code>saturation</code></td><td>-1.000 to 0.300, default 0.050<br>More color mostly where there is little, so strong colors stay. At -1 the image is black and white.</td></tr>
+<tr><td><code>warmth</code></td><td>-1.00 to 1.00, default 0.00</td></tr>
+<tr><td><code>split_tone</code></td><td>0.00 to 1.00, default 0.00<br>Gives the shadows one color and the highlights another. The two hues below say which.</td></tr>
+<tr><td><code>shadow_hue</code></td><td>0 to 360, default 200<br>The color that split_tone gives the shadows.</td></tr>
+<tr><td><code>light_hue</code></td><td>0 to 360, default 40<br>The color that split_tone gives the highlights.</td></tr>
+</table>
+<nav class="steps"><a href="lut.html">← LUT</a><a class="next" href="background_extract.html">BACKGROUND EXTRACT →</a></nav>
+</body>
+</html>

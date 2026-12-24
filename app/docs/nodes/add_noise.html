@@ -9,19 +9,21 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-noise.html">NOISE</a></nav>
 <h1>ADD NOISE</h1>
-<p>Adds grain. The same seed gives the same grain.</p>
+<p>Adds noise or film grain. Gaussian and Uniform are noise in single pixels, as strong everywhere. Film grain has soft clumps, strongest in the midtones and gone in black and white: a last step for a finished image, after noise reduction. The same seed gives the same noise.</p>
 <dl>
 <dt>Console name</dt><dd><code>add_noise</code></dd>
 <dt>In</dt><dd>image, mask (optional, where the node works)</dd>
 <dt>Out</dt><dd>image, with the channels of its input</dd>
-<dt>Search words</dt><dd>grain film dither</dd>
+<dt>Search words</dt><dd>grain film dither analog texture</dd>
 </dl>
 <table>
 <tr><th>Parameter</th><th>Values</th></tr>
 <tr><td><code>amount</code></td><td>0.0000 to 0.2500, default 0.0200</td></tr>
-<tr><td><code>shape</code></td><td>Gaussian / Uniform; default gaussian</td></tr>
+<tr><td><code>shape</code></td><td>Gaussian / Uniform / Film grain; default gaussian</td></tr>
 <tr><td><code>color</code></td><td>Mono / Color; default mono</td></tr>
 <tr><td><code>seed</code></td><td>0 to 999, default 1</td></tr>
+<tr><td><code>size</code></td><td>1.0 to 8.0, default 2.0<br>Of the clumps of film grain, in pixels of the image.</td></tr>
+<tr><td><code>roughness</code></td><td>0.00 to 1.00, default 0.40<br>How much finer grain there is between the clumps.</td></tr>
 </table>
 <nav class="steps"><a href="median.html">← MEDIAN</a></nav>
 </body>

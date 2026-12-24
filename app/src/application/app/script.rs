@@ -62,6 +62,16 @@ impl App {
     /// `--play script`: see the module.
     pub(super) fn run_play(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let Some(play) = &mut self.play else { return };
+        if let Some(mouse) = play.counted() {
+            raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+            raw.focused = true;
+            if let Some(p) = mouse {
+                raw.events.push(egui::Event::PointerMoved(p));
+                ctx.request_repaint();
+            }
+            self.idle_at = Instant::now();
+            return;
+        }
         ctx.request_repaint();
         // The real mouse must not disturb the script.
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
@@ -81,6 +91,15 @@ impl App {
             Ok(Some(Act::Shot(path))) => {
                 self.pop_shot = self.args.windows.then(|| path.clone());
                 save_screen(ctx, path, false);
+            }
+            Ok(Some(Act::Count(seconds, near))) => {
+                play.count(seconds, near);
+                // Nothing else may wake the app.
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs_f32(seconds + 0.05));
+                    ctx.request_repaint();
+                });
             }
             Ok(Some(Act::Size(s))) => {
                 // Scripts count the window in points of the design, whatever the interface size.

@@ -9,7 +9,7 @@
 <body>
 <nav><a href="../index.html">All nodes</a> / <a href="group-stretch.html">STRETCH</a></nav>
 <h1>MTF STRETCH</h1>
-<p>Brightens faint data with a midtones curve between a black and a white point.</p>
+<p>Brightens faint data with a midtones curve between a black and a white point. Keep color applies the curve to the brightness, so that hues stay as they are. Per channel applies it to red, green and blue by themselves, which can turn orange into red.</p>
 <dl>
 <dt>Console name</dt><dd><code>mtf_stretch</code></dd>
 <dt>In</dt><dd>image, mask (optional, where the node works)</dd>
@@ -21,6 +21,7 @@
 <tr><td><code>shadows</code></td><td>0.0000 to 1.0000, default 0.0000</td></tr>
 <tr><td><code>midtones</code></td><td>0.0001 to 0.9999, default 0.5000</td></tr>
 <tr><td><code>highlights</code></td><td>0.0000 to 1.0000, default 1.0000</td></tr>
+<tr><td><code>color</code></td><td>Keep color / Per channel; default keep color</td></tr>
 </table>
 <nav class="steps"><a href="masked_stretch.html">← MASKED STRETCH</a><a class="next" href="ghs_stretch.html">GHS STRETCH →</a></nav>
 </body>

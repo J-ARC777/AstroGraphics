@@ -5,7 +5,7 @@ pub const NODE: Spec = Spec {
     name: "SYNTHETIC STARS",
     group: "FILTER",
     about: "Draws a round star (Moffat profile) with the light of each star that Star Detect found, as a mono \
-            layer. Put it over a starless image with Layer Merge, mode Screen or Add.",
+            layer. Put it over a starless image with Layer Merge, mode Screen or Add. Bypassed, the layer is empty.",
     words: "stars replace round reduce moffat recompose star layer",
     inputs: &[Ty::Points],
     channels: Channels::One,

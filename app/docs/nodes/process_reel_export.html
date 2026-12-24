@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROCESS REEL EXPORT · AstroGraphics</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav><a href="../index.html">All nodes</a> / <a href="group-buffer-io.html">BUFFER / IO</a></nav>
+<h1>PROCESS REEL EXPORT</h1>
+<p>Shows an edit step by step: saves a small image of every node that you wire into it when you press EXPORT. A new input shows up as soon as the last one has a wire. The files are numbered in the order of the inputs and named after the nodes. It can also write one reel with all steps in it, and put a text onto each image. It never writes over a file.</p>
+<dl>
+<dt>Console name</dt><dd><code>process_reel_export</code></dd>
+<dt>In</dt><dd>an image for each step, up to 16</dd>
+<dt>Out</dt><dd>none</dd>
+<dt>Search words</dt><dd>breakdown contact sheet thumbnails steps demo small images before after tutorial label caption</dd>
+</dl>
+<table>
+<tr><th>Parameter</th><th>Values</th></tr>
+<tr><td><code>folder</code></td><td>a folder</td></tr>
+<tr><td><code>size</code></td><td>128 to 2048, default 512<br>Pixels along the longer side. Smaller images stay as they are.</td></tr>
+<tr><td><code>format</code></td><td>JPG / PNG; default jpg</td></tr>
+<tr><td><code>quality</code></td><td>1 to 100, default 90</td></tr>
+<tr><td><code>linear</code></td><td>Stretched / As it is; default stretched<br>How a step with linear data looks, which would be nearly black: stretched like in the filmstrip, or as it is.</td></tr>
+<tr><td><code>reel</code></td><td>Off / Row / Grid; default off<br>One more image with all steps in it.</td></tr>
+<tr><td><code>text</code></td><td>Off / On; default off<br>Writes the name of the step, or a text of yours, onto each image.</td></tr>
+<tr><td><code>text_size</code></td><td>2.0 to 10.0, default 5.0<br>Height of the letters, in percent of the height of the image.</td></tr>
+<tr><td><code>position</code></td><td>Bottom left / Bottom right / Top left / Top right; default bottom left</td></tr>
+<tr><td><code>numbers</code></td><td>Off / On; default off<br>Puts the number of the step before its text.</td></tr>
+<tr><td><code>text_1 … text_16</code></td><td>words; empty for the name of the node that comes in</td></tr>
+</table>
+<nav class="steps"><a href="write.html">← WRITE</a><a class="next" href="switch.html">SWITCH →</a></nav>
+</body>
+</html>
