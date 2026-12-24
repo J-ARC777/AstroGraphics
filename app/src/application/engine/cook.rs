@@ -545,6 +545,7 @@ impl<'a> Cooker<'a> {
             }
             Work::Drawn(draw) => {
                 let stars = self.stars(doc, input)?;
+                let draw = if node.bypass { |_: &_, _: &_, [w, h]: [usize; 2], _| vec![0.0; w * h] } else { draw };
                 alone(self.drawn(id, draw, node, &src, &stars, area)?)
             }
             _ => unreachable!("makes no image"),

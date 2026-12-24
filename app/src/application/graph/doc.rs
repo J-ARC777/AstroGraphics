@@ -183,8 +183,15 @@ impl Node {
         let image = self.group.is_some() && matches!(self.output(), Some(Ty::Image | Ty::Mask));
         self.frozen.as_ref().filter(|f| image && f.file().is_none())
     }
-    /// Bypass passes the first input on, so that must be what the node puts out.
+    /// Draws an image of its own from a list of stars, to put over another one. Bypassed, it draws nothing.
+    pub fn is_layer(&self) -> bool {
+        matches!(self.kind.spec().work, Work::Drawn(_)) && self.output() == Some(Ty::Image)
+    }
+    /// Bypass passes the first input on, so that must be what the node puts out, unless it is a layer.
     pub fn can_bypass(&self) -> bool {
+        if self.is_layer() {
+            return true;
+        }
         let first = self.sockets().first().copied();
         !matches!(self.kind, Kind::Read | Kind::Sequence | Kind::Write | Kind::Output | Kind::Dot)
             && first.is_some()
@@ -1644,7 +1651,7 @@ fn follow(mut doc: &Doc, mut id: NodeId, stored: bool) -> Option<(&Doc, NodeId, 
             };
         } else if n.kind == Kind::Switch && !n.bypass {
             id = (*n.inputs.get(n.choice(0))?)?;
-        } else if n.bypass || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output | Kind::Dot) {
+        } else if n.bypass && !n.is_layer() || matches!(n.kind, Kind::Write | Kind::Input | Kind::Output | Kind::Dot) {
             id = (*n.inputs.first()?)?;
         } else {
             return Some((doc, id, n));
@@ -1931,6 +1938,9 @@ impl<'a> Keys<'a> {
             }
         }
         n.mix.to_bits().hash(&mut h);
+        if n.bypass {
+            "empty".hash(&mut h);
+        }
         if let Some(r) = &n.result {
             (&r.path, (self.stat)(&r.path)).hash(&mut h);
         }

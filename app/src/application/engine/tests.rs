@@ -2095,6 +2095,33 @@ fn a_bypass_above_levels_gives_the_pixels_of_a_graph_without_that_node() {
 }
 
 #[test]
+fn a_bypassed_layer_is_empty() {
+    let (f, img) = painted("layer-off", [200, 150], 3, |_, x, y| {
+        let r = (x as f32 - 100.0).powi(2) + (y as f32 - 75.0).powi(2);
+        0.1 + 0.7 * (-r / 8.0).exp()
+    });
+    let e = engine(1 << 30);
+    for kind in [Kind::Spikes, Kind::SyntheticStars] {
+        let (mut d, find) = only(&f, Kind::Stars, &[]);
+        let read = d.nodes[&find].inputs[0];
+        let layer = d.add(kind, Default::default());
+        d.node_mut(layer).unwrap().inputs[0] = Some(find);
+        let merge = d.add(Kind::Blend, Default::default());
+        let n = d.node_mut(merge).unwrap();
+        (n.inputs[0], n.inputs[1]) = (read, Some(layer));
+        assert_eq!(n.param(0).name, "mode");
+        n.params[0] = Value::Choice(4); // screen
+        let lit = render(&e, &d, merge).unwrap().data;
+        assert!(lit != img.data, "{kind:?} draws something");
+        d = with(&d, &[Edit::Bypass(layer)]);
+        assert!(render(&e, &d, layer).unwrap().data.iter().flatten().all(|v| *v == 0.0), "{kind:?}");
+        close(&render(&e, &d, merge).unwrap(), |c, i| img.data[c][i], 1e-6);
+        d = with(&d, &[Edit::Bypass(layer)]);
+        assert_eq!(render(&e, &d, merge).unwrap().data, lit);
+    }
+}
+
+#[test]
 fn bypass_and_back_makes_nothing_again() {
     let (f, _) = image("bypass-hdr", [1500, 1000], 3);
     let (mut d, hdr) = only(&f, Kind::Hdr, &[]);

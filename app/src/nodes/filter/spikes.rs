@@ -5,7 +5,7 @@ pub const NODE: Spec = Spec {
     name: "DIFFRACTION SPIKES",
     group: "FILTER",
     about: "Draws rays from the brightest stars that Star Detect found, as a mono layer. Put it over the image \
-            with Layer Merge, mode Screen or Add.",
+            with Layer Merge, mode Screen or Add. Bypassed, the layer is empty.",
     words: "rays vanes newtonian stars flare",
     inputs: &[Ty::Points],
     channels: Channels::One,
