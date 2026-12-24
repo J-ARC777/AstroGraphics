@@ -855,13 +855,13 @@ impl App {
             Cmd::Undo => {
                 if let Some((text, path)) = self.history.undo(&mut self.doc) {
                     self.show_step(path);
-                    self.log(format!("> undo ({text})"), TEXT);
+                    self.log(format!("> undo ({})", brief(&text)), TEXT);
                 }
             }
             Cmd::Redo => {
                 if let Some((text, path)) = self.history.redo(&mut self.doc) {
                     self.show_step(path);
-                    self.log(format!("> redo ({text})"), TEXT);
+                    self.log(format!("> redo ({})", brief(&text)), TEXT);
                 }
             }
             Cmd::Copy => _ = self.copy(ctx),
@@ -2593,6 +2593,15 @@ fn duration(seconds: f32) -> String {
 /// Whether a kind of node can be in a subgraph, or in the main graph.
 fn belongs(kind: Kind, inside: bool) -> bool {
     !matches!((kind, inside), (Kind::Write, true) | (Kind::Input | Kind::Output, false))
+}
+
+/// What undo says about a step: of nodes that were moved, not where to.
+fn brief(text: &str) -> &str {
+    match text.split(' ').next() {
+        Some("move") if !text.starts_with("move wire to ") => "move",
+        Some("shift") => "move",
+        _ => text,
+    }
 }
 
 /// How a node looks before it is placed.

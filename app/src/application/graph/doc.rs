@@ -650,10 +650,8 @@ impl Edit {
             Edit::Frame { ids, pos } if ids.is_empty() => format!("add frame {:.0} {:.0}", pos.x, pos.y),
             Edit::Frame { ids, .. } => format!("frame {}", names(ids)),
             Edit::Small { ids, on } => format!("{} {}", if *on { "shrink" } else { "expand" }, names(ids)),
-            Edit::Route { to, input, turns } => {
-                let turns: String = turns.iter().map(|v| format!(" {v}")).collect();
-                format!("route {}:{}{turns}", name(to), input + 1)
-            }
+            // Only the mouse does this, so there is no command for it.
+            Edit::Route { to, .. } => format!("move wire to {}", name(to)),
             Edit::AddRow(id) => format!("add_row {}", name(id)),
             Edit::RemoveRow { id, row } => format!("remove_row {} {}", name(id), row + 1),
         }
