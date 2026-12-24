@@ -490,7 +490,12 @@ impl<'a> Cooker<'a> {
 
         let fail = |id, text: &str| Err(Fail::Node(id, text.into()));
         let (doc, first, top) = members[0];
-        let Some(input) = top.inputs[0] else { return fail(first, "the first input is not connected") };
+        let Some(input) = top.inputs[0] else {
+            let free = top.kind.spec().free;
+            let text =
+                if free { "there is no image yet to take the size from" } else { "the first input is not connected" };
+            return fail(first, text);
+        };
         let mut need = area.grow([self.reach(node); 2]);
         let mut warp = None;
         if let Work::Geometry(f) = work {

@@ -4,7 +4,9 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "LINEAR GRADIENT",
     group: "MASK",
-    about: "A mask that fades from one point to another.",
+    about: "A mask that fades from one point to another. It needs no input: without one it is as large as the image \
+            that it masks.",
+    free: true,
     words: "graduated ramp",
     params: &[
         float("x1", 0.0, 1.0, 0.5, 3),

@@ -61,6 +61,10 @@ pub struct Spec {
     pub class: Class,
     pub inputs: &'static [Ty],
     pub output: Option<Ty>,
+    /// The first input only says how large the result is. Without a wire, [`Doc::lend_sizes`] finds an image for that.
+    ///
+    /// [`Doc::lend_sizes`]: crate::application::graph::doc::Doc
+    pub free: bool,
     /// For a node with several outputs: their names, and the choice among the parameters whose first options are
     /// these. That choice says what the view shows; a wire always carries the output that it comes from.
     pub outputs: Option<(usize, &'static [&'static str])>,
@@ -97,6 +101,7 @@ pub const OP: Spec = Spec {
     class: Class::Live,
     inputs: &[Ty::Image, Ty::Mask],
     output: Some(Ty::Image),
+    free: false,
     outputs: None,
     channels: Channels::Same,
     params: &[],

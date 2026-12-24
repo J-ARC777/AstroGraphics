@@ -2095,6 +2095,41 @@ fn a_bypass_above_levels_gives_the_pixels_of_a_graph_without_that_node() {
 }
 
 #[test]
+fn gradients_need_no_input() {
+    let ((f, _), (small, _)) = (image("free", [160, 90], 3), image("free-small", [60, 50], 3));
+    let e = engine(1 << 30);
+    for kind in [Kind::RadialGradient, Kind::LinearGradient] {
+        // The first file is another one, of another size.
+        let mut d = Doc::default();
+        let other = d.add(Kind::Read, Default::default());
+        let read = d.add(Kind::Read, Default::default());
+        let mask = d.add(kind, Default::default());
+        assert!(!d.has_image(mask) && render(&e, &d.flat().0, mask).unwrap_err().contains("no image yet"));
+        d.node_mut(other).unwrap().params[0] = Value::Path(small.0.clone());
+        d.node_mut(read).unwrap().params[0] = Value::Path(f.0.clone());
+        assert!(d.has_image(mask));
+        assert_eq!(render(&e, &d.flat().0, mask).unwrap().size, [60, 50], "it masks nothing yet");
+        // Through another mask node into the mask input.
+        let refine = d.add(Kind::MaskRefine, Default::default());
+        d.node_mut(refine).unwrap().inputs[0] = Some(mask);
+        let exposure = d.add(Kind::Exposure, Default::default());
+        let n = d.node_mut(exposure).unwrap();
+        (n.inputs[0], n.inputs[1], n.params[0]) = (Some(read), Some(refine), F(1.0));
+        let mut wired = d.clone();
+        wired.node_mut(mask).unwrap().inputs[0] = Some(read);
+        for id in [mask, exposure] {
+            let [a, b] = [&d, &wired].map(|d| render(&e, &d.flat().0, id).unwrap());
+            assert_eq!((a.size, &a.data), ([160, 90], &b.data), "{kind:?}");
+        }
+        assert_eq!(d.nodes[&mask].inputs, [None], "the graph of the user has no new wire");
+        // Where the image is made with the mask, it cannot give the size.
+        let mut round = d.clone();
+        round.node_mut(exposure).unwrap().inputs[0] = Some(mask);
+        assert_eq!(render(&e, &round.flat().0, exposure).unwrap().size, [60, 50]);
+    }
+}
+
+#[test]
 fn a_bypassed_layer_is_empty() {
     let (f, img) = painted("layer-off", [200, 150], 3, |_, x, y| {
         let r = (x as f32 - 100.0).powi(2) + (y as f32 - 75.0).powi(2);

@@ -1502,9 +1502,13 @@ impl App {
 
     /// Asks for what the properties of the selected node show about its input.
     fn request_plot(&mut self) {
-        let node = self.graph.selected.and_then(|id| self.level.nodes.get(&id));
-        let input = node.filter(|n| n.kind.shows_input()).and_then(|n| n.inputs[0]);
-        let input = input.map(|i| self.flat_id(i)).filter(|i| self.live.seen.nodes.contains_key(i));
+        let node = self.graph.selected.and_then(|id| Some((id, self.level.nodes.get(&id)?)));
+        let input = node.filter(|(_, n)| n.kind.shows_input()).and_then(|(id, n)| match n.inputs[0] {
+            // One that works without a wire has an image in the flat graph.
+            None if n.kind.spec().free => self.live.seen.nodes.get(&self.flat_id(id))?.inputs[0],
+            from => from.map(|i| self.flat_id(i)),
+        });
+        let input = input.filter(|i| self.live.seen.nodes.contains_key(i));
         let ready = |i: &NodeId| {
             let files = sources(&self.live.seen, *i);
             !files.is_empty() && files.iter().all(|f| !f.as_os_str().is_empty())

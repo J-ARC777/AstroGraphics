@@ -266,7 +266,41 @@ impl Doc {
             }
         }
         d.part_outputs(&mut p);
+        d.lend_sizes();
         (d, p)
+    }
+
+    /// Connects every node that only needs a size, and has no wire for it, to an image that has one. So nothing
+    /// that works on a flat graph has to know about it.
+    fn lend_sizes(&mut self) {
+        let alone = |(id, n): (&NodeId, &Arc<Node>)| (n.kind.spec().free && n.inputs[0].is_none()).then_some(*id);
+        for id in self.nodes.iter().filter_map(alone).collect::<Vec<_>>() {
+            if let Some(from) = self.size_for(id) {
+                Arc::make_mut(self.nodes.get_mut(&id).expect("just seen")).inputs[0] = Some(from);
+            }
+        }
+    }
+
+    /// The image whose size a node takes that has no input: the one that the nearest node after it works on, or
+    /// else the first file.
+    pub fn size_for(&self, id: NodeId) -> Option<NodeId> {
+        let (mut seen, mut next) = (HashSet::from([id]), vec![id]);
+        while !next.is_empty() {
+            let mut after = vec![];
+            for (i, n) in self.nodes.iter().filter(|(_, n)| n.inputs.iter().flatten().any(|f| next.contains(f))) {
+                if !seen.insert(*i) {
+                    continue;
+                }
+                after.push(*i);
+                let images = n.sockets().into_iter().zip(&n.inputs).filter(|(ty, _)| *ty == Ty::Image);
+                let first = images.filter_map(|(_, from)| *from).next();
+                if let Some(from) = first.filter(|f| self.ends_in_image(*f) && !self.is_upstream(id, *f)) {
+                    return Some(from);
+                }
+            }
+            next = after;
+        }
+        self.nodes.iter().find(|(i, n)| n.kind.reads() && self.ends_in_image(**i)).map(|(i, _)| *i)
     }
 
     /// Makes every node put out one image. The choice in a node with several outputs says which one the view

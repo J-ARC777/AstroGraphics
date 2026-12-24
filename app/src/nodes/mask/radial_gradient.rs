@@ -4,7 +4,8 @@ use crate::nodes::prelude::*;
 pub const NODE: Spec = Spec {
     name: "RADIAL GRADIENT",
     group: "MASK",
-    about: "An oval mask with a soft edge.",
+    about: "An oval mask with a soft edge. It needs no input: without one it is as large as the image that it masks.",
+    free: true,
     words: "ellipse circle vignette",
     params: &[
         float("x", 0.0, 1.0, 0.5, 3),

@@ -898,6 +898,12 @@ impl Doc {
 
     /// Whether a node has what it needs to show an image: a chain of first inputs up to a file.
     pub fn has_image(&self, id: NodeId) -> bool {
+        let last = self.chain(id).last().copied();
+        let free = last.filter(|i| self.nodes[i].kind.spec().free);
+        self.ends_in_image(id) || free.is_some_and(|i| self.size_for(i).is_some())
+    }
+    /// The same, but a node that finds its size by itself does not count.
+    pub(super) fn ends_in_image(&self, id: NodeId) -> bool {
         self.chain(id).last().and_then(|i| self.nodes.get(i)).is_some_and(|n| match n.kind {
             k if k.reads() => !n.path().as_os_str().is_empty(),
             Kind::Input => true,
