@@ -147,6 +147,11 @@ impl App {
             let (used, budget) = self.engine.memory();
             ui.label(quiet(format!("CACHE {:.1}/{:.0} GB", used as f32 / 1e9, budget as f32 / 1e9)));
             let fps = self.clock.fps().map_or("IDLE".into(), |f| format!("{f:.0} FPS"));
+            // One frame more, so that it says IDLE after the last one. A later frame would take the place of one that
+            // is asked for already.
+            if self.clock.fps().is_some() && !ui.ctx().has_requested_repaint() {
+                ui.ctx().request_repaint_after_secs(0.15);
+            }
             let ms = self.latency.recent().map_or("– ms".into(), |m| format!("{m:.1} ms"));
             ui.label(small(format!("{fps} · SLIDER {ms}"))).on_hover_text(
                 "Frame rate while drawing, and the median time from a slider move to the finished GPU frame that shows it.\n\

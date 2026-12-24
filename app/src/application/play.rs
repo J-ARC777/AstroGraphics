@@ -4,15 +4,20 @@
 //! `hold x0 y0 x1 y1` and `release x y` (a drag in two parts), `wheel x y points`,
 //! `key Z [ctrl] [shift]`, `down Z` (again: the key repeats), `up Z`, `wait` (some frames more), `type text`, `size w h`, `shot file.tif`. Every step waits until the engine
 //! is idle, unless it begins with `!`. The app closes at the end.
+//! `rest seconds` leaves the app alone, and `stir seconds x y` moves the mouse about near a place. Both print how many
+//! frames the app drew.
 //! Repeat the option to play several scripts, or one many times: each starts afresh in the same window.
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 
 pub enum Act {
     Input(Vec<Event>),
     Shot(PathBuf),
+    /// Counts the frames for some seconds, with the mouse moving about a place or without any input.
+    Count(f32, Option<Pos2>),
     Size(egui::Vec2),
     /// Back to how the app starts.
     Restart,
@@ -22,6 +27,14 @@ pub enum Act {
 
 pub struct Play {
     acts: VecDeque<Act>,
+    count: Option<Count>,
+}
+
+struct Count {
+    since: Instant,
+    seconds: f32,
+    frames: u32,
+    near: Option<Pos2>,
 }
 
 impl Play {
@@ -107,12 +120,14 @@ impl Play {
                 }
                 "wait" => acts.extend((0..40).map(|_| Act::Settle(1))),
                 "size" => acts.push_back(Act::Size(at(1).to_vec2())),
+                "rest" => acts.push_back(Act::Count(words[1].parse().unwrap(), None)),
+                "stir" => acts.push_back(Act::Count(words[1].parse().unwrap(), Some(at(2)))),
                 "shot" => acts.push_back(Act::Shot(words[1].into())),
                 other => panic!("unknown step {other}"),
             }
         }
         acts.push_back(Act::Settle(8));
-        Self { acts }
+        Self { acts, count: None }
     }
 
     /// Starts over first. The window gets its size before that, because the panels keep theirs.
@@ -121,6 +136,28 @@ impl Play {
             self.acts.push_front(act);
         }
         self
+    }
+
+    pub fn counting(&self) -> bool {
+        self.count.is_some()
+    }
+
+    pub fn count(&mut self, seconds: f32, near: Option<Pos2>) {
+        self.count = Some(Count { since: Instant::now(), seconds, frames: 0, near });
+    }
+
+    /// While frames are counted: where the mouse is now, if it moves.
+    pub fn counted(&mut self) -> Option<Option<Pos2>> {
+        let c = self.count.as_mut()?;
+        if c.since.elapsed().as_secs_f32() >= c.seconds {
+            let what = if c.near.is_some() { "stir" } else { "rest" };
+            eprintln!("{what}: {} frames in {} s", c.frames, c.seconds);
+            self.count = None;
+            return None;
+        }
+        c.frames += 1;
+        let turn = c.since.elapsed().as_secs_f32() * 5.0;
+        Some(c.near.map(|p| p + egui::vec2(turn.sin() * 40.0, turn.cos() * 2.0)))
     }
 
     /// The next thing to do this frame. `Err` once the script is over.

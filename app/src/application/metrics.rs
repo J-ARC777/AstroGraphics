@@ -95,9 +95,56 @@ impl FrameClock {
     }
 }
 
+/// Keeps the window from drawing far more often than a screen shows, which only costs power.
+#[derive(Default)]
+pub struct Pace {
+    last: Option<Instant>,
+    moved: Option<Instant>,
+}
+
+impl Pace {
+    /// A little under the time between two pictures of a 60 Hz screen.
+    const FRAME: Duration = Duration::from_millis(16);
+    /// So long after a value changed the next change is likely, and must show at once.
+    const LIVELY: Duration = Duration::from_millis(300);
+
+    /// A value changed: a slider, a wheel or a point of a curve moves.
+    pub fn moved(&mut self, now: Instant) {
+        self.moved = Some(now);
+    }
+
+    /// How long the frame that begins now has to wait.
+    pub fn rest(&self, now: Instant) -> Duration {
+        if self.moved.is_some_and(|m| now.saturating_duration_since(m) < Self::LIVELY) {
+            return Duration::ZERO;
+        }
+        self.last.map_or(Duration::ZERO, |l| Self::FRAME.saturating_sub(now.saturating_duration_since(l)))
+    }
+
+    /// The frame goes on at this time.
+    pub fn begun(&mut self, now: Instant) {
+        self.last = Some(now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frames_keep_their_distance_unless_a_value_moves() {
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        let mut pace = Pace::default();
+        assert_eq!(pace.rest(start), ms(0));
+        pace.begun(start);
+        assert_eq!(pace.rest(start + ms(4)), ms(12));
+        // The first frame after a pause comes at once.
+        assert_eq!(pace.rest(start + ms(40)), ms(0));
+        pace.moved(start + ms(2));
+        assert_eq!(pace.rest(start + ms(4)), ms(0));
+        pace.begun(start + ms(400));
+        assert_eq!(pace.rest(start + ms(401)), ms(15));
+    }
+
     #[test]
     fn percentiles() {
         let v: Vec<f32> = (0..=100).rev().map(|x| x as f32).collect();

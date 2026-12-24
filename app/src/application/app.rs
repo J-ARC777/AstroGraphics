@@ -26,7 +26,7 @@ use crate::application::graph::project::{self, is_project};
 use crate::application::io::image_io::{self, is_image};
 use crate::application::looks::Looks;
 use crate::application::menus::{Cmd, MENUS, NODES, POPS, RECENT, RECIPES};
-use crate::application::metrics::{FrameClock, Latency};
+use crate::application::metrics::{FrameClock, Latency, Pace};
 use crate::application::play::{Act, Play};
 use crate::application::recipes::Shelf;
 use crate::application::settings::{Settings, TINTS, USUAL_SCALE};
@@ -192,6 +192,7 @@ pub struct App {
     frame_start: Instant,
     latency: Arc<Latency>,
     clock: FrameClock,
+    pace: Pace,
     memory: Option<(f32, f32)>,
     memory_at: Instant,
     log: Vec<(String, String, Color32)>,
@@ -457,6 +458,7 @@ impl App {
             changed_at: None,
             frame_start: Instant::now(),
             clock: FrameClock::default(),
+            pace: Pace::default(),
             memory,
             memory_at: Instant::now(),
             log: vec![],
@@ -1970,8 +1972,15 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.changed_at.take().is_some() {
+            self.pace.moved(self.frame_start);
+        }
+        // Scripts go as fast as they can, except where they count the frames.
+        if !self.args.bench && self.play.as_ref().is_none_or(|p| p.counting()) {
+            std::thread::sleep(self.pace.rest(Instant::now()));
+        }
+        self.pace.begun(Instant::now());
         let dt = self.clock.tick();
-        self.changed_at = None;
         // Typing in one field is one step too, as a drag is. So are the clicks of a double-click.
         let (down, time) = ctx.input(|i| (i.pointer.any_down(), i.time));
         if down {
