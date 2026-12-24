@@ -254,6 +254,9 @@ pub struct Measured {
     pub median: Vec<f32>,
     /// Spread of the noise of each channel, at the size it was measured.
     pub noise: Vec<f32>,
+    /// The same in each wavelet layer: of the brightness, and of what each channel has beside it. Only for a chain
+    /// that asked for it with [`Chain::layers`].
+    pub layers: Vec<[f32; 4]>,
     /// A small copy of the image.
     pub small: Planes,
 }
@@ -285,6 +288,8 @@ pub struct Chain {
     pub passes: Vec<Pass>,
     /// The noise of the image decides something. `At` has it then.
     pub noise: bool,
+    /// So does the noise of each wavelet layer.
+    pub layers: bool,
 }
 
 impl Chain {
@@ -298,6 +303,12 @@ impl Chain {
     pub fn noise(&mut self, at: &At) -> [f32; 3] {
         self.noise = true;
         at.look.map_or([0.0; 3], |m| [0, 1, 2].map(|i| m.noise[i.min(m.noise.len() - 1)]))
+    }
+
+    /// Asks for a measurement of the noise in each wavelet layer. Returns it; nothing while it is not known.
+    pub fn layers(&mut self, at: &At) -> Vec<[f32; 4]> {
+        (self.noise, self.layers) = (true, true);
+        at.look.map_or(vec![], |m| m.layers.clone())
     }
 
     /// How far the passes look sideways.

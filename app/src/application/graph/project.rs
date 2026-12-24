@@ -556,6 +556,16 @@ mod tests {
     }
 
     #[test]
+    fn an_older_noise_reduction_works_as_it_did() {
+        let of = |version: u32, sets: &str| {
+            let text = format!("{HEAD} {version}\ngraph\nnode 0 noise_reduction 0 0 N\n{sets}");
+            from_text(&text, Path::new("")).unwrap().nodes[&0].params.clone()
+        };
+        assert_eq!(of(14, "set 2\nset 3\nset 4\n")[3], Value::Choice(1));
+        assert_eq!(of(VERSION, "set 2\nset 3\nset 4\nset each scale\n")[3], Value::Choice(0));
+    }
+
+    #[test]
     fn an_older_oval_lies_level() {
         let mut d = Doc::default();
         let id = d.add(Kind::RadialGradient, Default::default());

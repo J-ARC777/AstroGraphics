@@ -423,8 +423,10 @@ impl<'a> Cooker<'a> {
     }
 
     /// A look at all of a node's input, at the current size.
-    pub(super) fn measure(&mut self, doc: &Doc, input: NodeId, id: NodeId) -> Cook<Arc<Measured>> {
+    pub(super) fn measure(&mut self, doc: &Doc, input: NodeId, id: NodeId, layers: bool) -> Cook<Arc<Measured>> {
         let key = at_level(self.keys.key(doc, input), self.level);
+        // With the layers it is another measurement.
+        let key = if layers { key ^ 0x9e37_79b9_7f4a_7c15 } else { key };
         if let Some(m) = kept(&self.shared.found.lock().unwrap().measured, key) {
             return Ok(m);
         }
@@ -442,15 +444,34 @@ impl<'a> Cooker<'a> {
             self.run(id, &kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], reads)?;
             found.push(out);
         }
+        let tiles = if layers { Some(self.tiles(id, &src)?) } else { None };
         self.hold([src]);
         let planes = found.iter().map(|i| self.read_back(id, i)).collect::<Cook<Vec<_>>>()?;
         let Ok([small, some, rest]) = <[Planes; 3]>::try_from(planes) else { unreachable!("three looks") };
         let middle = |p: Planes| p.data.into_iter().map(|mut v| median(&mut v)).collect::<Vec<f32>>();
         // The middle of the sizes of a bell curve is 0.6745 of its width.
         let noise = middle(rest).iter().map(|v| v / 0.6745 / kernels::LAYER_NOISE[0]).collect();
-        let m = Arc::new(Measured { median: middle(some), noise, small });
+        let layers = match tiles {
+            Some((img, part)) => crate::application::engine::layers::noise(&self.read_back(id, &img)?, part),
+            None => vec![],
+        };
+        let m = Arc::new(Measured { median: middle(some), noise, layers, small });
         keep(&mut self.shared.found.lock().unwrap().measured, key, m.clone(), 8);
         Ok(m)
+    }
+
+    /// Some parts of an image side by side, and their size.
+    fn tiles(&mut self, id: NodeId, src: &Arc<Img>) -> Cook<(Arc<Img>, [u32; 2])> {
+        const TILE: u32 = 512;
+        let part = src.size.map(|v| v.min(TILE));
+        let [across, down] = [src.size[0].div_ceil(TILE).min(4), src.size[1].div_ceil(TILE).min(3)];
+        let (size, c) = ([part[0] * across, part[1] * down], src.channels);
+        let out = self.image(id, size, size, 0, c, Area::ALL)?;
+        let host = Host { channels: c, src_channels: c, size, ..Default::default() };
+        let kernel = self.shared.gpu.kernel(&kernels::TILES);
+        let args = [part[0], part[1], across, down].map(|v| v as f32);
+        self.run(id, &kernel, &args, host, Area::ALL, &out.target(), &src.pic(), &[], c as f32)?;
+        Ok((out, part))
     }
 
     pub(super) fn cook_part(&mut self, doc: &Doc, id: NodeId, area: Area) -> Cook<Arc<Img>> {
@@ -507,8 +528,9 @@ impl<'a> Cooker<'a> {
             need = part;
             warp = Some((args, full, to));
         }
-        let looks = matches!(work, Work::Measured(..)) || self.passes(node, [1; 2], None).is_some_and(|c| c.noise);
-        let measured = if looks { Some(self.measure(doc, input, id)?) } else { None };
+        let chain = self.passes(node, [1; 2], None).unwrap_or_default();
+        let looks = matches!(work, Work::Measured(..)) || chain.noise;
+        let measured = if looks { Some(self.measure(doc, input, id, chain.layers)?) } else { None };
         let src = self.cook_part(doc, input, need)?;
         if top.sockets()[0] == Ty::Mask && src.channels != 1 {
             return fail(first, "a mask must be a mono image");

@@ -268,6 +268,7 @@ mod tests {
         let m = Measured {
             median: vec![0.1; 3],
             noise: vec![0.01; 3],
+            layers: vec![[0.01; 4]; 6],
             small: Planes { size: [8, 6], data: vec![vec![0.1; 48]; 3], depth: "32F" },
         };
         for kind in KINDS {

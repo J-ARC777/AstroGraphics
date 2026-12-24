@@ -11,6 +11,7 @@ mod cache;
 mod cook;
 mod gpu;
 pub mod kernels;
+mod layers;
 pub mod starnet;
 pub mod stars;
 /// The key that a bypassed node has when it is on.

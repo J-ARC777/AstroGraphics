@@ -1459,8 +1459,51 @@ fn noise_goes_and_detail_stays() {
     let (before, after) = (error(&render(&e, &d, 0).unwrap()), error(&render(&e, &d, id).unwrap()));
     assert!((before - 0.02).abs() < 1e-3 && after < before * 0.45, "from {before} to {after}");
     let mut k = Cooker::new(&e.shared, Stop { cook: &|| false, load: &|_| false }, &|_, _, _| ());
-    let m = k.measure(&d, 0, id).unwrap();
+    let m = k.measure(&d, 0, id, true).unwrap();
     assert!(m.noise.iter().all(|n| (n - 0.02).abs() < 2e-3), "{:?}", m.noise);
+    // Even grain is in the layers as the numbers for it say. The coarser ones have the waves of the image.
+    for (l, left) in kernels::LAYER_NOISE.iter().enumerate().take(3) {
+        let want = 0.02 * left / 3f32.sqrt();
+        assert!((m.layers[l][0] / want - 1.0).abs() < 0.25, "layer {l}: {} not {want}", m.layers[l][0]);
+    }
+}
+
+#[test]
+fn blotches_go_too_and_stars_stay() {
+    // Noise as in a stacked image: fine grain, and stronger blotches some pixels wide.
+    let mut seed = 7u64;
+    let mut random = |_: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+    };
+    let (w, h) = (700usize, 600usize);
+    let grain: Vec<f32> = (0..w * h).map(&mut random).collect();
+    let dots: Vec<f32> = (0..w * h).map(&mut random).collect();
+    let near = |v: &[f32], i: usize, step: usize| {
+        (0..9).map(|k| v[(i + k * step).saturating_sub(4 * step).min(v.len() - 1)]).sum::<f32>() / 9.0
+    };
+    let row: Vec<f32> = (0..w * h).map(|i| near(&dots, i, 1)).collect();
+    let blotch: Vec<f32> = (0..w * h).map(|i| near(&row, i, w)).collect();
+    let star = |x: u32, y: u32| 0.5 * (-((x as f32 - 350.0).powi(2) + (y as f32 - 300.0).powi(2)) / 18.0).exp();
+    let (f, _) = painted("blotches", [w as u32, h as u32], 3, |_, x, y| {
+        let i = y as usize * w + x as usize;
+        0.2 + 0.01 * grain[i] + 0.2 * blotch[i] + star(x, y)
+    });
+    let e = engine(1 << 30);
+    let left = |measure: usize, limit: f32| {
+        let params = [("luminance", F(limit)), ("color", F(limit)), ("scales", F(6.0)), ("measure", C(measure))];
+        let (d, id) = only(&f, Kind::Denoise, &params);
+        let got = render(&e, &d, id).unwrap();
+        let sky = got.data[0].iter().enumerate().filter(|(i, _)| i / w > 20 && i / w < 220);
+        let (n, sum) = sky.fold((0, 0.0), |(n, s), (_, v)| (n + 1, s + (v - 0.2).powi(2)));
+        ((sum / n as f32).sqrt(), got.data[0][300 * w + 350])
+    };
+    let (none, peak) = left(0, 0.0);
+    let (finest, _) = left(1, 7.0);
+    let (each, kept) = left(0, 3.0);
+    println!("{none} finest {finest} each {each}, peak {peak} to {kept}");
+    assert!(each < none * 0.35 && each < finest * 0.6, "{none} finest {finest} each {each}");
+    assert!((kept - peak).abs() < 0.03, "{peak} became {kept}");
 }
 
 #[test]
