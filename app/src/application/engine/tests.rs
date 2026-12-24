@@ -1521,8 +1521,26 @@ fn masks_have_their_shape() {
     };
     at(Kind::LinearGradient, &[], &[(10, 5, 0.0), (190, 50, 0.5), (100, 95, 1.0)]);
     at(Kind::RadialGradient, &[], &[(100, 50, 1.0), (100, 1, 0.0), (5, 50, 0.0)]);
+    // Its long side goes from the upper left to the lower right.
+    let turned = [("width", F(0.9)), ("height", F(0.2)), ("softness", F(0.1)), ("angle", F(45.0))];
+    at(Kind::RadialGradient, &turned, &[(125, 75, 1.0), (75, 25, 1.0), (125, 25, 0.0), (75, 75, 0.0), (140, 50, 0.0)]);
     at(Kind::ColorRange, &[], &[(20, 50, 1.0), (180, 50, 0.0)]);
     at(Kind::ColorRange, &[("invert", C(1))], &[(20, 50, 0.0), (180, 50, 1.0)]);
+}
+
+#[test]
+fn a_turned_oval_keeps_its_shape() {
+    let (f, _) = image("turned", [200, 120], 3);
+    let e = engine(1 << 30);
+    let oval = |w, h, angle| {
+        let params = [("width", F(w)), ("height", F(h)), ("x", F(0.4)), ("angle", F(angle))];
+        let (d, id) = only(&f, Kind::RadialGradient, &params);
+        render(&e, &d, id).unwrap()
+    };
+    let same = |a: Planes, b: Planes| close(&a, |c, i| b.data[c][i], 1e-4);
+    same(oval(0.8, 0.3, 90.0), oval(0.3, 0.8, 0.0));
+    same(oval(0.8, 0.3, 180.0), oval(0.8, 0.3, 0.0));
+    same(oval(0.5, 0.5, 33.0), oval(0.5, 0.5, 0.0)); // a circle
 }
 
 #[test]

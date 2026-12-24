@@ -16,7 +16,7 @@ use crate::application::graph::merge::{Group, Socket};
 const HEAD: &str = "node-editor project";
 /// In older ones some nodes had other parameters. See `Spec::old`.
 /// Until version 12, every node had one output, and a choice in some of them said which one that was.
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 pub const EXTENSION: &str = "nodegraph";
 
 pub fn is_project(p: &Path) -> bool {
@@ -543,6 +543,20 @@ mod tests {
         let n = old("extract_channel 0 0 B\n  set maximum\n").unwrap();
         assert_eq!((n.kind, &n.params[0]), (Kind::ToLuminance, &c(3)));
         assert!(old("extract_channel 0 0 B\n  set saturation\n").unwrap_err().contains("saturation"));
+    }
+
+    #[test]
+    fn an_older_oval_lies_level() {
+        let mut d = Doc::default();
+        let id = d.add(Kind::RadialGradient, Default::default());
+        d.node_mut(id).unwrap().params[6] = Value::Float(30.0);
+        let text = to_text(&d, Path::new(""));
+        let of = |t: &str| from_text(t, Path::new("")).map(|d| d.nodes[&id].params.clone());
+        assert_eq!(of(&text).unwrap()[6], Value::Float(30.0));
+        let last = text.lines().rfind(|l| l.trim().starts_with("set ")).unwrap();
+        let old = text.replace(last, "").replacen(&format!("{HEAD} {VERSION}"), &format!("{HEAD} 14"), 1);
+        assert_ne!(old.lines().next(), text.lines().next());
+        assert_eq!(of(&old).unwrap()[6], Value::Float(0.0));
     }
 
     #[test]
